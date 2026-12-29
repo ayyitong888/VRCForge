@@ -90,3 +90,23 @@ def test_custom_list_only_catalog_retains_directory_recovery():
     assert payload is None
     recipe = json.loads(rejection["summary"].split("Next call: ", 1)[1])
     assert recipe == {"name": "call_tool", "arguments": {"tool": directory.name, "arguments": {}}}
+
+
+def test_registered_preview_corrects_to_advertised_operation_without_executing_alias():
+    from backend.tools.modes import model_operations
+
+    _, loader, _ = catalog_tools()
+    preview = PlannerTool("preview_clip", "Inspect.", "read", "registered_preview",
+                          block="clips", write=False, preview_for="edit_clip")
+    writer = PlannerTool("edit_clip", "Edit.", "write", "registered_write", block="clips", write=True)
+    catalog = PlannerCatalogSnapshot(visible_tools=(loader, preview, writer))
+    models = list(model_operations(catalog.visible_tools))
+    for alias in ("registered_preview", "preview_clip", "registered_write"):
+        payload, rejection = planner_responses.native_action_payload(native_call(alias), models, catalog=catalog)
+        assert payload is None
+        assert "tool=edit_clip" in rejection["summary"]
+        assert "Next call:" not in rejection["summary"]
+    one = PlannerTool("one", "Read.", "read", "shared", write=False)
+    two = PlannerTool("two", "Read.", "read", "shared", write=False)
+    payload, rejection = planner_responses.native_action_payload(native_call("shared"), [loader, one, two])
+    assert payload is None and "ambiguous" in rejection["summary"]

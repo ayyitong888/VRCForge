@@ -38,7 +38,7 @@ def scan_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> dict[
         avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         payload = outfits.scan_avatar_parameters_direct(settings, avatar_path)
         emit_log("info", "parameter", "Avatar parameter scan completed.", {"avatarPath": avatar_path})
-        return {"ok": True, "avatarPath": avatar_path, "stats": payload}
+        return {"ok": True, "requestedAvatarPath": avatar_path, "avatarPath": payload.get("avatarPath"), "stats": payload}
     except (RuntimeError, UnityMcpError) as exc:
         emit_log("error", "parameter", "Failed to scan avatar parameters.", {"error": str(exc)})
         raise to_http_exception(exc) from exc

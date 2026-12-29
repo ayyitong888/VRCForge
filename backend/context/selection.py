@@ -200,12 +200,15 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
     if tool is None:
         # Recovery is advice only. Never execute aliases or load a block
         # without a subsequent, exactly advertised native call.
-        available = list(tools) if catalog is None else [
+        available = list(tools) if catalog is None else list(model_operations([
             item for item in catalog.visible_tools
             if not item.requires_user_activation or catalog.computer_use_model_invocable
-        ]
+        ]))
         known = tool_contracts.resolve_catalog_tool(available, name)
-        if known and sum(item.name == known.name for item in available) != 1:
+        ambiguous = (sum(item.name == known.name for item in available) != 1 if known else
+                     any(item.runtime_name == name or any(name in (t.name, t.runtime_name) for t in item.mode_targets)
+                         for item in available))
+        if ambiguous:
             known = None
         def advertised_owner(runtime_name):
             matches = [item for item in tools if item.runtime_name == runtime_name]
@@ -213,6 +216,8 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
         directory = advertised_owner("vrcforge_list_internal_tool_blocks")
         loader = advertised_owner("vrcforge_load_internal_tool_block")
         summary = "This exact tool name is not advertised; no tool was executed."
+        if ambiguous:
+            summary += " The name is ambiguous. Choose the intended exact model name."
         recipe = None
         if known and any(item.name == known.name for item in tools):
             summary += " Use call_tool with tool=" + known.name + " and its current input schema."

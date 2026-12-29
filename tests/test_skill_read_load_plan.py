@@ -89,6 +89,38 @@ def test_skill_read_only_recommends_missing_tools_from_a_partly_retained_leaf():
         "block": "avatar/hierarchy", "tools": ["controls"]}}]
 
 
+@pytest.mark.parametrize("layer", ["planning", "execution"])
+def test_recommendations_use_the_live_public_operations_and_never_grant_authority(layer):
+    class LiveCatalog:
+        def read(self, layer, **kwargs):
+            tools = Catalog().read("planning").visible_tools + (
+                PlannerTool("check_clip", "Preview.", "read", "preview_registered", write=False,
+                            block="behavior/animator_clips_bindings", preview_for="edit_clip"),
+                PlannerTool("edit_clip", "Apply.", "write", "apply_registered", write=True,
+                            block="behavior/animator_clips_bindings"),
+            )
+            return PlannerCatalogSnapshot(visible_tools=tools)
+
+    planner = RuntimePlannerService(catalog=LiveCatalog(), desktop=None)
+    planner.begin_catalog_dispatch(layer, True, queued=False)
+    step = skill_step()
+    step["result"].update(allowedTools=[], recommendedTools=[
+        "preview_registered", "apply_registered", "write", "vrcforge_descriptor", "hidden", "activated"])
+    result = planner.projection.observe_result(step, project_context_active=True)
+    expected = ["edit_clip", *(["write"] if layer == "execution" else []), "descriptor"]
+    assert result["skillReadLoads"] == [{"tool": "load_internal_tool_block", "arguments": {"tools": expected}}]
+    assert not result["installedSkillRead"]["allowedTools"]
+    assert "recommendedTools" not in result["installedSkillRead"]
+    restricted = planner.projection.observe_result(
+        step, project_context_active=True, admitted_tool_names={"load_internal_tool_block", "descriptor"})
+    assert "edit_clip" not in restricted["skillReadLoads"][0]["arguments"]["tools"]
+    assert "skillReadLoads" not in planner.projection.observe_result(
+        step, project_context_active=True, admitted_tool_names={"descriptor"})
+    step["result"].update(allowedTools=["vrcforge_descriptor", "write"], disallowedTools=["write"])
+    limited = planner.projection.observe_result(step, project_context_active=True)
+    assert limited["skillReadLoads"][0]["arguments"]["tools"] == ["descriptor"]
+
+
 @pytest.mark.parametrize("active", [True, False])
 def test_real_gateway_emits_advice_once_without_loading_or_rewriting_history(tmp_path, active):
     import json

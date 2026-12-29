@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping
 
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload, sanitize_artifact_name
+from backend.diagnostics.dispatch_timing import included_cost, job_wait
 from backend.tools.contracts import AgentGatewayError
 from backend.workspace import selection as workspace_selection
 from backend.workspace.connection import build_agent_connection_request
@@ -499,12 +500,18 @@ def poll_unity_async_job_sync(
             },
         }
 
+    with job_wait("assetRefresh", job_id):
+        return _await_refresh(settings, current, job_id, label, timeout_seconds)
+
+
+def _await_refresh(settings, current, job_id, label, timeout_seconds):
     deadline = time.monotonic() + max(0.0, float(timeout_seconds))
     last = current
     observation_error: dict[str, Any] | None = None
     while time.monotonic() <= deadline:
         try:
-            polled = _read_unity_refresh_job(settings, job_id, issued_here=True)
+            with included_cost("refreshReadback"):
+                polled = _read_unity_refresh_job(settings, job_id, issued_here=True)
         except UnityMcpError as exc:
             cause_code = str(getattr(exc, "cause_code", "") or "").strip()
             observation_error = {

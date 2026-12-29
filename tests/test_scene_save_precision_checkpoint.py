@@ -256,10 +256,17 @@ def test_scene_save_action_save_archives_only_exact_files_and_restores(
     assert "Assets/BigModel.fbx" not in expected_members
 
     # Leave an unrelated file touched after apply to verify rollback does not clobber it.
+    from backend.diagnostics.dispatch_timing import dispatch_clock
+
     (project / "Assets" / "BigModel.fbx").write_bytes(b"UNTOUCHED-AFTER")
     gw.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda *_a, **_k: {"ok": True}
     gw.checkpoint_recovery.checkpoint_restore_handler = lambda *_a, **_k: {"ok": True}
-    restored = gw.checkpoint_recovery.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    with dispatch_clock() as clock:
+        restored = gw.checkpoint_recovery.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    spans = clock.tool_timing()["intervalsMs"]
+    restore, = spans["restore"]
+    reload, = spans["reloadAndReadback"]
+    assert restore[0] <= reload[0] <= reload[1] <= restore[1]
     assert restored["status"] == "restored", restored
     assert (project / "Assets" / "Main.unity").read_text(encoding="utf-8").startswith("original-scene-yaml")
     if with_dirty_asset:

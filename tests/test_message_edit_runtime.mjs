@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { build } from "esbuild";
+
+const relay = await build({ entryPoints: ["src/lib/chat-relay-presentation.ts"], bundle: true, write: false, format: "esm" });
+const { replayInputIdentity } = await import(`data:text/javascript;base64,${Buffer.from(relay.outputFiles[0].contents).toString("base64")}`);
 
 // Execute the production edit handlers against controlled runtime receipts.
 const source = readFileSync("src/hooks/use-message-edit.ts", "utf8");
@@ -24,7 +28,7 @@ function fixture() {
     pendingConversationRetry: () => false,
     readComposerInput: () => scope.input, readComposerAttachments: () => scope.attachments,
     displayedUserMessageText: item => item.text, validateMessageAttachmentCounts: () => true,
-    actionErrorMessage: (_key, cause) => String(cause), replayInputIdentity: item => ({ id: item.clientTurnId }),
+    actionErrorMessage: (_key, cause) => String(cause), replayInputIdentity,
     normalizeSubAgentRoute: value => value, resolveAgentMode: value => value || "build",
     latestConversationItemId: (items, predicate) => [...items].reverse().find(predicate)?.id,
     isRetryableConversationItem: (item) => item.type === "user",
@@ -49,9 +53,19 @@ test("retry retains the original history and session if its replacement fails", 
   const { items, sessionId, title, updatedAt } = scope.chat;
   await handlers.retryConversationItem("user");
   assert.equal(scope.sent.length, 1);
-  const [, , options] = scope.sent[0];
+  const [, turn, options] = scope.sent[0];
+  assert.notEqual(turn.id, items[1].clientTurnId);
   assert.deepEqual(options.baseItems, items.slice(0, 1));
+  assert.equal(options.sessionId, sessionId);
   assert.deepEqual(options.restoreOnFailure, { items: items.slice(1), sessionId, title, updatedAt });
+});
+
+test("retry keeps a live pending approval on its original branch", async () => {
+  const { scope, handlers } = fixture();
+  scope.unresolved = true;
+  await handlers.retryConversationItem("user");
+  assert.equal(scope.sent.length, 0);
+  assert.equal(scope.chat.items[1].clientTurnId, "turn");
 });
 
 test("running latest message opens only a local draft and keeps executed history", async () => {
@@ -132,6 +146,7 @@ test("historical approval events cannot permanently block a settled edit", async
   scope.fetchAgentRuns = async () => ledger;
   await handlers.saveMessageEdit();
   assert.equal(scope.sent.length, 1);
+  assert.equal(scope.sent[0][2].sessionId, scope.chat.sessionId);
 });
 
 test("exact-turn status validates identity and handles expired recovery receipts", async () => {

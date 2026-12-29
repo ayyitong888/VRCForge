@@ -27,6 +27,34 @@ def scan(monkeypatch):
         return server.AGENT_GATEWAY._tools[TOOL].handler(params)
     return invoke,export
 
+
+@pytest.mark.parametrize("playing, source", [(None, "scene_play_state_unknown"), (False, "editor_scene"), (True, "runtime")])
+def test_scan_retains_observed_identity_without_inventing_author_defaults(scan, playing, source):
+    invoke, export = scan
+    if playing is not None:
+        export["isPlaying"] = playing
+    identity = {"scenePath": "Assets/Room.unity", "globalObjectId": "object-2"}
+    export["avatars"][0].update(identity)
+    result = invoke(avatarPath=PATH, scope="all", nonZeroOnly=True, rendererPaths=[PATH + "/Body"])
+    for row in (result["selectedAvatar"], tuning.serialize_avatar_list(export)[0]):
+        assert {key: row[key] for key in identity} == identity
+    assert result["weightSource"] == source and result["generatedAtUtc"] == "fixture-time"
+    assert "author_prefab_blendshape_defaults" not in result
+
+
+def test_parameter_scan_keeps_raw_candidate_but_never_resolves_a_different_path(tmp_path, monkeypatch):
+    from backend.unity import outfits
+    from backend.common.values import McpResult
+    raw = tmp_path / "raw.json"
+    monkeypatch.setattr(outfits.unity_results, "build_dashboard_artifact_path", lambda *_: raw)
+    observed = {"avatarPath": "Room/item", "scenePath": "Assets/Room.unity", "globalObjectId": "old"}
+    monkeypatch.setattr(outfits, "invoke_unity_mcp", lambda *_: McpResult(
+        exit_code=0, stdout="ok", stderr="", payload={"data": observed}))
+    with pytest.raises(RuntimeError, match="Room/Item.*Room/item.*Assets/Room.unity.*old"):
+        outfits.scan_avatar_parameters_direct(None, "Room/Item")
+    assert "Room/item" in raw.read_text(encoding="utf-8-sig")
+    assert outfits.scan_avatar_parameters_direct(None, "/Room/item/")["avatarPath"] == "Room/item"
+
 def test_public_all_scope_and_exact_multiple_renderers(scan):
     invoke,export=scan
     result=invoke(avatarPath=PATH,scope='all',rendererPaths=[f'{PATH}/Body',f'{PATH}/bra',f'{PATH}/Dress'])

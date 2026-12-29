@@ -66,8 +66,10 @@ class RequestDetails:
     """The turn owner saves completed attempts, including partial data at Stop."""
 
     def __init__(self, context, ledger, *, api_type="", thinking_level=""):
-        self.chat = _chat.get()
-        self.timeline = _timeline.get() if ledger else None
+        chat = _chat.get()
+        self.chat = (chat if chat and chat[0] and context.get("sessionId") and ledger
+                     and context.get("runtimePhase") in ("planner", "native") else None)
+        self.timeline = _timeline.get() if self.chat else None
         self.visible = None
         self.context = context
         self.ledger = ledger
@@ -83,9 +85,12 @@ class RequestDetails:
     @contextmanager
     def bind(self, callback):
         self.callback = callback
-        token = _active.set(self if self.chat and self.chat[0] and self.context.get("sessionId") and self.ledger else None)
+        token = _active.set(self if self.ledger is not None else None)
         try:
             yield
+        except BaseException as exc:
+            observe(RequestDetails.finish, None, exc)
+            raise
         finally:
             if self.metrics:
                 observe(RequestDetails.finish, None, "provider_error")
@@ -94,8 +99,19 @@ class RequestDetails:
     def start(self, protocol):
         if self.metrics:
             self.finish(None, "retry")
-        self.metrics = RequestMetrics(self.callback, None)
-        self.row["protocol"] = protocol
+        self.sent = False
+        self.metrics = RequestMetrics(self.callback, None, protocol=protocol)
+
+    def http_send(self):
+        if self.metrics:
+            if self.sent:
+                self.start(self.metrics.context["protocol"])
+            self.sent = True
+
+    def http_status(self, code):
+        if self.metrics and not 200 <= code < 300:
+            # End here, before the SDK's backoff. Only an actual resend starts a new attempt.
+            self.metrics.finish(self.usage, success=False, error="HTTPStatusError", status_code=code)
 
     def metric(self, event):
         if event.get("requestPhase") == "start":
@@ -104,10 +120,12 @@ class RequestDetails:
             self.usage = {}
             self.row = {key: event[key] for key in (
                 "sessionId", "turnId", "clientTurnId", "localDispatchId", "requestOrdinal",
-                "provider", "model", "permission", "runtimePhase", "createdAt", "preRequestMs",
+                "provider", "model", "permission", "runtimePhase", "createdAt", "preRequestMs", "protocol",
+                "retryOfLocalDispatchId",
             ) if key in event}
-            self.row.update(protocol="responses", status="started", tools=[])
-            self.rows.append((self.row, self.parts))
+            self.row.update(status="started", tools=[])
+            if self.chat:
+                self.rows.append((self.row, self.parts))
         elif self.row and event.get("localDispatchId") == self.row["localDispatchId"]:
             self.row.update(status=event.get("status"), tools=event.get("toolCalls") or self.row["tools"])
             self.row.update({key: event[key] for key in ("latencyMs", "failureClass", "serviceTier")
@@ -124,7 +142,7 @@ class RequestDetails:
                 self.row.setdefault("reasonCode", event["failureClass"])
 
     def part(self, index, position, kind, value, *, delta=False):
-        if not isinstance(value, str) or not value:
+        if not self.chat or not isinstance(value, str) or not value:
             return
         key = index, position, kind
         if self.visible and self.row:
@@ -135,6 +153,8 @@ class RequestDetails:
             self.parts[key] = [value]
 
     def opaque(self):
+        if not self.chat:
+            return
         if self.visible and not self.row.get("opaque"):
             self.visible.opaque(self.row["localDispatchId"])
         self.row["opaque"] = True
@@ -255,6 +275,11 @@ class RequestDetails:
 
     def chat_response(self, value):
         self.response(value)
+        self.chat_parts(value)
+
+    def chat_parts(self, value):
+        if not self.chat:
+            return
         for choice in _get(value, "choices") or []:
             message = _get(choice, "message") or _get(choice, "delta")
             if _get(choice, "index", 0) != 0:
@@ -332,8 +357,9 @@ class RequestDetails:
         append_request_details(self.ledger.path.parent / "native-history", self.context["sessionId"], project, rows)
 
 
-def recording() -> bool:
-    return _active.get() is not None
+def request_callback():
+    active = _active.get()
+    return active.callback if active else None
 
 
 def observe(method: Callable, *args: Any) -> None:

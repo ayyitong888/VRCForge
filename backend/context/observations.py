@@ -858,7 +858,9 @@ def search_receipt(result):
     return search
 
 
-def native_result_observation(render_information, inputs, step: Mapping[str, object], *, project_context_active: bool = False, retained_tool_definitions: Mapping[str, Mapping[str, object]] | None = None) -> dict[str, object]:
+def native_result_observation(render_information, inputs, step: Mapping[str, object], *, project_context_active: bool = False,
+                              retained_tool_definitions: Mapping[str, Mapping[str, object]] | None = None,
+                              admitted_tool_names: set[str] | None = None) -> dict[str, object]:
     """Use the established bounded, trust-labelled observation/readback projection."""
     from agent_handoff_operations import native_handoff_receipt_fields
     from agent_tool_result_contract import native_success_receipt
@@ -969,16 +971,11 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             and result.get("schema") == "vrcforge.installed_skill.v1"
             and step.get("status") not in {"failed", "error", "rejected"}
             and ensure_dict(step.get("outcome")).get("status") not in {"failed", "error", "denied"}):
-        from skill_tool_load_plan import skill_read_loads
-        loads = skill_read_loads(result, inputs.catalog.read(
-            EXPOSURE_LAYER_PLANNING, project_context_active=project_context_active),
-            retained_tool_definitions=retained_tool_definitions)
-        if loads:
-            observation["skillReadLoads"] = loads
-            observation["skillReadLoadPolicy"] = (
-                "Select only task-relevant read tools. Omit block to combine names across leaves. "
-                "These optional recipes neither load tools nor grant permissions."
-            )
+        from skill_tool_load_plan import skill_read_advice
+        observation.update(skill_read_advice(
+            result, inputs.catalog, project_context_active=project_context_active,
+            retained_tool_definitions=retained_tool_definitions, admitted_tool_names=admitted_tool_names,
+        ))
     return observation
 
 

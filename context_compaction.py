@@ -16,6 +16,7 @@ from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, avatar_descriptor_b
 from backend.compaction import completion_facts
 from backend.compaction.scene_receipt_facts import current_receipt_facts, matches_project, receipt_text
 from backend.providers import errors as provider_errors
+from backend.providers.request_context import DispatchAttempts
 
 from agent_handoff_graph import (
     HANDOFF_EDIT_CONTRACT,
@@ -1910,7 +1911,7 @@ def compact_context(
         fallback_reason = "provider_call_budget"
 
     if summarizer is not None and within_calls and within_request:
-        page_attempts = 0
+        page_attempts = DispatchAttempts()
         size_retries = 0
         schema_feedback = ""
         while completed_pages < len(pages):
@@ -1936,9 +1937,10 @@ def compact_context(
             else:
                 prompt = prompts[completed_pages]
             attempts += 1
-            page_attempts += 1
+            page_attempts.count += 1
             try:
-                raw = summarizer(prompt)
+                with page_attempts.bind():
+                    raw = summarizer(prompt)
             except CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - provider adapters have heterogeneous errors.
@@ -1951,7 +1953,7 @@ def compact_context(
                         {"entries": active_page["entries"][:midpoint], "start": active_page["start"], "end": boundary},
                         {"entries": active_page["entries"][midpoint:], "start": boundary, "end": active_page["end"]},
                     ]
-                    page_attempts = 0
+                    page_attempts = DispatchAttempts()
                     schema_feedback = ""
                     continue
                 if (not handoff and input_mode == "native" and fallback_reason == "provider_size"
@@ -1963,12 +1965,12 @@ def compact_context(
                     pages[0]["entries"] = entries[selected_start:]
                     pages[0]["start"] = {"entryIndex": selected_start, "textOffset": 0}
                     prompts[0] = _build_prompt(pages[0]["entries"], **prompt_options)
-                    page_attempts = 0
+                    page_attempts = DispatchAttempts()
                     continue
-                if not retryable or page_attempts >= MAX_PROVIDER_ATTEMPTS:
+                if not retryable or page_attempts.count >= MAX_PROVIDER_ATTEMPTS:
                     provider_error = provider_errors.public_error_detail(exc)
                     break
-                sleep(0.05 * (2 ** (page_attempts - 1)))
+                sleep(0.05 * (2 ** (page_attempts.count - 1)))
                 continue
             try:
                 if native_narrative:
@@ -2017,7 +2019,7 @@ def compact_context(
                 # The final rewrite is optional. Once a draft is available, its
                 # full text survives in recovery even if this request fails.
                 if (native_narrative and completed_pages + 1 == len(pages)
-                        and len(candidate) > _NATIVE_NARRATIVE_MAX_CHARS and page_attempts < MAX_PROVIDER_ATTEMPTS):
+                        and len(candidate) > _NATIVE_NARRATIVE_MAX_CHARS and page_attempts.count < MAX_PROVIDER_ATTEMPTS):
                     rewrite_prompt = _build_prompt(
                         (), prior_handoff=candidate, **{**prompt_options, "task_inputs": ()},
                         handoff_schema_feedback=("Rewrite only PRIOR_HANDOFF as a handoff within 30,000 characters. "
@@ -2067,14 +2069,14 @@ def compact_context(
                     handoff_graph = candidate_graph
                     handoff_text = _handoff_prompt_graph(candidate_graph)
                 completed_pages += 1
-                page_attempts = 0
+                page_attempts = DispatchAttempts()
                 schema_feedback = ""
                 fallback_reason = ""
             except CancelledError:
                 raise
             except ValueError as exc:
                 fallback_reason = str(exc) if str(exc) in {"empty_response", "schema_error"} else "schema_error"
-                if handoff and fallback_reason == "schema_error" and not schema_feedback and page_attempts < MAX_PROVIDER_ATTEMPTS:
+                if handoff and fallback_reason == "schema_error" and not schema_feedback and page_attempts.count < MAX_PROVIDER_ATTEMPTS:
                     schema_feedback = exc.feedback if isinstance(exc, HandoffSchemaError) else (
                         "Write the handoff as plain prose." if native_narrative else
                         "Return a readable JSON edit object using nodes, edges and removeEdges."

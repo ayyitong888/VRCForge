@@ -18,7 +18,7 @@ CONTROLS = {
 
 def test_wardrobe_declares_existing_runtime_start_read_and_exit_tools() -> None:
     skill = parse_skill_markdown(ROOT / "SKILL.md")
-    assert CONTROLS | {"vrcforge_get_runtime_observation"} <= set(skill["allowedTools"])
+    assert CONTROLS | {"vrcforge_get_runtime_observation"} <= set(skill["recommendedTools"])
 
 
 @pytest.mark.parametrize("control", sorted(CONTROLS))

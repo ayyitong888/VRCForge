@@ -156,6 +156,12 @@ def test_exact_weight_and_source_geometry_reach_first_native_observation(large):
                                                   "otherActiveBlendshapes": groups})
     assert result["blendshapes"] == targets
     assert result["otherActiveBlendshapes"] == groups
+    observed = {"selectedAvatar": {"avatarPath": "Room/Item", "scenePath": "Assets/Room.unity",
+                                   "globalObjectId": "live-object"},
+                "weightSource": "scene_play_state_unknown", "generatedAtUtc": "2026-12-29T07:32:23Z"}
+    result = fields("vrcforge_scan_blendshapes", {**observed, "nonZeroOnly": True, "blendshapes": targets})
+    assert {key: result[key] for key in observed} == observed
+    assert "author_prefab_blendshape_defaults" not in result
     for status, weights in [("measured", [{"name": "Sized", "weight": 0}]), ("source_geometry_unavailable", [])]:
         author = {"rendererPath": "Body", "weights": weights, "sourceSizing": {
             "status": status, "testedShapeCount": 7, "keys": [{"name": w["name"]} for w in weights]}}

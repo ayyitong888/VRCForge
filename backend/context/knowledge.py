@@ -197,7 +197,7 @@ class KnowledgeContext:
             result["toolHints"] = self._tool_hints(tool_matches)
         elif skill.entry:
             terms = _terms(skill.tool_query)
-            tools = skill.entry.get("allowedTools", ())
+            tools = skill.entry.get("recommendedTools") or skill.entry.get("allowedTools", ())
             ranked = sorted(tools, key=lambda tool: len(terms & _terms(tool)), reverse=True)
             result["toolHints"] = [{"name": tool} for tool in ranked[:3] if terms & _terms(tool)]
         if skill.expand:
@@ -307,7 +307,7 @@ class KnowledgeContext:
         ranked = []
         for row in entries.values():
             labels = _terms(" ".join((row["name"], row.get("title") or "", row.get("scope") or "")))
-            tools = row.get("allowedTools", ())
+            tools = row.get("recommendedTools") or row.get("allowedTools", ())
             tool_terms = {term for tool in tools for term in _terms(tool.removeprefix("vrcforge_"))}
             score = (len(labels & values), bool(tool_name and tool_name in tools), len(labels & terms), len(tool_terms & terms))
             if any(score):

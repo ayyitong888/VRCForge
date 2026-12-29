@@ -98,6 +98,9 @@ class _CheckedStream(httpx.SyncByteStream):
         self.stream = response.stream
         self.status = response.status_code
         self.encoding = response.headers.get("content-encoding")
+        length = response.headers.get("content-length", "")
+        self.length = (int(length) if response.http_version == "HTTP/1.1"
+                       and "transfer-encoding" not in response.headers and length.isdecimal() else None)
         self.secrets = secrets
 
     def __iter__(self):
@@ -114,7 +117,19 @@ class _CheckedStream(httpx.SyncByteStream):
         else:
             _inspect(probe, self.status, self.secrets)
         del probe
-        yield from rest
+        remaining = self.length
+        if remaining is None:
+            yield from rest
+            return
+        for chunk in rest:
+            remaining -= len(chunk)
+            if remaining == 0:
+                # SDKs may close as soon as they see the terminal SSE event.
+                # At exactly Content-Length, HTTP/1.1 has no more body to read.
+                # Advance the transport through EndOfMessage before that close.
+                if next(rest, None) is not None:
+                    raise httpx.RemoteProtocolError("Response exceeded Content-Length.")
+            yield chunk
 
     def close(self):
         self.stream.close()

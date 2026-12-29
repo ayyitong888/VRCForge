@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from backend import engram
+from backend.diagnostics.dispatch_timing import dispatch_clock, included_cost, tool_interval
 
 from backend.unity.results import confirmed_atomic_rollback_failure
 
@@ -21,7 +22,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
-from backend.approval.audit import iter_applied_events
+from backend.approval.audit import apply_run_fields, iter_applied_events
 from backend.tools.mcp_client.runtime import McpAgentTools
 from backend.approval.review import review_decision, review_failure_reason
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
@@ -1390,7 +1391,8 @@ class AgentApprovalTransactionService:
                             break
                         blockers.append("project_write")
                     ticket["waitingFor"] = blockers
-                changed.wait(0.1)
+                with included_cost("writeQueueWait"):
+                    changed.wait(0.1)
         finally:
             with self._ports.state.shared_state_lock:
                 self._waiting_writes.remove(ticket)
@@ -1922,6 +1924,11 @@ class AgentApprovalTransactionService:
                     internal_runtime=True,
                 )
             else:
+                if task_context and task_context.get("currentWriteRequest") and review_decision(
+                    self._auto_approval_reviewer, {"targetTool": tool_name, "arguments": params, "taskContext": task_context},
+                ) != "allow_auto":
+                    raise _write_rejection(tool_name, "This action is not confirmed by the current request. "
+                                           "Report existing results or clarify the requested change.", status_code=403)
                 outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
         except AgentGatewayError as exc:
             error_details = build_external_tool_error(
@@ -2192,6 +2199,8 @@ class AgentApprovalTransactionService:
         )
         permission_context = self.permission_audit_context(config)
         normalized_task_context = approval_task_context(task_context, tool=target_tool, arguments=arguments)
+        if internal_runtime and (task_context or {}).get("currentWriteRequest") and not normalized_task_context:
+            raise _write_rejection(target_tool, "Current request ownership could not be established.", status_code=409)
         owned_rollback, matching_recovery = (
             self._owned_rollback(target_tool, arguments, normalized_task_context)
             if internal_runtime and target_tool in {"vrcforge_restore_checkpoint", "vrcforge_rollback_parameters"}
@@ -2254,14 +2263,17 @@ class AgentApprovalTransactionService:
                 or (execution_mode == "auto" and not local_play and bool(auto_policy_reason))
             )
         )
-        directly_approved = (local_play or full_permission_auto or (owned_rollback and execution_mode != "approval")) and not requires_explicit_for_mode
+        current_scope = internal_runtime and bool((normalized_task_context or {}).get("currentWriteRequest"))
+        directly_approved = (local_play or full_permission_auto or (owned_rollback and execution_mode != "approval")) and not (
+            requires_explicit_for_mode or current_scope)
         saved_rule_scope = (
             {"category": _OWNED_ROLLBACK_CATEGORY}
-            if owned_rollback and execution_mode == "approval" and not requires_explicit_for_mode
+            if owned_rollback and execution_mode == "approval" and not requires_explicit_for_mode and not current_scope
             and task_context and task_context.get("_interactiveApprovalRules") is True
             else None
         )
-        review_before_publish = execution_mode == "auto" and not requires_explicit_for_mode and not directly_approved
+        review_before_publish = (execution_mode == "auto" or (current_scope and full_permission_auto)) and not (
+            requires_explicit_for_mode or directly_approved)
         explicit_approval_reason = str(
             always_manual_reason
             or mandatory_manual_approval_reason
@@ -2323,7 +2335,7 @@ class AgentApprovalTransactionService:
                 }
             )
         if (directly_approved or owned_rollback or self.auto_approval_enabled(config)) and not requires_explicit_for_mode:
-            if owned_rollback or execution_mode != "auto" or approval["status"] == "approved":
+            if approval["status"] == "approved":
                 auto_payload = self._auto_execute_approval(approval, config)
                 if auto_payload is not None:
                     if settled_recoveries:
@@ -2732,15 +2744,9 @@ class AgentApprovalTransactionService:
             self._runtime_run_append(
                 {
                     "event": "approval_partial",
-                    **call_trace,
+                    **apply_run_fields(approval, approval_id, target_tool, call_trace, permission_context),
                     "endedAt": approval["partialAt"],
                     "status": "partial",
-                    "approvalId": approval_id,
-                    "approvalIds": [approval_id],
-                    **permission_context,
-                    "targetTool": target_tool,
-                    "agent": approval.get("agentName") or "",
-                    "projectRoot": ensure_dict(approval.get("arguments")).get("projectRoot") or "",
                     "error": reason_text,
                     "planProgress": progress_record,
                 }
@@ -2784,6 +2790,7 @@ class AgentApprovalTransactionService:
         return _unify_write_payload(payload, outcome)
 
     @prepared_source_read_scope()
+    @dispatch_clock()
     def apply_approved(self, params: dict[str, Any], *, automatic_mode: str = "") -> dict[str, Any]:
         approval_id = str(params.get("approval_id") or params.get("approvalId") or "").strip()
         if not approval_id:
@@ -2936,15 +2943,9 @@ class AgentApprovalTransactionService:
                 self._runtime_run_append(
                     {
                         "event": "approval_applying",
-                        **call_trace,
+                        **apply_run_fields(approval, approval_id, target_tool, call_trace, permission_context),
                         "status": "applying",
-                        "approvalId": approval_id,
                         "executionId": execution_id,
-                        "approvalIds": [approval_id],
-                        **permission_context,
-                        "targetTool": target_tool,
-                        "agent": approval.get("agentName") or "",
-                        "projectRoot": ensure_dict(approval.get("arguments")).get("projectRoot") or "",
                     }
                 )
                 self._observe_apply_lifecycle("approval_started", approval)
@@ -3346,7 +3347,7 @@ class AgentApprovalTransactionService:
                 self._runtime_run_append(
                     {
                         "event": "approval_applied",
-                        **call_trace,
+                        **apply_run_fields(approval, approval_id, target_tool, call_trace, permission_context),
                         "endedAt": approval.get("appliedAt") or utc_now_iso(),
                         "status": (
                             "needs_user_action"
@@ -3356,12 +3357,6 @@ class AgentApprovalTransactionService:
                         "transactionStatus": "applied",
                         "completionStatus": completion_status,
                         "chatToolResult": result,
-                        "approvalId": approval_id,
-                        "approvalIds": [approval_id],
-                        **permission_context,
-                        "targetTool": target_tool,
-                        "agent": approval.get("agentName") or "",
-                        "projectRoot": ensure_dict(approval.get("arguments")).get("projectRoot") or "",
                         "checkpointId": receipt_checkpoint_id or "",
                         "checkpointIds": [receipt_checkpoint_id] if receipt_checkpoint_id else [],
                         "resultSummary": approval.get("resultSummary") or "",
@@ -3520,15 +3515,9 @@ class AgentApprovalTransactionService:
                 self._runtime_run_append(
                     {
                         "event": "approval_failed",
-                        **call_trace,
+                        **apply_run_fields(approval, approval_id, target_tool, call_trace, permission_context),
                         "endedAt": approval.get("failedAt") or utc_now_iso(),
                         "status": "failed",
-                        "approvalId": approval_id,
-                        "approvalIds": [approval_id],
-                        **permission_context,
-                        "targetTool": target_tool,
-                        "agent": approval.get("agentName") or "",
-                        "projectRoot": ensure_dict(approval.get("arguments")).get("projectRoot") or "",
                         "checkpointId": ensure_dict(checkpoint).get("id") if checkpoint else "",
                         "checkpointIds": [ensure_dict(checkpoint).get("id")] if checkpoint and ensure_dict(checkpoint).get("id") else [],
                         "error": str(exc),
@@ -4003,6 +3992,7 @@ class AgentApprovalTransactionService:
             global_only=global_only,
         )
 
+    @tool_interval("execute")
     def _call_write_handler(
         self,
         write_handler: AgentWriteHandler,
@@ -4272,6 +4262,7 @@ class AgentApprovalTransactionService:
             return updated
         return checkpoint
 
+    @tool_interval("checkpoint")
     def _create_pre_write_checkpoint(self, approval: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any] | None:
         root = None if approval.get("targetTool") in LOCAL_STATE_CHECKPOINT_TARGETS else self._ports.checkpoint.resolve_checkpoint_project_root(arguments)
         from backend.approval.snapshot_store import snapshot_cancellation
@@ -6174,7 +6165,8 @@ class AgentApprovalTransactionService:
                 approval.pop("allowFutureEligible", None)
             if decision == "allow_auto":
                 current_config = self._ports.ensure_config()
-                if normalize_execution_mode(current_config.execution_mode) == "auto":
+                current_mode = normalize_execution_mode(current_config.execution_mode)
+                if current_mode == permission_context["permissionMode"] and current_mode in {"auto", "roslyn_full_auto"}:
                     normalized_status = approval["status"] = "approved"
         if normalized_status == "approved":
             approval["approvedAt"] = utc_now_iso()

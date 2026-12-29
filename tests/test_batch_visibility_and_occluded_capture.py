@@ -273,8 +273,8 @@ def test_capture_hide_renderer_paths_freezes_plan_and_enforces_restoration_readb
 def test_wardrobe_skill_guides_gm_steps_batch_preview_and_hide_renderers() -> None:
     skill_dir = ROOT / "artifacts" / "skills" / "vrcforge-avatar-wardrobe"
     skill = parse_skill_markdown(skill_dir / "SKILL.md")
-    allowed = set(skill["allowedTools"])
-    assert {"vrcforge_toggle_scene_object", "vrcforge_capture_multi_screenshot"} <= allowed
+    recommended = set(skill["recommendedTools"])
+    assert {"vrcforge_toggle_scene_object", "vrcforge_capture_multi_screenshot"} <= recommended
 
     workflow_md = (skill_dir / "references" / "workflow.md").read_text(encoding="utf-8")
     for text in (skill["body"], workflow_md):

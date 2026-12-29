@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from backend.approval.recovery import AgentCheckpointRecoveryService
     from backend.diagnostics.logs import DashboardLogs
     from backend.providers.configuration_service import ProviderConfigurationService
+    from backend.providers.clients import ProviderClients
     from backend.sessions.runs import AgentRuntimeRunLedger
     from backend.skills.packages import SkillPackages
     from backend.tasks.goals import AgentGoalService
@@ -58,6 +59,7 @@ class DashboardLifecycle:
     goal_coordinator: BackgroundGoalDeliveryCoordinator
     background_goals: BackgroundGoalActions
     provider_configuration: ProviderConfigurationService
+    provider_clients: ProviderClients
     telegram: TelegramBotService
     start_planner: Callable[[], None]
     shutdown_planner: Callable[[float], dict[str, Any]]
@@ -216,6 +218,7 @@ async def on_startup() -> None:
 
     _MAINTENANCE_CANCEL_EVENT.clear()
     runtime.event_bus.set_loop(asyncio.get_running_loop())
+    runtime.provider_clients.start()
     runtime.start_planner()
     runtime.start_continuations()
     if BACKEND_OWNER_LEASE.owned:
@@ -507,6 +510,7 @@ async def on_shutdown() -> None:
             pass
         BACKGROUND_GOAL_MONITOR_TASK = None
     await runtime.memory_review.host.shutdown()
+    await runtime.provider_clients.aclose()
     wake_drains = list(BACKGROUND_GOAL_WAKE_DRAIN_TASKS)
     for task in wake_drains:
         task.cancel()

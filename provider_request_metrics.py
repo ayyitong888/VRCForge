@@ -7,6 +7,8 @@ import time
 import uuid
 from typing import Any, Callable, Mapping
 
+from backend.providers.errors import transport_error
+from backend.providers.request_context import DispatchAttempts
 from provider_request_ledger import (
     LEDGER_SCHEMA as _LEDGER_SCHEMA,
     ProviderRequestLedger,
@@ -310,6 +312,7 @@ class RequestMetrics:
         self,
         callback: Callable[[dict[str, Any]], None],
         payload: Mapping[str, Any] | None,
+        *, protocol: str = "responses",
     ):
         self.callback = callback
         scope = current_scope()
@@ -318,7 +321,14 @@ class RequestMetrics:
         if type(request_ordinal) is int and request_ordinal > 0:
             self.context.setdefault("requestOrdinal", request_ordinal)
         self.ledger = scope.get("ledger")
-        self.request_id = _safe_id(self.context.get("localDispatchId"), 180) or uuid.uuid4().hex
+        self.interruption = scope.get("interruption")
+        self.context["protocol"] = protocol
+        attempts = DispatchAttempts.current()
+        if attempts.previous:
+            self.context["retryOfLocalDispatchId"] = attempts.previous
+            self.context.pop("localDispatchId", None)
+        self.request_id = self.context.get("localDispatchId") or uuid.uuid4().hex
+        attempts.previous = self.request_id
         self.row_id = f"prq_{self.request_id}"
         preparation = take_request_timing()
         self.started = time.monotonic()
@@ -355,7 +365,7 @@ class RequestMetrics:
                 }
                 if self.provider_request_id:
                     row["providerRequestId"] = self.provider_request_id
-                for key in ("payloadMetrics", "preRequestMs", "usage", "usagePresent", "serviceTier", "failureClass", "latencyMs", "toolCalls", "phases", "primaryPhase", "phaseUnknown", "output"):
+                for key in ("payloadMetrics", "preRequestMs", "usage", "usagePresent", "serviceTier", "failureClass", "statusCode", "latencyMs", "toolCalls", "phases", "primaryPhase", "phaseUnknown", "output"):
                     if key in data:
                         row[key] = data[key]
                 if phase == "terminal":
@@ -370,7 +380,8 @@ class RequestMetrics:
         usage: Mapping[str, Any] | None,
         *,
         success: bool,
-        error: str = "",
+        error: str | BaseException = "",
+        status_code: int | None = None,
         service_tier: Any = None,
         provider_request_id: Any = None,
         tool_calls: Any = None,
@@ -414,7 +425,16 @@ class RequestMetrics:
         })
         primary_phase = inferred_primary
         phase_unknown = "unknown" in normalized_phases
-        self._emit("terminal", status="completed" if success else "failed", failureClass=error,
+        failure = {}
+        if isinstance(error, BaseException):
+            source = transport_error(error) if isinstance(error, Exception) else error
+            status_code = getattr(source, "status_code", None) or getattr(getattr(source, "response", None), "status_code", None)
+            error = type(source).__name__
+        if type(status_code) is int and 100 <= status_code <= 599:
+            failure["statusCode"] = status_code
+        interrupted = self.interruption() if not success and self.interruption else ""
+        self._emit("terminal", status="completed" if success else "cancelled" if interrupted == "cancelled" else "failed",
+                   failureClass=interrupted or error, **failure,
                    latencyMs=round((time.monotonic()-self.started)*1000), usage=safe,
                    serviceTier=_normalize_service_tier(service_tier),
                    usagePresent=any(value is not None for value in safe.values()),

@@ -381,6 +381,7 @@ def _read_chat_compaction_recovery(
     chat_id: str, project_path: str, recovery_refs: list[dict[str, Any]] | None = None,
     carried: list[dict[str, Any]] | None = None, session_id: str | None = None,
     native_refs: list[dict[str, str]] | None = None,
+    *, client_turn_id: str | None = None, replacement: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve known turn dependencies. Legacy transcript discovery runs on chat load."""
     missing_project_key = ""
@@ -395,6 +396,18 @@ def _read_chat_compaction_recovery(
     _chat_source_blocked(recovery)
     packed = next((chat for chat in document.get("chats", []) if chat["id"] == chat_id
                    and (not missing_project_key or project_index._chat_path_key(str(chat.get("projectPath") or "")) == missing_project_key)), {})
+    undo = document.get("branchUndo", {}).get(chat_id, {})
+    if client_turn_id and replacement is not None and undo.get("turn") == client_turn_id:
+        def last_user(items):
+            row = next((item for item in reversed(items) if item.get("type") == "user"), {})
+            if is_archived_transcript_item(row):
+                row = read_transcript_item(row, target.path, include_model_context=False)
+            return row.get("clientTurnId")
+
+        if not session_id or packed.get("sessionId") != session_id or last_user(packed["items"]) != client_turn_id:
+            raise HTTPException(status_code=409, detail={"code": "chat_patch_base_changed"})
+        if previous := last_user(undo["items"]):
+            replacement["replacesClientTurnId"] = previous
     return history._recover_chat_compaction(
         chat_id, project_path, packed, target.path, recovery_refs=recovery_refs,
         carried=carried, session_id=session_id, native_refs=native_refs,

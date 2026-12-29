@@ -1142,6 +1142,8 @@ def test_prepared_import_poll_transport_error_never_retries_write(tmp_path: Path
 def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_core_read_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause_code: str,
 ) -> None:
+    from backend.diagnostics.dispatch_timing import dispatch_clock
+
     project, package = _project(tmp_path), tmp_path / "Dress.unitypackage"
     package.write_bytes(b"package")
     prepared, _ = _prepare(
@@ -1175,11 +1177,16 @@ def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_co
         return _completed_import(starts[0], arguments["jobId"])
 
     monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
-    result = _approved(poll_seconds=0.0).execute(prepared)
+    with dispatch_clock() as clock:
+        result = _approved(poll_seconds=0.0).execute(prepared)
 
     assert result["ok"] is True
     assert len(starts) == 1
     assert polls == 3
+    timing = clock.tool_timing()
+    wait, = timing["jobWaits"]
+    assert (wait["kind"], wait["jobId"]) == ("unityImport", JOB_ID)
+    assert timing["includedCosts"]["importReadback"]["count"] == polls
 
 
 def test_unitypackage_core_restores_active_job_across_domain_reload() -> None:

@@ -5,11 +5,13 @@ import contextvars
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from agent_memory_tools import MEMORY_TOOL_NAMES
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool
 from backend.common.values import ensure_dict, utc_now_iso
+from backend.diagnostics.dispatch_timing import dispatch_clock, tool_interval
 from backend.compaction.inspection_scope import inspection_request
 from backend.tools.contracts import AgentGatewayError
 from backend.unity.validation import bind_validation_batch
@@ -39,6 +41,7 @@ class NativeReadBatch:
     ordinary_read: Callable[[str, Any, dict[str, Any]], bool]
     run: Callable[[str, dict[str, Any], dict[str, Any]], tuple[dict[str, Any], dict[str, Any]] | None]
     scan_state: Callable
+    worker_timing: Callable
     _samples: dict = field(default_factory=dict)
 
     def validation_scope(self, *, read: bool, queued: bool):
@@ -52,9 +55,14 @@ def prepare_read_batch(
     *, planner, tool_results, tool_for_name, has_write_handler, skills, native_turn, task_loop, finished_native_calls,
     append_timeline_event, bind_action_arguments, tool_call_trace, current_exposure,
     turn_id, client_turn_id, session_id, project_root, goal_delivery_id, project_context_active,
-    general_allowed_roots, child_read_only, agent_name, restored_absent_paths,
+    general_allowed_roots, child_read_only, agent_name, restored_absent_paths, timeline_clock_start,
 ) -> NativeReadBatch:
     buffered_reads: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {}
+    worker_timings = {}
+
+    def worker_timing(identity):
+        timing = worker_timings.pop(identity, None)
+        return {"worker": timing} if timing else {}
 
     scans = {}
 
@@ -76,7 +84,7 @@ def prepare_read_batch(
         append_timeline_event(
             "tool_result", label=tool_name, tool=tool_name, status=status, action_id=action_id,
             summary=str(outcome.get("summary") or ""),
-            capture_result=payload.get("result"), call_trace=trace,
+            capture_result=payload.get("result"), call_trace=trace, timing=worker_timing(call_id),
         )
         finished_native_calls.add(call_id)
         return json.dumps({"observations": [planner.projection.observe_result({
@@ -151,6 +159,13 @@ def prepare_read_batch(
         return payload, {**trace, "startedAt": started_at, "endedAt": utc_now_iso(),
                          "dispatchStarted": payload.get("status") != "blocked"}
 
+    def timed_read(name, arguments, trace, submitted):
+        # copy_context() copies the binding, not the mutable parent clock.
+        with dispatch_clock(timeline_clock_start) as worker:
+            worker.interval("workerQueue", submitted)
+            result, trace = run_buffered_read(name, arguments, trace)
+            return result, trace, worker.tool_timing()
+
     def run_native_read_batch(
         tool_name: str, step_params: dict[str, Any], trace: dict[str, Any],
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -201,15 +216,17 @@ def prepare_read_batch(
                 name, call_id=identity, ordinal=trace["modelReplyOrdinal"])))
         with ThreadPoolExecutor(max_workers=len(requests), thread_name_prefix="vrcforge-read") as pool:
             futures = [
-                pool.submit(context.run, run_buffered_read, name, arguments, timing)
+                pool.submit(context.run, timed_read, name, arguments, timing, time.perf_counter())
                 for context, name, arguments, timing in jobs
             ]
-            for (identity, name, arguments), future in zip(requests[1:], futures[1:]):
-                result, timing = future.result()
-                if requested := inspection_request(name, arguments):
-                    result = {**result, "inspectionRequest": requested}
-                buffered_reads[identity] = name, result, timing
-            return futures[0].result()
+            with tool_interval("parallelJoin"):
+                for (identity, name, arguments), future in zip(requests[1:], futures[1:]):
+                    result, timing, worker_timings[identity] = future.result()
+                    if requested := inspection_request(name, arguments):
+                        result = {**result, "inspectionRequest": requested}
+                    buffered_reads[identity] = name, result, timing
+                result, timing, worker_timings[call_id] = futures[0].result()
+                return result, timing
 
     native_turn.buffered_read_content = buffered_read_content
-    return NativeReadBatch(buffered_reads, bind_read_arguments, ordinary_read, run_native_read_batch, scan_state)
+    return NativeReadBatch(buffered_reads, bind_read_arguments, ordinary_read, run_native_read_batch, scan_state, worker_timing)

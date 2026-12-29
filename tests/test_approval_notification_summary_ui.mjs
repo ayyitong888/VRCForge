@@ -2,22 +2,28 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import { build } from "esbuild";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relativePath) => readFile(path.join(root, relativePath), "utf8");
 const presentationPath = path.join(root, "src/lib/approval-presentation.ts");
-const presentationSource = await readFile(presentationPath, "utf8");
-const presentationOutput = ts.transpileModule(presentationSource, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: presentationPath,
-}).outputText;
+const presentationOutput = (await build({
+  entryPoints: [presentationPath], bundle: true, write: false, format: "esm",
+})).outputFiles[0].contents;
 const { presentApproval } = await import(
   `data:text/javascript;base64,${Buffer.from(presentationOutput).toString("base64")}`
 );
 
 const translate = (key, options) =>
   options ? `${key}:${Object.values(options).join("|")}` : key;
+const avatarApproval = presentApproval({
+  targetTool: "vrcforge_write_animation_curve", status: "pending",
+  arguments: { animatorRootPath: "Parent/Item", scenePath: "Assets/Room.unity" },
+  preview: { avatarPath: "Parent/item", scenePath: "Assets/Room.unity" },
+}, translate);
+assert.match(avatarApproval.summary, /Assets\/Room.unity.*Parent\/Item/);
+assert.match(avatarApproval.summary, /Parent\/item/);
+assert.doesNotMatch(avatarApproval.notificationSummary, /Parent\//);
 const restore = { id: "restore", targetTool: "vrcforge_restore_checkpoint", status: "pending" };
 for (const mode of [
   { arguments: { checkpointId: "saved", restoreMode: "history" } },

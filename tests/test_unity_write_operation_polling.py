@@ -265,6 +265,32 @@ def test_call_tool_polls_write_operation_until_done(core_endpoint) -> None:
         fake.close()
 
 
+def test_core_wait_timing_does_not_finish_the_inner_job(core_endpoint):
+    from backend.diagnostics.dispatch_timing import dispatch_clock
+
+    pending = _tool_result()
+    pending["structuredContent"].update(_mcp_status="pending", data={"jobId": "inner", "status": "running"})
+    fake = _start_core(core_endpoint, {
+        "tools/call": _snapshot("queued", retryAfterMs=100),
+        "server/write-operation": _snapshot("done", toolName=TOOL, result=pending),
+    })
+    try:
+        with dispatch_clock() as clock:
+            result = UnityMcpCoreClient(core_endpoint[0], timeout_seconds=5).call_tool(
+                TOOL, {}, execution_context={"lane": "approved_write", "executionId": EXECUTION_ID},
+            )
+        assert fake.requests == ["tools/call", "server/write-operation"]
+        assert result["structuredContent"] == pending["structuredContent"]
+        assert result["_meta"]["io.vrcforge/callAudit"]["resultSummary"] == "pending"
+        timing = clock.tool_timing()
+        wait, = timing["jobWaits"]
+        assert (wait["kind"], wait["jobId"]) == ("coreWrite", JOB_ID)
+        assert timing["intervalsMs"]["coreWriteQueue"][0][1] <= wait["startMs"] <= wait["endMs"]
+        assert timing["includedCosts"]["coreWriteReadback"]["count"] == 1
+    finally:
+        fake.close()
+
+
 def test_lost_submission_response_recovers_by_execution_id_without_replay(core_endpoint) -> None:
     fake = _start_core(core_endpoint, {
         "tools/call": None,
@@ -283,10 +309,12 @@ def test_lost_submission_response_recovers_by_execution_id_without_replay(core_e
 
 
 def test_unknown_operation_raises_with_queryable_guidance(core_endpoint) -> None:
+    from backend.diagnostics.dispatch_timing import dispatch_clock
+
     fake = _start_core(core_endpoint, {"tools/call": _snapshot("unknown")})
     try:
         client = UnityMcpCoreClient(core_endpoint[0], timeout_seconds=2)
-        with pytest.raises(UnityMcpCoreConnectionError) as raised:
+        with dispatch_clock() as clock, pytest.raises(UnityMcpCoreConnectionError) as raised:
             client.call_tool(
                 TOOL, {"outfitName": "Coat"},
                 execution_context={"lane": "approved_write", "executionId": EXECUTION_ID},
@@ -294,6 +322,7 @@ def test_unknown_operation_raises_with_queryable_guidance(core_endpoint) -> None
         error = raised.value
         assert getattr(error, "cause_code", "") == "unity_write_operation_unresolved"
         assert getattr(error, "details", {}).get("executionId") == EXECUTION_ID
+        assert "jobWaits" not in clock.tool_timing()
     finally:
         fake.close()
 

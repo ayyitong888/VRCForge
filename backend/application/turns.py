@@ -105,15 +105,24 @@ class AppTurns:
             return TurnRequestError(status_code=status_code, detail={**detail, "businessStatus": detail})
 
         runtime_params = agent_runtime_request_payload(runtime_request)
+        replacement = {}
         if runtime_request.chat_id:
             native_refs = []
             runtime_params["compactionRecovery"] = await asyncio.to_thread(
                 transcripts._read_chat_compaction_recovery, runtime_request.chat_id,
                 str(runtime_request.project_path or runtime_request.project_root or "").strip(),
                 runtime_request.compaction_recovery_refs, runtime_params.get("compactionRecovery") or [],
-                runtime_request.session_id, native_refs,
+                runtime_request.session_id, native_refs, client_turn_id=runtime_request.client_turn_id,
+                replacement=replacement,
             )
             runtime_params["compactionRecoveryRefs"] = native_refs
+            if replacement and any(
+                approvals_application.blocks_branch_replacement(entry, runtime_request.session_id)
+                for entry in await asyncio.to_thread(self.approvals.list_approvals)
+            ):
+                raise business_failure(409, runtime_error(
+                    "request_rejected", message="Resolve the outstanding approval in this session before editing or retrying.",
+                ))
         # Composer uploads use the chat ID. Replies to an active question can
         # use that chat's runtime session ID. This scope is owned by the App runner.
         runtime_params["_attachmentInspectionOwners"] = tuple(
@@ -132,6 +141,7 @@ class AppTurns:
             # agent-forwarded dispatch reuses this runner without minting that marker.
             runtime_params["_humanUserMessageSource"] = {
                 "source": "app_user_message",
+                **replacement,
                 "message": runtime_request.message,
                 "sessionId": runtime_request.session_id or "",
                 "clientTurnId": runtime_request.client_turn_id or "",

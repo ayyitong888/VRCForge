@@ -21,6 +21,7 @@ from avatar_tuning_workflow_service import (
 )
 from backend.common import values as backend_values
 from backend.common.values import McpResult, extract_json_block, resolve_local_path
+from backend.tools.avatar_arguments import observed_avatar_identity
 from backend.workspace import selection as workspace_selection
 from backend.workspace.connection import build_agent_dashboard_request
 from backend.unity import blendshape_diagnostics, results as unity_results, vision_audit
@@ -154,8 +155,8 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
         remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
         filter_scope = "all" if request.non_zero_only else resolve_blendshape_filter_scope(request)
         scoped_export = export_payload
+        avatar_payload = next(avatar for avatar in export_payload.get("avatars") or [] if avatar.get("avatarPath") == selected_avatar.avatar_path)
         if request.renderer_paths is not None:
-            avatar_payload = next(avatar for avatar in export_payload.get("avatars") or [] if avatar.get("avatarPath") == selected_avatar.avatar_path)
             renderers = avatar_payload.get("renderers") or []
             known_paths = {renderer.get("rendererPath") for renderer in renderers}
             missing = [path for path in request.renderer_paths if path not in known_paths]
@@ -234,7 +235,8 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
             if explicit_selection
             else source_summary
         )
-        selected_avatar_payload = serialize_selected_avatar(selected_avatar)
+        selected_avatar_payload = {**serialize_selected_avatar(selected_avatar), **observed_avatar_identity(avatar_payload)}
+        playing = export_payload.get("isPlaying")
         source_selected_avatar = None
         summary_scope = "source_inventory"
         if explicit_selection:
@@ -266,6 +268,8 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
             "exportSource": export_source,
             "executionMode": "mock" if using_mock_execute else "live-unity",
             "generatedAtUtc": export_payload.get("generatedAtUtc"),
+            "weightSource": ("runtime" if playing is True else "editor_scene" if playing is False
+                             else "scene_play_state_unknown"),
             "summary": selection_summary,
             **({"sourceSummary": source_summary} if explicit_selection else {}),
             "avatars": avatars,
@@ -1207,6 +1211,7 @@ def serialize_avatar_list(export_payload: dict[str, Any]) -> list[dict[str, Any]
                 "avatarName": avatar.get("avatarName", "<unknown>"),
                 "avatarPath": avatar.get("avatarPath", "<unknown path>"),
                 "sceneName": avatar.get("sceneName", "<unknown scene>"),
+                **observed_avatar_identity(avatar),
                 "rendererCount": len(renderers),
                 "blendshapeCount": blendshape_count,
                 "isVrChatAvatar": avatar.get("isVrChatAvatar", False),

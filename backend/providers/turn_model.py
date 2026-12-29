@@ -17,7 +17,7 @@ from backend.diagnostics.request_details import RequestDetails, observe
 from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
 from backend.providers.model_catalog_service import ProviderModelCatalogService
 from backend.providers.reasoning_stream import ReasoningStream, request_progress
-from backend.providers.request_context import provider_request_context
+from backend.providers.request_context import DispatchAttempts, provider_request_context
 from backend.providers.web_search import publish_search_result
 from backend.providers.errors import (
     PlannerProviderNotConfiguredError, RuntimePlannerProviderCancelledError, RuntimePlannerProviderTimeoutError,
@@ -180,6 +180,7 @@ class _RuntimePlannerProviderCall:
     thread: Thread | None = None
     response: Any = None
     error: BaseException | None = None
+    timed_out: bool = False
 
 
 class ProviderWorkers:
@@ -275,8 +276,14 @@ class ProviderWorkers:
         ordinary_request = request_phase in {"native", "planner"}
         request_context = provider_request_context(context, config, request_index, request_phase, native_request)
 
-        details = RequestDetails(request_context, request_ledger if ordinary_request else None,
+        attempts = DispatchAttempts() if _review else DispatchAttempts.current()
+        details = RequestDetails(request_context, request_ledger,
                                  api_type=config.api_type, thinking_level=config.thinking_level)
+
+        def interruption():
+            if owner.timed_out:
+                return "timeout"
+            return "cancelled" if owner.cancellation.is_set() or signals.cancelled() else ""
 
         publish_request_progress = request_progress(context, stream_phase, request_index, ordinary_request, events)
         reasoning = ReasoningStream(publish_request_progress, details.timeline, request_index)
@@ -317,8 +324,8 @@ class ProviderWorkers:
                     "sessionId": context.get("sessionId") or "",
                     "turnId": context.get("turnId") or "",
                     "clientTurnId": context.get("clientTurnId") or "",
-                    "provider": config.provider,
-                    "model": str(config.model or ""),
+                    "provider": metrics.get("provider") or config.provider,
+                    "model": metrics.get("model") or str(config.model or ""),
                     "requestIndex": request_index,
                     "phase": request_phase,
                     "metrics": metrics,
@@ -340,9 +347,14 @@ class ProviderWorkers:
         def run_provider_request() -> None:
             try:
                 preparation.mark("worker.admission")
+                dispatch_context = request_context
                 if _review:
                     review_config = self._review_config(config) if self._review_config is not None else config
-                    with ledger_scope(request_ledger, {**request_context, "model": review_config.model}, request_index):
+                    dispatch_context = provider_request_context(context, review_config, request_index, request_phase, None)
+                with attempts.bind(), ledger_scope(
+                    request_ledger, dispatch_context, request_index, preparation=preparation, interruption=interruption,
+                ), details.bind(stream_activity_callback):
+                    if _review:
                         owner.response = PlannerModelResult(
                             text=self.probe.probe(
                                 review_config, prompt, structured=True, cancel_event=owner.cancellation,
@@ -352,14 +364,12 @@ class ProviderWorkers:
                             usage={}, planner_label=f"{provider_display_name(review_config.provider)} · {review_config.model}",
                             model=review_config.model,
                         )
-                    return
-                native_options = {} if native_request is None else {
-                    "native_messages": [{"role": "system", "content": prompt}, *native_request["messages"]],
-                    "native_tools": native_request["tools"],
-                }
-                with ledger_scope(request_ledger, request_context, request_index, preparation=preparation), details.bind(stream_activity_callback):
-                    # Format corrections can start another request in the
-                    # same visible phase and gateway iteration.
+                        observe(RequestDetails.finish, owner.response)
+                        return
+                    native_options = {} if native_request is None else {
+                        "native_messages": [{"role": "system", "content": prompt}, *native_request["messages"]],
+                        "native_tools": native_request["tools"],
+                    }
                     preparation.mark("worker.options")
                     publish_request_progress(starting=True)
                     preparation.mark("worker.progress")
@@ -402,6 +412,7 @@ class ProviderWorkers:
                 raise
 
         def timeout_error(phase: str, seconds: float) -> RuntimePlannerProviderTimeoutError:
+            owner.timed_out = True
             owner.cancellation.set()
             stopped = owner.done.wait(self._CANCEL_JOIN_SECONDS)
             error = RuntimePlannerProviderTimeoutError(phase, seconds)

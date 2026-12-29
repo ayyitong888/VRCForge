@@ -9,7 +9,7 @@ from backend.agent.compaction import retain_handoff_job_receipt
 from backend.agent.read_batch import prepare_read_batch, result_context
 from backend.agent.turn_input import workspace_roots
 from backend.agent.turn_progress import timed_preparation, timeline_publisher
-from backend.diagnostics.dispatch_timing import dispatch_clock
+from backend.diagnostics.dispatch_timing import dispatch_clock, tool_interval
 from backend.context import assembly as context_assembly
 import hashlib
 import json
@@ -248,6 +248,8 @@ def run_turn_body(
     )
     if not input_source.is_human:
         params.pop("_humanUserMessageSource", None)
+    replacement = (user_source.get("replacesClientTurnId", "") if authenticated_app_input
+                   and input_source.is_human and not resuming_task else "")
     authenticated_answer = ensure_dict(continuation.get("authenticatedQuestionAnswer"))
     owned_answer = (
         continuation_source == "question_answered"
@@ -584,6 +586,7 @@ def run_turn_body(
             native_binding, message, loop_state, continuation_context,
             continuation_completion, continuation_observation,
             initial_history=history, client_turn_id=client_turn_id,
+            replaces_client_turn_id=replacement,
             source_text=(user_source["message"] if authenticated_app_input and isinstance(user_source.get("message"), str)
                          else str(params.get("message") or "")),
             attachments=attachments,
@@ -710,6 +713,9 @@ def run_turn_body(
         kwargs.setdefault("usage_parent_turn_id", turn_id)
         seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
         seed["clientTurnId"] = client_turn_id
+        if current_request:
+            seed["currentWriteRequest"] = todo_gate_hooks.current_write_scope(
+                current_request, seed, planner_observe.get("activeTodo"))
         seed["agentMode"] = mode
         if sub_agent_route is not None:
             seed["subAgentRoute"] = deepcopy(sub_agent_route)
@@ -972,16 +978,27 @@ def run_turn_body(
     owner = play_rounds.owner_session(session_id, is_child, ensure_dict(params.get("_executionWorker")).get("taskId")
                                       or client_turn_id, self._runtime_subagent_adopted_task)
     rounds = play_rounds.PlayRounds(self._runtime_session_state, owner, project_root)
+    current_request = continuation_context.get("currentWriteRequest")
     if continuation_context.get("playReservation"):
         rounds.finish(continuation_context["playReservation"], {"result": approved_result, "outcome": continuation_completion.get("outcome")})
     if native_question_answer:
         ref = native_question_reference(native_question_answer["id"]) or {}
         if owned_answer or authenticated_app_input:
             rounds.decision(native_question_answer["text"], native_question_answer["id"], ref.get("text", ""))
+            if project_context_active and not is_child:
+                current_request = {"text": native_question_answer["text"], "question": ref.get("text", ""),
+                                   "inputId": "question-answer:" + native_question_answer["id"]}
+                if owned_answer:
+                    current_request["answerTaskId"] = continuation_context.get("taskId")
         latest_feedback = todo_gate_hooks.feedback_source(user_inputs, native_question_answer["text"], questionId=native_question_answer["id"])
     elif authenticated_app_input and input_source.is_human:
         rounds.decision(str(user_source.get("message") or message), client_turn_id)
         latest_feedback = todo_gate_hooks.feedback_source(user_inputs, str(user_source.get("message") or message), clientTurnId=client_turn_id)
+        if project_context_active and not resuming_task and (
+            replacement or history or native_turn.has_prior_context or pending_task or visual_feedback
+        ):
+            current_request = {"text": user_source.get("message") or "", "inputId": client_turn_id,
+                               **({"replacesClientTurnId": replacement} if replacement else {})}
     memory_user_texts = [
         *([memory_request_text] if memory_request_text else []),
         *(str(item.get("text") or item.get("message") or "") for item in history if item.get("role") == "user"),
@@ -1013,7 +1030,7 @@ def run_turn_body(
         return items
 
     def record_consumed_steers(items: list[dict[str, Any]]) -> None:
-        nonlocal loop_reminder_pending, wake_chain, visual_feedback, latest_feedback
+        nonlocal loop_reminder_pending, wake_chain, visual_feedback, latest_feedback, current_request
         if project_context_active and any(str(item.get("inputId") or "").startswith("question-answer:") for item in items):
             visual_feedback = self._runtime_visual_feedback(session_id, project_root)
         for item in items:
@@ -1027,6 +1044,9 @@ def run_turn_body(
                 if answer or not is_child:
                     rounds.decision(str(answer or item.get("message") or ""), source_ids.get("questionId") or input_id, (ref or {}).get("text", ""))
                 latest_feedback = todo_gate_hooks.feedback_source(user_inputs, str(answer or item.get("message") or ""), **source_ids)
+                if project_context_active and not is_child:
+                    current_request = {"text": answer or item.get("message") or "", "inputId": input_id,
+                                       **({"question": (ref or {}).get("text", "")} if answer else {})}
             steer_attachments = ensure_list(item.get("attachments"))
             if not steer_attachments:
                 continue
@@ -1182,8 +1202,11 @@ def run_turn_body(
     )
 
     finished_native_calls: set[str] = set()
+    reply_received_ms = None
 
     def count_model_reply() -> bool:
+        nonlocal reply_received_ms
+        reply_received_ms = clock.offset(time.perf_counter())
         task_loop.model_turns_used += 1
         if entry := sent_knowledge.pop("history", None):
             history.append(entry)
@@ -1210,48 +1233,6 @@ def run_turn_body(
             context_usage={**snapshot, "snapshotSequence": usage_snapshot_sequence, "updatedAt": utc_now_iso()},
         )
 
-    def tool_call_trace(tool_name: str, *, call_id: str = "", ordinal: int | None = None) -> dict[str, Any]:
-        definition = self.tool_for_name(tool_name)
-        effect = definition.effective_effect if definition is not None else (
-            ToolEffect.SESSION if tool_name in {"vrcforge_runtime_action", "load_internal_tool_block", "unload_internal_tool_block"}
-            else ToolEffect.WRITE
-        )
-        return {"toolCallId": call_id or None, "modelReplyOrdinal": ordinal,
-                "effect": effect.value, "startedAt": utc_now_iso()}
-
-    def record_untraced_call(call: Mapping[str, Any], status: str, reason: str) -> None:
-        call_id = str(call["id"])
-        if call_id in finished_native_calls:
-            return
-        function = ensure_dict(call.get("function"))
-        name = str(function.get("name") or "")
-        if name == "call_tool" and isinstance(function.get("arguments"), str):
-            try:
-                proposed = ensure_dict(json.loads(function["arguments"])).get("tool")
-            except json.JSONDecodeError:
-                proposed = None
-            if isinstance(proposed, str):
-                resolved = proposed if proposed.startswith("vrcforge_") else "vrcforge_" + proposed
-                if self.tool_for_name(resolved) is not None:
-                    name = resolved
-        trace = tool_call_trace(name, call_id=call_id, ordinal=task_loop.model_turns_used or None)
-        trace.update(endedAt=trace["startedAt"], dispatchStarted=False)
-        action_id = native_call_action_id(turn_id, call_id)
-        if name == "vrcforge_runtime_action" and not reason:
-            # Final replies and other transport controls have an audit receipt.
-            # Preserve the conversation UI's assistant-message rendering.
-            self.audit.append({"event": "runtime_control_receipt", "tool": name,
-                "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
-                "actionId": action_id, "status": status, **trace})
-        else:
-            append_timeline_event(
-                "tool_result", label=name, tool=name, status=status,
-                action_id=action_id, summary=reason, call_trace=trace,
-            )
-        finished_native_calls.add(call_id)
-
-    native_turn.on_call_settled = record_untraced_call
-
     def action_approval_seed(**request: Any) -> dict[str, Any]:
         seed = runtime_approval_seed(
             tool_calls_used=tool_calls_used, exposure_layer=runtime_exposure_layer,
@@ -1268,6 +1249,9 @@ def run_turn_body(
         project_root=project_root, project_context_active=project_context_active,
         agent_name=agent_name, goal_delivery_id=goal_delivery_id,
     )
+    tool_call_trace = dispatch.bind_call_trace(
+        native_turn, task_loop, finished_native_calls, self.tool_for_name, self.audit, append_timeline_event,
+    )
 
     def shell_poll_allowed() -> bool:
         return bool(native_binding and not shell_step_params.get("background")
@@ -1276,6 +1260,7 @@ def run_turn_body(
                     and not task_loop.skill_policy_block_reason("vrcforge_shell_process"))
 
     read_batch = prepare_read_batch(
+        timeline_clock_start=timeline_clock_start,
         tool_results=self.tool_results,
         planner=self.runtime_planner, tool_for_name=self.tool_for_name, has_write_handler=self.has_write_handler,
         skills=self._runtime_skill_executor, native_turn=native_turn, task_loop=task_loop,
@@ -1291,7 +1276,7 @@ def run_turn_body(
     # Optional model-turn limits support automation. Tool-call count is
     # telemetry only; normal turns end at the model's final response.
     subagent_batch_started = False
-    with self._runtime_session_state.defer_native_selection_flush(session_id), dispatch_clock() as clock:
+    with self._runtime_session_state.defer_native_selection_flush(session_id), dispatch_clock(timeline_clock_start) as clock:
         for step_index in count():
             if stop.take():
                 discard_runtime_compaction_for_cancel()
@@ -1765,6 +1750,7 @@ def run_turn_body(
                 owner = desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id)
                 running_tool(poll_tool)
 
+                @tool_interval("readback")
                 def read_owned_poll():
                     trace = tool_call_trace(poll_tool)
                     if shell_poll:
@@ -1829,7 +1815,7 @@ def run_turn_body(
                     append_timeline_event(
                         "tool_result", label=poll_tool, tool=poll_tool, action_id=action["actionId"],
                         status=action["outcome"]["status"], summary=action["outcome"].get("summary") or "",
-                        capture_result=result,
+                        capture_result=result, timing=clock.tool_timing(),
                     )
                     tool_calls_used += 1
                     remaining_gate = ensure_dict(assess_task_terminal(plan).get("completionGate"))
@@ -2241,6 +2227,7 @@ def run_turn_body(
                 call_trace=call_trace,
                 timing={
                     "queuedNativeCall": queued_native_action,
+                    "replyReceivedMs": reply_received_ms,
                     "segmentsMs": clock.milliseconds(),
                     "includedCosts": clock.included,
                     "iterationStartMs": round((iteration_started - timeline_clock_start) * 1000, 3),
@@ -2809,7 +2796,8 @@ def run_turn_body(
                 capture_result=steps[-1].get("result"),
                 chat_tool_step={"callEventId": call_event_id, "index": len(steps) - 1},
                 call_trace=result_trace,
-                timing={"toolPhaseMs": round((time.perf_counter() - tool_phase_started) * 1000, 3)},
+                timing={"toolPhaseMs": round((time.perf_counter() - tool_phase_started) * 1000, 3),
+                        **clock.tool_timing(), **read_batch.worker_timing(native_turn.active_call_id)},
             )
 
             from checkpoint_unity_evidence import restore_failure_replan, restore_failure_terminal_plan

@@ -11,6 +11,7 @@ import vrcforge_runtime_paths as runtime_paths
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload, ensure_list_payload
 from backend.tools.catalog import build_tool_payload_preview
+from backend.tools.avatar_arguments import check_observed_avatar
 from backend.tools.contracts import AgentGatewayError
 from backend.unity import results as unity_results
 from dashboard_api_models import ClothingToggleRequest
@@ -87,11 +88,10 @@ def scan_avatar_parameters_direct(
         payload = json.loads(output_path.read_text(encoding="utf-8-sig"))
         payload.setdefault("jsonPath", str(output_path))
         payload = ensure_dict_payload(payload, "parameter scan")
-        return payload
-
-    payload = backend_values.extract_tool_result_payload(result)
-    payload = ensure_dict_payload(payload, "parameter scan")
-    unity_results.write_dashboard_json_artifact(output_path, payload)
+    else:
+        payload = ensure_dict_payload(backend_values.extract_tool_result_payload(result), "parameter scan")
+        unity_results.write_dashboard_json_artifact(output_path, payload)
+    check_observed_avatar(avatar_path, payload)
     return payload
 
 

@@ -34,10 +34,11 @@ class ContextInputs:
     def observe_result(
         self, step: Mapping[str, object], *, project_context_active: bool = False,
         retained_tool_definitions: Mapping[str, Mapping[str, object]] | None = None,
+        admitted_tool_names: set[str] | None = None,
     ) -> dict[str, object]:
         return observations.native_result_observation(
             complete_model_information, self, step, project_context_active=project_context_active,
-            retained_tool_definitions=retained_tool_definitions,
+            retained_tool_definitions=retained_tool_definitions, admitted_tool_names=admitted_tool_names,
         )
 
 
@@ -253,7 +254,7 @@ def complete_model_information(
         # actual instructions before the next model turn can use them.
         content = {
             key: result[key] for key in (
-                "name", "title", "description", "version", "instructions", "allowedTools",
+                "name", "title", "description", "version", "instructions", "allowedTools", "disallowedTools",
                 "supportFiles", "file", "content", "skills", "count",
             ) if key in result
         }
@@ -264,7 +265,7 @@ def complete_model_information(
             ))
         else:
             native_fields["installedSkillRead"] = content
-        fields.append("SkillReadPolicy=Public names in Skill text can be loaded directly. Invoke only the returned model names. Instructions do not grant tool access or write approval; read declared support files on demand.")
+        fields.append("SkillReadPolicy=Reading does not activate a Skill. Load public references if needed, call only live model names. Recommendations grant no permission. Read support files on demand.")
         return "; ".join([*fields, *causal_fields])
     if tool_name == "vrcforge_read_recent_logs":
         fields.append(

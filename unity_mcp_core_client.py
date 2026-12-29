@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend import engram
+from backend.diagnostics.dispatch_timing import included_cost, job_wait, tool_interval
 
 import json
 import logging
@@ -12,7 +13,7 @@ import socket
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -421,7 +422,7 @@ def _project_core_rw_lock(
     deadline = time.monotonic() + effective_timeout
     admit = _RUNTIME_CORE_DISPATCH.get()
     ticket = object()
-    with rw_lock.condition:
+    with tool_interval("coreWriteQueue"), rw_lock.condition:
         rw_lock.writers.append(ticket)
         try:
             while True:
@@ -911,7 +912,9 @@ class UnityMcpCoreClient:
                     }}
                 return result
             if is_write and isinstance(result, dict) and result.get("schema") == "vrcforge.write-operation.v1":
-                return self._await_write_operation(result, params["name"], execution_context)
+                wait = job_wait("coreWrite", result.get("jobId")) if result.get("status") in {"queued", "running"} else nullcontext()
+                with wait:
+                    return self._await_write_operation(result, params["name"], execution_context)
             return result
 
     def _query_write_operation(
@@ -926,7 +929,8 @@ class UnityMcpCoreClient:
         if job_id:
             arguments["jobId"] = job_id
         method = "server/cancel-write-operation" if cancel else "server/write-operation"
-        return reader._request(method, arguments)
+        with included_cost("coreWriteCancel" if cancel else "coreWriteReadback"):
+            return reader._request(method, arguments)
 
     def stop_build_test(self, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
         result = self._request(
@@ -936,6 +940,7 @@ class UnityMcpCoreClient:
         )
         return isinstance(result, dict) and result.get("stopRequested") is True
 
+    @tool_interval("recoverWriteReceipt")
     def recover_write_operation(
         self, tool_name: str, *, execution_context: dict[str, Any],
     ) -> dict[str, Any] | None:

@@ -160,7 +160,10 @@ class ProviderConfigurationService:
         persistence: ProviderConfigurationPersistencePorts,
         policy: ProviderConfigurationPolicyPorts,
         lock: ReentrantLockPort,
+        *,
+        invalidate_clients: Callable[[], None] = lambda: None,
     ) -> None:
+        self._invalidate_clients = invalidate_clients
         self._persistence = persistence
         self._policy = policy
         self._lock = lock
@@ -210,6 +213,8 @@ class ProviderConfigurationService:
         token = self._configuration_change_owner.set(True)
         try:
             yield
+            if api_config is None:
+                self._invalidate_clients()
         finally:
             self._configuration_change_owner.reset(token)
             with self._lock:
@@ -347,9 +352,12 @@ class ProviderConfigurationService:
             self._context_windows = None
             api_config = self._load_initial_api_config_locked(document)
             vision_config = self._load_initial_vision_config_locked(document)
+            changed = (self._api_config, self._vision_config) != (api_config, vision_config)
             self._api_config = api_config
             self._vision_config = vision_config
-            return api_config, vision_config
+        if changed:
+            self._invalidate_clients()
+        return api_config, vision_config
 
     def _load_initial_api_config_locked(
         self,
@@ -799,6 +807,8 @@ class ProviderConfigurationService:
             self._context_windows = windows
             self._api_config = api
             self._vision_config = vision
+        if (committed_api, committed_vision) != (api, vision):
+            self._invalidate_clients()
 
     def _write_backup_if_needed_locked(self) -> None:
         path = self._persistence.config_path

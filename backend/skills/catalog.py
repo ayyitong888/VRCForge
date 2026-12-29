@@ -353,6 +353,7 @@ def render_skill_markdown(skill: dict[str, Any]) -> str:
         ("backup-restore", "backupRestore"),
         ("tools", "tools"),
         ("allowed-tools", "allowedTools"),
+        ("recommended-tools", "recommendedTools"),
         ("disallowed-tools", "disallowedTools"),
         ("entrypoint-tool", "entrypointTool"),
         ("user-invocable", "userInvocable"),

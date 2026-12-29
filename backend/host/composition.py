@@ -342,6 +342,7 @@ from backend.common.paths import path_is_reparse_or_link
 from backend.workspace import projects as workspace_projects, selection as workspace_selection
 from backend.workspace.snapshot_selection_service import ProjectSnapshotSelectionPorts, ProjectSnapshotSelectionService
 from backend.providers import accounts, probe as provider_probe, vision as provider_vision
+from backend.providers.clients import ProviderClients
 from backend.providers.configuration import catalog_reasoning_efforts, provider_auth_label, resolve_vertex_project_location
 from backend.providers.model_catalog_service import (
     ProviderModelCatalogPolicyPorts,
@@ -509,6 +510,7 @@ PROVIDER_MODEL_CATALOG = ProviderModelCatalogService(
     context_cache_path=runtime_paths.USER_DATA_DIR / "model-context-windows.json",
     write_json=lambda path, payload: atomic_io.atomic_write_json(path, payload),
 )
+PROVIDER_CLIENTS = ProviderClients()
 PROVIDER_CONFIGURATION = ProviderConfigurationService(
     ProviderConfigurationPersistencePorts(
         config_path=CONFIG_PATH,
@@ -537,6 +539,7 @@ PROVIDER_CONFIGURATION = ProviderConfigurationService(
         catalog_reasoning_efforts=partial(catalog_reasoning_efforts, PROVIDER_MODEL_CATALOG),
     ),
     CONFIG_DOCUMENT_LOCK,
+    invalidate_clients=PROVIDER_CLIENTS.invalidate,
 )
 PROVIDER_TEXT_PROBE = ProviderTextProbeRunner(
     ProviderProbePolicyPorts(
@@ -549,9 +552,10 @@ PROVIDER_TEXT_PROBE = ProviderTextProbeRunner(
             build_openai_compatible_request_payload
         ),
         model_rejects_fixed_temperature=model_rejects_fixed_temperature,
-        settings_factory=Settings,
+        settings_factory=partial(Settings, provider_clients=PROVIDER_CLIENTS),
         runtime_request_factory=ProviderRuntimeRequest,
-    )
+    ),
+    clients=PROVIDER_CLIENTS,
 )
 CHAT_TITLE_SERVICE = ChatTitleService(
     PROVIDER_CONFIGURATION.bind_runtime_config,
@@ -619,7 +623,7 @@ vision_audit.PROVIDER_VISION = ProviderVisionService(
         profile_config=partial(provider_vision.profile_config, PROVIDER_CONFIGURATION),
     ),
     PROVIDER_VISION_POLICY,
-    ProviderVisionSdkRunner(PROVIDER_VISION_POLICY),
+    ProviderVisionSdkRunner(PROVIDER_VISION_POLICY, clients=PROVIDER_CLIENTS),
 )
 workspace_selection.PROJECT_SNAPSHOT_SELECTION = ProjectSnapshotSelectionService(
     ProjectSnapshotSelectionPorts(
@@ -2544,6 +2548,7 @@ host_lifecycle.runtime = host_lifecycle.DashboardLifecycle(
     goal_coordinator=BACKGROUND_GOAL_COORDINATOR,
     background_goals=BACKGROUND_GOALS,
     provider_configuration=PROVIDER_CONFIGURATION,
+    provider_clients=PROVIDER_CLIENTS,
     telegram=TELEGRAM_SERVICE,
     start_planner=_RUNTIME_PLANNER_MODEL.workers.start,
     shutdown_planner=_RUNTIME_PLANNER_MODEL.workers.shutdown,

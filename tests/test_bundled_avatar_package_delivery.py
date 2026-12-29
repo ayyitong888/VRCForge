@@ -85,7 +85,7 @@ def avatar_builder():
     return builder
 
 
-def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, tmp_path, avatar_builder):
+def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, tmp_path, avatar_builder, monkeypatch):
     app, gateway, service, resources = profile
     builder = avatar_builder
     key = service.generate_signing_keypair()
@@ -110,6 +110,29 @@ def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, 
             assert "references/common-avatar-rules.md" in listed["supportFiles"]
             shared = external.read_installed_skill({"name": skill_name, "file": "references/common-avatar-rules.md"})
             assert shared["content"].replace("\r\n", "\n") == common_rules
+
+    executor = gateway.runtime_skills
+    invoke = executor._ports.invoke_tool
+    dispatched = []
+
+    def observe_entrypoint(tool, *args):
+        if tool.name == "vrcforge_read_installed_skill":
+            return invoke(tool, *args)
+        dispatched.append(tool.name)
+        return {"ok": True, "avatars": []}
+
+    monkeypatch.setattr(executor, "_ports", replace(executor._ports, invoke_tool=observe_entrypoint))
+    wardrobe = "vrcforge-avatar-wardrobe"
+    read = executor.execute("vrcforge_read_installed_skill", {"name": wardrobe}, "test")
+    assert read["status"] == "executed" and not read["result"]["allowedTools"]
+    assert "vrcforge_add_outfit" in read["result"]["recommendedTools"]
+    assert "同轮声明" in read["result"]["instructions"]
+    active = executor.execute("vrcforge-avatar-head-transplant", {"activate": True}, "test")
+    assert active["status"] == "loaded" and active["result"]["allowedTools"]
+    assert dispatched == []
+    direct = executor.execute(wardrobe, {}, "test")
+    assert direct["status"] == "executed"
+    assert dispatched == [direct["entrypointTool"]] == ["vrcforge_list_avatars"]
 
 
 COMMON_SUPPORT = "references/common-avatar-rules.md"

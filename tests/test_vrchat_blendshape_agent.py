@@ -705,10 +705,20 @@ class AvatarSelectionTests(unittest.TestCase):
         self.assertEqual(selected.avatar_name, "HeroAvatar")
         self.assertEqual(selected.avatar_path, "Scene/HeroAvatar")
 
-    def test_resolves_avatar_by_partial_name(self) -> None:
-        selected = resolve_avatar_selection(make_export_payload(), "villain")
-        self.assertEqual(selected.avatar_name, "VillainAvatar")
-        self.assertEqual(selected.avatar_path, "Scene/VillainAvatar")
+    def test_partial_or_wrong_case_is_only_a_candidate(self) -> None:
+        for requested in ("villain", "Scene/villainAvatar", "VillainAvatar"):
+            with self.subTest(requested=requested), self.assertRaisesRegex(RuntimeError, "Scene/VillainAvatar"):
+                resolve_avatar_selection(make_export_payload(), requested)
+
+    def test_full_path_preserves_case_and_ambiguous_scene_identity(self) -> None:
+        paths = ["Parent/Item", "Parent/item", "Other/Item"]
+        export = {"avatars": [{"avatarPath": path, "avatarName": path.split("/")[-1], "sceneName": "Stage"}
+                              for path in paths]}
+        for path in paths:
+            self.assertEqual(resolve_avatar_selection(export, "/" + path + "/").avatar_path, path)
+        export["avatars"].append({"avatarPath": paths[0], "sceneName": "NewStage", "globalObjectId": "new-object"})
+        with self.assertRaisesRegex(RuntimeError, "NewStage.*new-object"):
+            resolve_avatar_selection(export, paths[0])
 
 
 class PlanningValidationTests(unittest.TestCase):

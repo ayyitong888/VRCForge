@@ -12,7 +12,7 @@ def test_authorized_body_fit_survives_runtime_skill_projection(tmp_path):
     projected = tmp_path / "SKILL.md"
     projected.write_text(render_skill_markdown({**skill, "instructions": skill["body"]}), encoding="utf-8")
     loaded = parse_skill_markdown(projected)
-    assert {"vrcforge_preview_blendshape_apply", "vrcforge_apply_blendshapes"} <= set(loaded["allowedTools"])
+    assert {"vrcforge_preview_blendshape_apply", "vrcforge_apply_blendshapes"} <= set(loaded["recommendedTools"])
     body = loaded["body"]
     assert "默认保留全局体型" in body and "可恢复试调" in body
     assert "references/workflow.md" in body

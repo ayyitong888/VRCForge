@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 
 from planner_structured_tool_evidence import project_structured_tool_evidence
+from backend.tools.avatar_arguments import observed_avatar_identity
 
 
 def _pick(row, keys):
@@ -39,7 +40,12 @@ def scan_weight_fields(step, sanitize, budget):
         if not destination[count_key]:
             del destination[count_key]
 
-    if tool == "vrcforge_scan_blendshapes" and source.get("blendshapeNames"):
+    if tool == "vrcforge_scan_blendshapes":
+        avatar = source.get("selectedAvatar")
+        if isinstance(avatar, Mapping) and (identity := observed_avatar_identity(avatar)) and public(identity):
+            facts["selectedAvatar"] = identity
+        if not source.get("blendshapeNames"):
+            return facts if fits() else {}
         targets = source.get("blendshapes", [])
         groups = source.get("otherActiveBlendshapes", [])
         if not isinstance(targets, list) or not isinstance(groups, list):

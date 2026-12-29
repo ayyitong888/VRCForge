@@ -121,6 +121,7 @@ class ExternalInstalledSkillRegistryService:
              "scope": skill.get("description") or skill.get("whenToUse") or "",
              "version": skill.get("version") or skill.get("packageVersion"),
              "supportFiles": skill.get("supportFiles") or [], "allowedTools": skill.get("allowedTools") or [],
+             "recommendedTools": skill.get("recommendedTools") or [],
              "contents": {"SKILL.md": skill["instructions"],
                           **{row["path"]: row["content"] for row in skill["_supportContents"]}}}
             for skill in skills if self._visible(skill) and not skill.get("disableModelInvocation")
@@ -212,6 +213,8 @@ class ExternalInstalledSkillRegistryService:
                 **({"distribution": str(skill["distribution"])} if skill.get("distribution") else {}),
                 "instructions": str(skill.get("instructions") or ""),
                 "allowedTools": ensure_string_list(skill.get("allowedTools")),
+                **({"recommendedTools": ensure_string_list(skill["recommendedTools"])} if skill.get("recommendedTools") else {}),
+                **({"disallowedTools": ensure_string_list(skill["disallowedTools"])} if skill.get("disallowedTools") else {}),
                 "supportFiles": support_files,
                 "nativePrompt": {"method": "prompts/get", "name": name},
                 **self._execution_metadata(

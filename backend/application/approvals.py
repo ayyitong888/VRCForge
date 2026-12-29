@@ -30,6 +30,17 @@ if TYPE_CHECKING:
     from desktop_computer_use_service import DesktopComputerUseService
 
 
+def blocks_branch_replacement(approval: dict[str, Any], session_id: str) -> bool:
+    """Only a live approval or a resumable write still needs the original branch."""
+    if session_id not in (approval.get("sessionId"), ensure_dict(approval.get("taskContext")).get("sessionId")):
+        return False
+    status = approval.get("status")
+    if status == "partial":
+        from unity_import_recovery import completed_import_readback_job
+        return not completed_import_readback_job(approval.get("resultSummary"))
+    return status in {"pending", "approved", "applying"}
+
+
 def broadcast_current_approvals(
     *, list_approvals: Callable[[], list[dict[str, Any]]], broadcast: Callable[..., Awaitable[None]],
 ) -> Awaitable[None]:

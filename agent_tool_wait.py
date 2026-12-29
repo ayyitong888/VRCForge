@@ -2,6 +2,8 @@
 
 from time import monotonic
 
+from backend.diagnostics.dispatch_timing import included_cost
+
 
 def await_tool_observation(read, wait, *, is_pending, timeout, interval, clock=monotonic, initial=None):
     """Return the last observation and whether the caller's wait budget expired.
@@ -19,8 +21,9 @@ def await_tool_observation(read, wait, *, is_pending, timeout, interval, clock=m
         remaining = interval if deadline is None else deadline - clock()
         if remaining <= 0:
             return payload, True
-        if not wait(min(interval, remaining)):
-            return payload, False
+        with included_cost("observationWait"):
+            if not wait(min(interval, remaining)):
+                return payload, False
         if deadline is not None and clock() >= deadline:
             return payload, True
         payload = read()

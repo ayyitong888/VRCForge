@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from backend.providers.gateway import anthropic_auth, google_gateway_client, openai_auth
+from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, google_ssl_context, openai_auth
+from backend.providers.clients import certificate_environment, prediction_lease
 
 import asyncio
 import json
-import os
 import re
 from collections.abc import Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from functools import lru_cache
 from ipaddress import ip_address
@@ -107,7 +108,7 @@ async def prediction_reasoning_effort(
 
 
 @lru_cache(maxsize=4)
-def _prediction_ssl_context(trust_env: bool, certificate_environment: tuple[str | None, ...]) -> SSLContext:
+def _prediction_ssl_context(trust_env: bool, certificate_environment: tuple) -> SSLContext:
     import httpx
 
     # The environment paths key the cache. HTTPX applies its usual CA selection
@@ -136,66 +137,79 @@ async def request_prediction_text(
         local_model = host.rstrip(".").lower() == "localhost"
     # A system proxy can keep a local provider running after the caller disconnects.
     trust_env = not local_model
-    certificate_environment = (os.getenv("SSL_CERT_FILE"), os.getenv("SSL_CERT_DIR")) if trust_env else ()
-    ssl_context = _prediction_ssl_context(trust_env, certificate_environment)
     gateway = config.gateway if config.provider == "custom" else None
-    async with httpx.AsyncClient(
-        timeout=PREDICTION_TIMEOUT, follow_redirects=False, trust_env=trust_env, verify=ssl_context,
-    ) as transport:
-        if protocol == "generate_content":
-            from google import genai
-            from google.genai import types
+    credential = config.api_key
+    if config.provider == "chatgpt":
+        from chatgpt_integration.adapter import CHATGPT_RESPONSES_BASE_URL
+        from chatgpt_integration.service import get_chatgpt_auth_service
 
-            options = types.HttpOptions(
-                **(custom_gemini_http_options(config.base_url) if config.provider == "custom" else {}),
-                timeout=int(PREDICTION_TIMEOUT * 1000),
-                retry_options=types.HttpRetryOptions(attempts=1),
-                httpx_async_client=transport,
-            )
-            if config.provider == "vertexai":
-                project, location = resolve_vertex(config.base_url)
-                from backend.providers.vertex_account import vertex_client
-                client = vertex_client(project, location, http_options=options)
+        if config.base_url.rstrip("/") != CHATGPT_RESPONSES_BASE_URL:
+            return ""
+        # Refresh before checkout. Both the account and token generation matter.
+        credential = await asyncio.to_thread(get_chatgpt_auth_service().access_token, credential)
+
+    @asynccontextmanager
+    async def create_client():
+        async with AsyncExitStack() as stack:
+            context = (google_ssl_context(vertex=True) if config.provider == "vertexai" else
+                       _prediction_ssl_context(trust_env, certificate_environment() if trust_env else ()))
+            transport = await stack.enter_async_context(httpx.AsyncClient(
+                timeout=PREDICTION_TIMEOUT, follow_redirects=False, trust_env=trust_env, verify=context,
+            ))
+            if protocol == "generate_content":
+                from google import genai
+                from google.genai import types
+                options = types.HttpOptions(
+                    **(custom_gemini_http_options(config.base_url) if gateway else {}),
+                    timeout=int(PREDICTION_TIMEOUT * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                    httpx_async_client=transport,
+                    async_client_args={"ssl": context, "verify": context},
+                )
+                if config.provider == "vertexai":
+                    from backend.providers.vertex_account import vertex_client
+                    # Keep the SDK's Vertex account and endpoint selection.
+                    project, location = resolve_vertex(config.base_url)
+                    client = vertex_client(project, location, http_options=options)
+                else:
+                    options.client_args = {**(options.client_args or {}), "verify": context}
+                    client = (google_gateway_client(config.api_key, options, gateway) if gateway else
+                              genai.Client(api_key=config.api_key, http_options=options))
+                stack.callback(client.close)
+                stack.push_async_callback(client.aio.aclose)
+            elif protocol == "messages":
+                from anthropic import AsyncAnthropic
+                base = endpoint_for_protocol(config.base_url, protocol, provider=config.provider) if config.base_url else None
+                client = AsyncAnthropic(**anthropic_auth(gateway, transport, credential), base_url=base,
+                                        http_client=transport, max_retries=0)
             else:
-                client = (google_gateway_client(config.api_key, options, gateway) if gateway else
-                          genai.Client(api_key=config.api_key, http_options=options))
-            try:
-                generation = build_gemini_generate_config(settings, types)
-                result = await client.aio.models.generate_content(model=config.model, contents=prompt, config=generation)
-                return str(result.text or "")
-            finally:
-                await client.aio.aclose()
-                client.close()
-        if protocol == "messages":
-            from anthropic import AsyncAnthropic
+                from openai import AsyncOpenAI
+                client = AsyncOpenAI(
+                    **openai_auth(gateway, transport, credential if gateway else credential or "ollama"),
+                    base_url=endpoint_for_protocol(config.base_url, protocol, provider="custom")
+                    if gateway else config.base_url or None,
+                    http_client=transport, max_retries=0,
+                )
+            yield client
 
-            base_url = endpoint_for_protocol(config.base_url, "messages", provider=config.provider) if config.base_url else None
+    account = Gateway().fingerprint(config.api_key) if config.provider == "chatgpt" else None
+    async with prediction_lease(
+        getattr(settings, "provider_clients", None), create_client, protocol=protocol, provider=config.provider,
+        endpoint=config.base_url, key=credential, gateway=gateway, policy=(trust_env, account),
+    ) as lease:
+        client = lease.client
+        if protocol == "generate_content":
+            from google.genai import types
+            generation = build_gemini_generate_config(settings, types)
+            result = await client.aio.models.generate_content(model=config.model, contents=prompt, config=generation)
+            return str(result.text or "")
+        if protocol == "messages":
             payload = build_anthropic_request_payload(settings, prompt)
-            # Manual thinking is only enabled for an explicit prediction effort.
             if config.provider == "anthropic" and not explicit_reasoning:
                 payload.pop("thinking", None)
-            client = AsyncAnthropic(**anthropic_auth(gateway, transport, config.api_key), base_url=base_url, http_client=transport, max_retries=0)
             result = await client.messages.create(**payload, stream=False)
             return "".join(item.text for item in result.content if item.type == "text") if result.stop_reason == "end_turn" else ""
 
-        from openai import AsyncOpenAI
-
-        credential = config.api_key
-        if config.provider == "chatgpt":
-            from chatgpt_integration.adapter import CHATGPT_RESPONSES_BASE_URL
-            from chatgpt_integration.service import get_chatgpt_auth_service
-
-            if config.base_url.rstrip("/") != CHATGPT_RESPONSES_BASE_URL:
-                return ""
-            # The existing account store may refresh credentials synchronously.
-            # Model generation itself always runs on the cancellable transport.
-            credential = await asyncio.to_thread(get_chatgpt_auth_service().access_token, credential)
-        client = AsyncOpenAI(
-            **openai_auth(gateway, transport, credential if gateway else credential or "ollama"),
-            base_url=endpoint_for_protocol(config.base_url, protocol, provider="custom")
-            if config.provider == "custom" else config.base_url or None,
-            http_client=transport, max_retries=0,
-        )
         if protocol == "responses":
             payload = {
                 "model": config.model,
@@ -206,10 +220,12 @@ async def request_prediction_text(
             if config.thinking_level:
                 payload["reasoning"] = {"effort": config.thinking_level}
             if config.provider == "chatgpt":
+                lease.reusable = False
                 stream = await client.responses.create(**payload, stream=True, include=["reasoning.encrypted_content"])
                 async with stream:
                     async for event in stream:
                         if event.type == "response.completed":
+                            lease.reusable = True
                             return str(event.response.output_text or "")
                 return ""
             result = await client.responses.create(**payload)

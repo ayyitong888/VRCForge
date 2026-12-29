@@ -1,12 +1,13 @@
 """Existing ledger events carry timing; the live/model timeline stays unchanged."""
 import json
+import threading
 
 import pytest
 
 from agent_runtime_turn_identity import continuation_client_turn_id
 from backend.context import budget as context_budget
 from backend.context.knowledge import knowledge_step_evidence
-from tests.test_native_runtime_gateway import call, run, setup_gateway
+from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 from tool_failure_guidance import search_error
 
 
@@ -131,3 +132,53 @@ def test_queued_dispatch_timing_attributes_prior_persistence_without_extra_event
     assert len(persisted) == len(emitted)
     assert [row["timing"] for row in persisted] == [row["timing"] for row in emitted]
     assert all("timing" not in row["timelineEvent"] for row in persisted)
+
+
+def test_parallel_read_spans_keep_worker_times_separate_from_owner_wait(tmp_path):
+    batch = call("left", "fixture_read", {"path": "left"})
+    batch["tool_calls"] += call("right", "fixture_read", {"path": "right"})["tool_calls"]
+    gateway, model, _ = setup_gateway(tmp_path, [batch, finish])
+    both = threading.Barrier(2, timeout=3)
+
+    def read(args):
+        both.wait()
+        return {"text": args["path"]}
+
+    gateway.register_tool("fixture_read", "Read the fixture.", "read/debug", read, effect="read")
+    result = run(gateway, tmp_path, maxAgenticTurns=2)
+    events = [e for e in gateway.runtime_runs.read_events(limit=0) if e.get("timelineEvent")]
+    calls = [e["timing"] for e in events if e["timelineEvent"]["kind"] == "tool_call"]
+    first, second = [e["timing"] for e in events if e["timelineEvent"]["kind"] == "tool_result"]
+    assert calls[0]["replyReceivedMs"] == calls[1]["replyReceivedMs"]
+    spans = [row["worker"]["intervalsMs"] for row in (first, second)]
+    starts, ends = zip(*(worker["execute"][0] for worker in spans))
+    assert max(starts) < min(ends) <= first["eventReadyMs"] <= calls[1]["eventReadyMs"]
+    assert all(calls[0]["replyReceivedMs"] <= worker["workerQueue"][0][0]
+               <= worker["workerQueue"][0][1] <= start for worker, start in zip(spans, starts))
+    assert first["intervalsMs"]["parallelJoin"][0][1] >= max(ends)
+    assert "parallelJoin" not in second.get("intervalsMs", {})
+    assert "intervalsMs" not in json.dumps([result["timeline"], model.requests])
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_manual_approval_records_checkpoint_and_handler_on_its_own_ledger(tmp_path, failed):
+    from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
+
+    request = call("write", "fixture_write", {"projectRoot": str(tmp_path / "UnityProject"), "value": 2})
+    gateway, _, invoked = _write_gateway_for_mode(tmp_path, [request], **(
+        {"handler_result": {"ok": False, "error": "fixture failure"}} if failed else {}))
+    _set_mode(gateway, "approval")
+    pending = run(gateway, tmp_path, message="Apply this fixture")
+    assert not invoked
+    approval_id = pending["approval_id"]
+    gateway.approval_transactions.approve(approval_id)
+    applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
+    assert len(invoked) == 1 and "intervalsMs" not in json.dumps(applied)
+    record, = [e for e in gateway.runtime_runs.read_events(limit=0)
+               if e.get("approvalId") == approval_id and e["event"] in {"approval_applied", "approval_failed"}]
+    timing = record["timing"]
+    assert timing["clock"] == "monotonic_apply_ms"
+    checkpoint, = timing["intervalsMs"]["checkpoint"]
+    handler, = timing["intervalsMs"]["execute"]
+    assert 0 <= checkpoint[0] <= checkpoint[1] <= handler[0] <= handler[1] <= timing["eventReadyMs"]
+    assert record["status"] != "applied" if failed else record["status"] == "applied"

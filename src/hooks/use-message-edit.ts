@@ -222,7 +222,7 @@ export function useMessageEdit({
       baseItems: chat.items.slice(0, index),
       attachmentPayloads: chat.attachmentPayloads,
       compactedAttachmentRefs: chat.compactedAttachmentRefs,
-      sessionId: "",
+      sessionId: chat.sessionId,
       restoreOnFailure: {
         items: chat.items.slice(index),
         sessionId: chat.sessionId,
@@ -243,7 +243,8 @@ export function useMessageEdit({
     });
     const state = retryStateRef.current;
     if (!chat || state.chatId !== chat.id) return;
-    if (state.busy || isChatRunActive(chat.id) || pendingConversationRetry(chat, itemId, state.tasks, state.runs)) {
+    if (state.busy || isChatRunActive(chat.id) || hasUnresolvedRuntimeState(chat.id, chat.sessionId)
+      || pendingConversationRetry(chat, itemId, state.tasks, state.runs)) {
       setError(t("chat.cannotActionWhileRunning"));
       return;
     }

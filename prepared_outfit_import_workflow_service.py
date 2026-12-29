@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from backend.tools.contracts import AgentGatewayError
 from backend.diagnostics.tool_receipt import diagnostic_receipt
+from backend.diagnostics.dispatch_timing import included_cost, job_wait
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     install_prepared_calls,
@@ -865,7 +866,8 @@ class PreparedOutfitImportApprovedWriteService:
             if self._ports.monotonic() >= deadline:
                 break
             try:
-                payload = self._ports.poll_import(poll_settings, job_id)
+                with included_cost("importReadback"):
+                    payload = self._ports.poll_import(poll_settings, job_id)
             except self._ports.handled_errors as exc:
                 cause = getattr(exc, "cause_code", "")
                 # A blocking AssetDatabase import can delay a read-only poll.
@@ -1263,7 +1265,8 @@ class PreparedOutfitImportApprovedWriteService:
                 )
                 if payload.get("pending") is True:
                     failure_layer = "unity_core_job_polling"
-                    payload = self._wait_for_job(settings, payload)
+                    with job_wait("unityImport", job_id):
+                        payload = self._wait_for_job(settings, payload)
                 if (
                     payload.get("ok") is not True
                     or str(payload.get("status") or "") != "completed"

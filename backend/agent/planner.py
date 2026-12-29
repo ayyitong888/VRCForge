@@ -31,6 +31,7 @@ from backend.context import native as native_context
 from backend.context import prompt as legacy_prompt
 from backend.context import selection as tool_selection
 from backend.context.tool_images import guard_tool_request
+from backend.providers.request_context import DispatchAttempts
 from backend.providers.turn_model import PlannerTurnPort, PlannerTurnScope
 from backend.skills.scope import ACTIVATION_SCHEMA
 from backend.tools import contracts as tool_contracts
@@ -506,6 +507,7 @@ class RuntimePlannerService:
                 for format_attempt in range(1 if native else 2):
                     mark("plan.serialize")
                     rejected_native_batch = False
+                    attempts = DispatchAttempts()
                     try:
                         while True:
                             if queued_receipt is None:
@@ -519,11 +521,12 @@ class RuntimePlannerService:
                                         on_context_usage_changed()
                             try:
                                 mark("plan.route")
-                                raw_response = (
-                                    turn_contracts.PlannerModelResult("", assistant_message=queued_receipt, finish_reason="tool_calls")
-                                    if queued_receipt is not None else
-                                    model_port.plan_native(native_request) if native else model_port.plan(prompt)
-                                )
+                                with attempts.bind():
+                                    raw_response = (
+                                        turn_contracts.PlannerModelResult("", assistant_message=queued_receipt, finish_reason="tool_calls")
+                                        if queued_receipt is not None else
+                                        model_port.plan_native(native_request) if native else model_port.plan(prompt)
+                                    )
                                 mark("plan.queue" if queued_receipt is not None else "plan.provider")
                                 if queued_receipt is None and self._read_catalogs.get() is not None:
                                     # Authority may have changed during provider I/O.

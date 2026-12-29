@@ -7,6 +7,7 @@ from typing import Any
 from agent_tool_result_contract import pending_execution_receipt
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
+from backend.diagnostics.dispatch_timing import job_wait, tool_interval
 from backend.unity import job_status as unity_job_status
 from backend.workspace.connection import build_agent_connection_request
 from unity_mcp_core_client import APP_AVATAR_UPLOAD_POLL_LANE, UnityMcpCoreClient
@@ -136,9 +137,10 @@ def wait_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     tool = _build_tool(params)
     settings, job_id = _build_test_status_context(params)
     try:
-        signal = UnityMcpCoreClient(settings.unity_project_path, timeout_seconds=182)._request(
-            "server/wait-build-test", {"jobId": job_id}, execution_context={"lane": "app_build_test_poll"},
-        )
+        with job_wait("buildTest", job_id):
+            signal = UnityMcpCoreClient(settings.unity_project_path, timeout_seconds=182)._request(
+                "server/wait-build-test", {"jobId": job_id}, execution_context={"lane": "app_build_test_poll"},
+            )
     except UnityMcpCoreConnectionError as error:
         signal = getattr(error, "details", {})
     signal = ensure_dict_payload(signal, "local Build & Test completion event")
@@ -146,7 +148,8 @@ def wait_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         payload = ensure_dict_payload(signal.get("result"), "local Build & Test result")
         _check_build_result(payload, settings, job_id, tool)
         return payload
-    retained = _read_build_test_status(settings, job_id, tool)
+    with tool_interval("retainedJobReadback"):
+        retained = _read_build_test_status(settings, job_id, tool)
     if observation := signal.get("newUnityWindows"):
         if later := retained.get("newUnityWindows"):
             observation = {**observation, **later, "windows": [*observation.get("windows", ()), *later.get("windows", ())]}

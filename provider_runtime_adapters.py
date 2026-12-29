@@ -1,6 +1,6 @@
 """Bounded runtime adapters for provider-specific model protocols.
 
-Each adapter owns one request-scoped SDK client.  It may contact only the
+Each adapter exclusively borrows one SDK client. It may contact only the
 configured provider base URL, authenticates with the caller-validated bearer
 credential, and never executes a returned tool call.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 from backend.diagnostics.request_details import RequestDetails, observe
 
 from backend.providers.errors import reported_error
+from backend.providers.clients import ProviderClients, client_lease, take_client
 from backend.providers.gateway import Gateway, openai_client
 
 import json
@@ -165,7 +166,10 @@ class _ResponsesRequestBase:
     def __init__(
         self, *, api_key: str, base_url: str, client_factory: Callable[..., Any] | None = None,
         max_retries: int | None = None, gateway: Gateway | None = None,
+        clients: ProviderClients | None = None, provider: str = "openai",
     ) -> None:
+        self._clients = clients if client_factory is None else None
+        self._provider = provider
         self._gateway = gateway
         self._api_key = validate_provider_api_key(api_key)
         self._base_url = str(base_url or "").rstrip("/")
@@ -199,7 +203,16 @@ class _ResponsesRequestBase:
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
         )
-        return openai_client(OpenAI, self._gateway, self._api_key, streaming=streaming, **kwargs)
+        try:
+            return openai_client(OpenAI, self._gateway, self._api_key, streaming=streaming, **kwargs)
+        except Exception:
+            kwargs["http_client"].close()
+            raise
+
+    def _client_route(self, streaming: bool, lane: str):
+        return dict(owner=self._clients, factory=lambda: self._client(streaming=streaming),
+                    lane=lane, protocol="responses", provider=self._provider, endpoint=self._base_url,
+                    key=self._api_key, gateway=self._gateway, policy=(streaming, self._max_retries))
 
     def _empty_completion_error(self) -> str:
         return f"{self._provider_label} returned no message or planner action."
@@ -230,20 +243,10 @@ class _ResponsesRequestBase:
             self._configure_reasoning(payload, request.reasoning_effort)
         if request.max_output_tokens is not None:
             payload["max_output_tokens"] = request.max_output_tokens
-        client = self._client(streaming=request.stream_callback is not None or request.mode == "probe")
-        watcher_stop = threading.Event()
-        cancel_watcher: threading.Thread | None = None
-        if request.cancel_event is not None:
-            def close_on_cancel() -> None:
-                while not watcher_stop.is_set():
-                    if request.cancel_event.wait(0.05):
-                        close = getattr(client, "close", None)
-                        if callable(close):
-                            close()
-                        return
-            cancel_watcher = threading.Thread(target=close_on_cancel, name="vrcforge-responses-cancel", daemon=True)
-            cancel_watcher.start()
-        try:
+        route = self._client_route(request.stream_callback is not None or request.mode == "probe",
+                                   "probe" if request.mode == "probe" else "model")
+        with client_lease(**route, cancel_event=request.cancel_event) as lease:
+            client = lease.client
             if request.stream_callback is not None:
                 try:
                     observe(RequestDetails.start, "responses")
@@ -253,9 +256,14 @@ class _ResponsesRequestBase:
                     # safe for the planner's bounded pre-response retry gate.
                     setattr(exc, "stream_started", False)
                     raise
-                return self._consume_stream(
-                    stream, request.stream_callback, planner_mode=request.mode == "planner", activity_callback=request.stream_activity_callback
-                )
+                try:
+                    return self._consume_stream(
+                        stream, request.stream_callback, planner_mode=request.mode == "planner", activity_callback=request.stream_activity_callback
+                    )
+                finally:
+                    close = getattr(stream, "close", None)
+                    if callable(close):
+                        close()
             for attempt in range(2):
                 try:
                     try:
@@ -272,15 +280,8 @@ class _ResponsesRequestBase:
                 except RuntimeError as exc:
                     if request.mode == "probe" or attempt != 0 or str(exc) != self._empty_completion_error():
                         raise
+                    observe(RequestDetails.finish, None, exc)
             raise AssertionError("bounded Responses retry loop exhausted unexpectedly")
-        finally:
-            watcher_stop.set()
-            if cancel_watcher is not None:
-                cancel_watcher.join(0.2)
-            close = getattr(client, "close", None)
-            if callable(close):
-                close()
-
 
     def _configure_reasoning(self, payload, effort):
         payload["reasoning"] = {"effort": effort}
@@ -413,8 +414,9 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
             self._configure_reasoning(payload, reasoning_effort)
         if max_output_tokens is not None:
             payload["max_output_tokens"] = max_output_tokens
+        client, release = take_client(**self._client_route(True, "model"))
         response = stream_response(
-            self._client(streaming=True), payload, cancel_event=cancel_event,
+            client, payload, cancel_event=cancel_event, release_client=release,
             stream_callback=stream_callback, activity_callback=stream_activity_callback,
             error_factory=ProviderResponseError, provider_label=self._provider_label,
         )

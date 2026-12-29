@@ -153,6 +153,13 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
     notificationSummary = t("approval.presentation.genericNotificationSummary");
   }
 
+  const requested = avatarTarget(argumentsValue);
+  const previewed = avatarTarget(approval.preview || {});
+  if (requested) summary += " " + t("approval.presentation.requestedTarget", { target: requested });
+  if (previewed && previewed !== requested) {
+    summary += " " + t("approval.presentation.previewTarget", { target: previewed });
+  }
+
   const checkpointPolicy = approval.taskContext?.checkpointUserPolicy;
   if (
     checkpointPolicy?.schema === "vrcforge.user_checkpoint_policy.v1" &&
@@ -193,6 +200,13 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
       preview: approval.preview,
     }),
   };
+}
+
+function avatarTarget(value: Record<string, unknown>): string {
+  const path = readString(value, "avatarPath", "avatar_path", "animatorRootPath");
+  if (!path) return "";
+  return [readString(value, "scenePath", "sceneName"), path, readString(value, "globalObjectId")]
+    .filter(Boolean).join(" · ");
 }
 
 function readBoolean(value: Record<string, unknown>, key: string): boolean {

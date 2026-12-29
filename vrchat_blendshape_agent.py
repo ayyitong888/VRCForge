@@ -5,6 +5,7 @@ from backend.providers.web_search import native_search_tool, search_unsupported
 from backend.diagnostics.request_details import RequestDetails, observe
 
 from backend.providers.errors import raise_for_reported_error, reported_error
+from backend.providers.clients import ProviderClients, client_lease
 from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, google_stream_options, openai_client
 
 import argparse
@@ -13,7 +14,6 @@ import json
 import mimetypes
 import os
 import re
-import threading
 import time
 import uuid
 from collections.abc import Sequence
@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 
 from pydantic import BaseModel, Field, ValidationError
 from backend.common.values import extract_json_block, McpResult
+from backend.tools.avatar_arguments import observed_avatar_identity
 from model_provider_adapters import normalize_provider_api_type, validate_provider_api_key
 from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_protocol, normalize_provider_endpoint
 from provider_protocol_negotiation import (
@@ -159,6 +160,7 @@ class Settings:
     chatgpt_fast_mode: bool = False
     gateway: Gateway = Gateway()
     native_web_search: bool = False
+    provider_clients: ProviderClients | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -719,7 +721,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--avatar",
-        help="Exact or partial avatar path/name from the export. Required when multiple avatars are present.",
+        help="Exact, case-sensitive avatar path from the export. Required when multiple avatars are present.",
     )
     parser.add_argument(
         "--list-avatars",
@@ -1169,12 +1171,12 @@ def resolve_avatar_selection(export_payload: dict[str, Any], requested_avatar: s
         if len(matches) == 1:
             return to_selected_avatar(matches[0])
         if len(matches) > 1:
-            options = "\n".join(f"- {avatar.get('avatarPath', '<unknown path>')}" for avatar in matches)
+            options = "\n".join(f"- {observed_avatar_identity(avatar)}" for avatar in matches)
             raise RuntimeError(
                 f"Avatar selector '{requested_avatar}' matched multiple avatars. Be more specific:\n{options}"
             )
 
-        available = "\n".join(f"- {avatar.get('avatarPath', '<unknown path>')}" for avatar in avatars)
+        available = "\n".join(f"- {observed_avatar_identity(avatar)}" for avatar in avatars)
         raise RuntimeError(
             f"Avatar selector '{requested_avatar}' did not match any exported avatars.\nAvailable avatars:\n{available}"
         )
@@ -1188,22 +1190,8 @@ def resolve_avatar_selection(export_payload: dict[str, Any], requested_avatar: s
 
 
 def find_avatar_matches(avatars: list[dict[str, Any]], requested_avatar: str) -> list[dict[str, Any]]:
-    requested = normalize_token(requested_avatar)
-    exact_matches = [
-        avatar
-        for avatar in avatars
-        if normalize_token(avatar.get("avatarPath", "")) == requested
-        or normalize_token(avatar.get("avatarName", "")) == requested
-    ]
-    if exact_matches:
-        return exact_matches
-
-    return [
-        avatar
-        for avatar in avatars
-        if requested in normalize_token(avatar.get("avatarPath", ""))
-        or requested in normalize_token(avatar.get("avatarName", ""))
-    ]
+    requested = requested_avatar.strip().strip("/")
+    return [avatar for avatar in avatars if requested and str(avatar.get("avatarPath") or "").strip("/") == requested]
 
 
 def to_selected_avatar(avatar: dict[str, Any]) -> SelectedAvatar:
@@ -2223,7 +2211,8 @@ def request_responses_plan_with_metadata(
             **(
                 {"session_id": session_id, "native_turn_state": native_turn_state,
                  **({"fast_mode": True} if settings.chatgpt_fast_mode else {})}
-                if provider == "chatgpt" else _llm_sdk_retry_kwargs(settings)
+                if provider == "chatgpt" else {**_llm_sdk_retry_kwargs(settings),
+                    "clients": getattr(settings, "provider_clients", None), "provider": provider}
             ),
         )
         source = f"{provider}-responses"
@@ -2293,6 +2282,7 @@ def request_responses_plan_with_metadata(
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
         client_factory=client_factory,
+        clients=getattr(settings, "provider_clients", None), provider=provider,
         **({"gateway": settings.gateway} if provider == "custom" else {}),
         **(_llm_sdk_retry_kwargs(settings) | _openrouter_transport_kwargs(settings)),
     )
@@ -2506,18 +2496,23 @@ def request_gemini_plan_with_metadata(
         generate_config = _google_native_config(settings, genai_types, generate_config, native_system, native_tools or ())
     custom = normalize_provider_name(settings.llm_provider) == "custom"
     options = genai_types.HttpOptions(**custom_gemini_http_options(settings.llm_base_url)) if custom else None
-    client = google_gateway_client(settings.llm_api_key, options, settings.gateway if custom else None,
-                                   streaming=native_mode and stream_callback is not None)
-    watcher_stop, watcher = _start_provider_cancel_watcher(client, cancel_event, name="vrcforge-gemini-cancel")
-    try:
+    streaming = native_mode and stream_callback is not None
+
+    def create_client():
+        return google_gateway_client(settings.llm_api_key, options, settings.gateway if custom else None, streaming=streaming)
+
+    def send(lease):
+        client = lease.client
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Gemini request cancelled.")
         observe(RequestDetails.start, "generate_content")
         if native_mode:
-            return _request_google_native_plan(
+            result = _request_google_native_plan(
                 settings, client, contents, generate_config, stream_callback, cancel_event, stream_activity_callback,
                 source="gemini",
             )
+            lease.reusable = not streaming or bool(result.finish_reason)
+            return result
         if stream_callback is not None and not image_paths:
             chunks: list[str] = []
             final_chunk: Any = None
@@ -2537,6 +2532,7 @@ def request_gemini_plan_with_metadata(
                     continue
                 chunks.append(text)
                 stream_callback(text)
+            lease.reusable = bool(_gemini_finish_reason(final_chunk))
             return LlmPlanResponse(
                 text="".join(chunks),
                 reasoning=extract_llm_reasoning_trace(final_chunk, settings, source="gemini") if final_chunk is not None else {"itemCount": 0, "items": [], "provider": settings.llm_provider, "model": settings.llm_model, "source": "gemini"},
@@ -2559,13 +2555,11 @@ def request_gemini_plan_with_metadata(
             model=actual_response_model(response),
             truncation=_truncation_metadata(settings) if _gemini_finish_reason(response) == "length" else {},
         )
+    try:
+        with _plan_client(settings, "generate_content", create_client, cancel_event, streaming) as lease:
+            return send(lease)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(format_multimodal_error(exc, settings, bool(image_paths), "Gemini")) from exc
-    finally:
-        watcher_stop.set()
-        if watcher is not None:
-            watcher.join(0.2)
-        _close_provider_client_quietly(client)
 
 
 def request_vertex_ai_plan(
@@ -2631,17 +2625,19 @@ def request_vertex_ai_plan_with_metadata(
     try:
         from backend.providers.vertex_account import vertex_client
         options = google_stream_options() if native_mode and stream_callback is not None else None
-        client = vertex_client(project, location, http_options=options)
-        watcher_stop, watcher = _start_provider_cancel_watcher(client, cancel_event, name="vrcforge-vertex-cancel")
-        try:
+        with _plan_client(settings, "generate_content", lambda: vertex_client(project, location, http_options=options),
+                          cancel_event, options is not None) as lease:
+            client = lease.client
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("Vertex AI request cancelled.")
             observe(RequestDetails.start, "generate_content")
             if native_mode:
-                return _request_google_native_plan(
+                result = _request_google_native_plan(
                     settings, client, contents, generate_config, stream_callback, cancel_event, stream_activity_callback,
                     source="vertexai",
                 )
+                lease.reusable = stream_callback is None or bool(result.finish_reason)
+                return result
             if stream_callback is not None and not image_paths:
                 chunks: list[str] = []
                 final_chunk: Any = None
@@ -2661,6 +2657,7 @@ def request_vertex_ai_plan_with_metadata(
                         continue
                     chunks.append(text)
                     stream_callback(text)
+                lease.reusable = bool(_gemini_finish_reason(final_chunk))
                 return LlmPlanResponse(
                     text="".join(chunks),
                     reasoning=extract_llm_reasoning_trace(final_chunk, settings, source="vertexai") if final_chunk is not None else {"itemCount": 0, "items": [], "provider": settings.llm_provider, "model": settings.llm_model, "source": "vertexai"},
@@ -2679,11 +2676,6 @@ def request_vertex_ai_plan_with_metadata(
                 usage=extract_llm_token_usage(response, settings, source="vertexai"),
                 model=actual_response_model(response),
             )
-        finally:
-            watcher_stop.set()
-            if watcher is not None:
-                watcher.join(0.2)
-            _close_provider_client_quietly(client)
     except Exception as exc:  # noqa: BLE001
         detail = (
             f"Google Vertex AI request failed for model {settings.llm_model} "
@@ -2953,6 +2945,15 @@ def _llm_sdk_retry_kwargs(settings: Settings) -> dict[str, int]:
 _INTERACTIVE_HTTP_TIMEOUT = (10.0, 120.0, 10.0, 10.0)  # connect, read, write, pool
 
 
+def _plan_client(settings, protocol, factory, cancel_event, streaming):
+    return client_lease(
+        getattr(settings, "provider_clients", None), factory, lane="model", protocol=protocol,
+        provider=settings.llm_provider, endpoint=settings.llm_base_url, key=settings.llm_api_key,
+        gateway=settings.gateway if settings.llm_provider == "custom" else None,
+        policy=(streaming, getattr(settings, "llm_sdk_max_retries", None)), cancel_event=cancel_event,
+    )
+
+
 def _httpx_timeout(httpx: Any) -> Any:
     connect, read, write, pool = _INTERACTIVE_HTTP_TIMEOUT
     return httpx.Timeout(connect=connect, read=read, write=write, pool=pool)
@@ -3014,26 +3015,21 @@ def request_openai_compatible_plan_with_metadata(
             ],
         ]
 
-    http_client = httpx.Client(verify=httpx.create_ssl_context(), follow_redirects=False, timeout=_httpx_timeout(httpx))
-    gateway = settings.gateway if settings.llm_provider == "custom" else None
-    client = openai_client(
-        OpenAI, gateway, settings.llm_api_key if gateway else settings.llm_api_key or "ollama",
-        streaming=stream_callback is not None and not image_paths,
-        base_url=settings.llm_base_url,
-        http_client=http_client,
-        **(_llm_sdk_retry_kwargs(settings) | _openrouter_transport_kwargs(settings)),
-    )
-    watcher_stop = threading.Event()
-    if cancel_event is not None:
-        def close_on_cancel() -> None:
-            while not watcher_stop.is_set():
-                if cancel_event.wait(0.05):
-                    _close_provider_client(client)
-                    return
-        watcher = threading.Thread(target=close_on_cancel, name="vrcforge-provider-cancel", daemon=True)
-        watcher.start()
-    else:
-        watcher = None
+    streaming = stream_callback is not None and not image_paths
+    received_chunk = False
+
+    def create_client():
+        http_client = httpx.Client(verify=httpx.create_ssl_context(), follow_redirects=False, timeout=_httpx_timeout(httpx))
+        gateway = settings.gateway if settings.llm_provider == "custom" else None
+        try:
+            return openai_client(
+                OpenAI, gateway, settings.llm_api_key if gateway else settings.llm_api_key or "ollama",
+                streaming=streaming, base_url=settings.llm_base_url, http_client=http_client,
+                **(_llm_sdk_retry_kwargs(settings) | _openrouter_transport_kwargs(settings)),
+            )
+        except Exception:
+            http_client.close()
+            raise
 
     def checked_choices(response: Any) -> list[Any]:
         choices = get_value(response, "choices") or []
@@ -3042,7 +3038,9 @@ def request_openai_compatible_plan_with_metadata(
         parts = (response, choice, get_value(choice, "delta"), get_value(choice, "message"))
         raise_for_reported_error(provider_display_name(settings.llm_provider), *parts)
         finish = str(get_value(choice, "finish_reason") or "").lower()
-        if get_value(response, "type") == "error" or finish in {"error", "failed"}:
+        if get_value(response, "type") == "error" or finish in {
+            "error", "failed", "aborted", "insufficient_system_resource",
+        }:
             detail = {}
             for part in parts:
                 code, message = get_value(part, "code"), get_value(part, "message")
@@ -3055,7 +3053,9 @@ def request_openai_compatible_plan_with_metadata(
             raise RuntimeError(f"Chat completion reported {('finish_reason=' + finish) if finish else 'an error'}.")
         return choices
 
-    try:
+    def send(lease):
+        nonlocal received_chunk
+        client = lease.client
         request_payload = build_openai_compatible_request_payload(
             settings, user_content, native_messages=native_messages, native_tools=native_tools
         )
@@ -3076,12 +3076,13 @@ def request_openai_compatible_plan_with_metadata(
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Native Chat stream cancelled.")
                     received_chunk = True
+                    # A terminal error may include a billable receipt alongside the failure.
+                    observe(RequestDetails.response, event)
                     choices = checked_choices(event)
                     if get_value(event, "usage") is not None:
                         usage_event = event
                     response_model = actual_response_model(event) or response_model
                     if not choices:
-                        observe(RequestDetails.chat_response, event)
                         continue
                     finish_reason = get_value(choices[0], "finish_reason")
                     if finish_reason is not None:
@@ -3124,12 +3125,13 @@ def request_openai_compatible_plan_with_metadata(
                                 reasoning_chunks.append({field: value})
                             if stream_activity_callback is not None:
                                 stream_activity_callback({"kind": "reasoning_activity"})
-                    observe(RequestDetails.chat_response, event)
+                    observe(RequestDetails.chat_parts, event)
                     text = str(get_value(delta, "content") or "")
                     if not text:
                         continue
                     chunks.append(text)
                     stream_callback(text)
+                lease.reusable = bool(native_finish_reason)
                 if normalize_provider_name(settings.llm_provider) == "openrouter" and not terminal_seen:
                     raise ConnectionError("OpenRouter stream ended before a terminal finish_reason.")
 
@@ -3186,6 +3188,7 @@ def request_openai_compatible_plan_with_metadata(
                 if received_chunk:
                     raise
                 if stream_options_are_unsupported(exc):
+                    observe(RequestDetails.finish, None, exc)
                     usage_event = None
                     try:
                         observe(RequestDetails.start, "chat_completions")
@@ -3198,6 +3201,7 @@ def request_openai_compatible_plan_with_metadata(
                         exc = compatible_stream_exc
                 if native_mode or not should_retry_without_streaming(exc, settings):
                     raise
+                observe(RequestDetails.finish, None, exc)
         observe(RequestDetails.start, "chat_completions")
         response = client.chat.completions.create(**request_payload)
         observe(RequestDetails.chat_response, response)
@@ -3231,6 +3235,9 @@ def request_openai_compatible_plan_with_metadata(
                 get_value(response_choices[0], "finish_reason")
             ) == "length" else {},
         )
+    try:
+        with _plan_client(settings, "chat_completions", create_client, cancel_event, streaming) as lease:
+            return send(lease)
     except StreamLabelError as exc:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Native Chat stream cancelled.") from None
@@ -3242,12 +3249,6 @@ def request_openai_compatible_plan_with_metadata(
         if image_paths:
             raise RuntimeError(format_multimodal_error(exc, settings, True, provider_display_name(settings.llm_provider))) from exc
         raise RuntimeError(format_openai_compatible_error(exc, settings)) from exc
-    finally:
-        watcher_stop.set()
-        if watcher is not None:
-            watcher.join(0.2)
-        _close_provider_client_quietly(client)
-        http_client.close()
 
 
 def request_anthropic_plan(
@@ -3306,22 +3307,25 @@ def request_anthropic_plan_with_metadata(
             *image_blocks,
         ]
 
-    http_client = httpx.Client(verify=httpx.create_ssl_context(), follow_redirects=False)
-    client_kwargs: dict[str, Any] = {
-        **anthropic_auth(settings.gateway if settings.llm_provider == "custom" else None, http_client, settings.llm_api_key,
-                         streaming=stream_callback is not None and not image_paths),
-        "http_client": http_client,
-        **_llm_sdk_retry_kwargs(settings),
-    }
     provider_id = normalize_provider_name(settings.llm_provider)
-    if provider_id in {"custom", "deepseek"}:
-        client_kwargs["base_url"] = endpoint_for_protocol(
-            settings.llm_base_url, "messages", provider=provider_id
-        )
-    client = anthropic.Anthropic(**client_kwargs)
-    watcher_stop, watcher = _start_provider_cancel_watcher(client, cancel_event, name="vrcforge-messages-cancel")
     response_source = "deepseek-messages" if provider_id == "deepseek" else "anthropic"
-    try:
+    streaming = stream_callback is not None and not image_paths
+    client_kwargs = _llm_sdk_retry_kwargs(settings)
+    if provider_id in {"custom", "deepseek"}:
+        client_kwargs["base_url"] = endpoint_for_protocol(settings.llm_base_url, "messages", provider=provider_id)
+
+    def create_client():
+        http_client = httpx.Client(verify=httpx.create_ssl_context(), follow_redirects=False)
+        try:
+            auth = anthropic_auth(settings.gateway if provider_id == "custom" else None, http_client,
+                                  settings.llm_api_key, streaming=streaming)
+            return anthropic.Anthropic(http_client=http_client, **auth, **client_kwargs)
+        except Exception:
+            http_client.close()
+            raise
+
+    def send(lease):
+        client = lease.client
         request_payload = build_anthropic_request_payload(settings, user_content)
         native_mode = native_messages is not None or native_tools is not None
         if native_mode:
@@ -3350,7 +3354,12 @@ def request_anthropic_plan_with_metadata(
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Messages stream cancelled.")
                     event_type = str(get_value(event, "type") or "")
-                    if event_type == "message_stop":
+                    if event_type == "message_start":
+                        observe(RequestDetails.response, get_value(event, "message"))
+                    elif event_type == "message_delta":
+                        # Usage is cumulative and can be the last receipt before a stream error.
+                        observe(RequestDetails.capture_usage, event)
+                    elif event_type == "message_stop":
                         message_stopped = True
                     index_value = get_value(event, "index")
                     index = int(index_value) if isinstance(index_value, int) else -1
@@ -3389,6 +3398,7 @@ def request_anthropic_plan_with_metadata(
                     stream_callback(text)
                 final_message = stream.get_final_message()
                 observe(RequestDetails.messages, final_message)
+            lease.reusable = message_stopped
             if native_mode:
                 if not message_stopped and any(block.get("name") for block in active_blocks.values()):
                     raise ConnectionError("Messages tool stream ended before message_stop.")
@@ -3451,6 +3461,9 @@ def request_anthropic_plan_with_metadata(
             model=actual_response_model(response),
             truncation=_truncation_metadata(settings) if is_truncated else {},
         )
+    try:
+        with _plan_client(settings, "messages", create_client, cancel_event, streaming) as lease:
+            return send(lease)
     except Exception as exc:  # noqa: BLE001
         if image_paths:
             raise RuntimeError(format_multimodal_error(exc, settings, True, provider_display_name(settings.llm_provider))) from exc
@@ -3463,12 +3476,6 @@ def request_anthropic_plan_with_metadata(
                 )
             ) from exc
         raise RuntimeError(format_anthropic_error(exc, settings.llm_model or DEFAULT_ANTHROPIC_MODEL)) from exc
-    finally:
-        watcher_stop.set()
-        if watcher is not None:
-            watcher.join(0.2)
-        _close_provider_client_quietly(client)
-        http_client.close()
 
 
 def normalize_reference_image_paths(
@@ -3494,19 +3501,6 @@ def normalize_reference_image_paths(
     return image_paths
 
 
-def _close_provider_client(client: Any) -> None:
-    close = getattr(client, "close", None)
-    if callable(close):
-        close()
-
-
-def _close_provider_client_quietly(client: Any) -> None:
-    try:
-        _close_provider_client(client)
-    except Exception:  # noqa: BLE001 - cleanup must not mask provider outcome.
-        return
-
-
 def _provider_thought_marker(response: Any) -> bool:
     for candidate in as_list(get_value(response, "candidates")):
         content = get_value(candidate, "content")
@@ -3519,24 +3513,6 @@ def _provider_thought_marker(response: Any) -> bool:
 def _provider_activity(callback: Callable[[dict[str, Any]], None] | None) -> None:
     if callback is not None:
         callback({"kind": "provider_activity"})
-
-
-def _start_provider_cancel_watcher(
-    client: Any, cancel_event: Any | None, *, name: str,
-) -> tuple[threading.Event, threading.Thread | None]:
-    stopped = threading.Event()
-    if cancel_event is None:
-        return stopped, None
-
-    def watch() -> None:
-        while not stopped.is_set():
-            if cancel_event.wait(0.05):
-                _close_provider_client(client)
-                return
-
-    thread = threading.Thread(target=watch, name=name, daemon=True)
-    thread.start()
-    return stopped, thread
 
 
 def resolve_existing_image_path(image_path: str | Path) -> Path:

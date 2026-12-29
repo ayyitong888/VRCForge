@@ -552,7 +552,9 @@ class AgentShellService:
                         }
                     }
                 return response
-            if task_context is not None and self._ports.approvals.execution_mode() == "auto":
+            current_request = (task_context or {}).get("currentWriteRequest")
+            if task_context is not None and (self._ports.approvals.execution_mode() == "auto"
+                                             or (current_request and not classification["readOnly"])):
                 params = dict(params)
                 environment_overrides = self._environment_overrides(params)
                 if "env" in params:
@@ -567,7 +569,8 @@ class AgentShellService:
                     "timeoutSeconds": self._timeout_seconds(params),
                     "background": bool(params.get("background")),
                     "pty": bool(params.get("pty")),
-                    "userObjective": str(task_context.get("objective") or task_context.get("userObjective") or ""),
+                    "userObjective": str(current_request.get("text") or "") if current_request else str(
+                        task_context.get("objective") or task_context.get("userObjective") or ""),
                 }
                 review = ShellAutoReview("unavailable", "No independent reviewer is configured.")
                 if self._auto_reviewer is not None:

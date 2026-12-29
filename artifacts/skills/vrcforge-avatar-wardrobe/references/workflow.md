@@ -101,4 +101,4 @@
 - **Int 骨架与原子路线**：
   - 仅批准 Int 选择器时使用 `vrcforge_create_wardrobe`。`wardrobeStage="skeleton"` 只证明 Int 默认 0、FX Equals 0 与菜单骨架，原装服装未自动接入，也不满足 `manageWardrobe=true` 所需的多值 strict 识别。勿重复创建；首套可用 `add_outfit(manageWardrobe=false)` 后经 `preview_add_wardrobe_outfit` / `add_wardrobe_outfit` 显式传批准值衔接，再在默认态和受影响套装补齐完整互斥曲线并 `vrcforge_scan_wardrobe`。
   - Bool、Float 或其他批准拓扑直接走 `ensure_expression_parameter`、`ensure_animator_state`、`manage_fx_animator`、`write_animation_curve`、`ensure_expression_menu_control` 原子路线。
-- **组织与交付**：一次一套闭环推进，清晰命名、相关对象相邻；调整顺序/父级/名称前先核对动画路径、骨架、MA 相对引用与入站引用，不破坏现有引用。逐套完成安装读回、开关/恢复/形态补偿核对及多角度检查。
+- **组织与交付**。可在同一轮声明多套已确定的独立动作。宿主按顺序写入，依赖新身份、审批或读回的步骤等结果再提。清晰命名、相关对象相邻。调整顺序、父级或名称前先核对动画路径、骨架、MA 相对引用与入站引用，不破坏现有引用。逐套完成安装读回、开关/恢复/形态补偿核对及多角度检查。

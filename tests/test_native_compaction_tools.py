@@ -324,3 +324,37 @@ def test_new_load_is_retained_once_before_first_use(tmp_path):
         second, _ = planner.native_compaction.compact(response, turn, selected_tools=tools, force=True)
     assert turn.compaction["applied"]
     assert "unused" not in retained_tool_definitions(second["messages"])
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_compaction_keeps_live_directory_route_even_when_preview_definition_does_not_fit(tmp_path, oversized):
+    leaf = "behavior/animator_clips_bindings"
+    preview = PlannerTool("inspect_clip", "Inspect changes.", "read", "registered_preview",
+                          block=leaf, write=False, preview_for="edit_clip", input_schema={"type": "object"})
+    writer = PlannerTool("edit_clip", "Edit. " * (50000 if oversized else 1), "write", "registered_apply",
+                         block=leaf, write=True, input_schema={"type": "object"})
+
+    class LiveCatalog:
+        def read(self, layer, **kwargs):
+            return PlannerCatalogSnapshot(visible_tools=(preview, writer) if layer == "execution" else (preview,))
+
+    state, planner, _, turn = fixture(Compactor(), catalog=LiveCatalog(), store=NativeHistoryStore(tmp_path),
+                                     limit=40000, old_context_repeats=15000)
+    state.load_internal_tool_selections("s", {leaf: ["edit_clip"]})
+    state.append_native_assistant("s", binding="b", message={
+        "role": "assistant", "content": None, "tool_calls": [{
+            "id": "preview", "type": "function", "function": {"name": "call_tool",
+            "arguments": json.dumps({"tool": "edit_clip", "arguments": {"mode": "preview"}})}}]})
+    state.settle_native_call("s", binding="b", call_id="preview", content='{"status":"ok"}')
+    response, tools, _ = compact(state, planner, turn)
+    assert turn.compaction["applied"]
+    assert "edit_clip" in response["_requestMetadata"]["toolMetadata"]
+    assert ("edit_clip" in retained_tool_definitions(response["messages"])) is not oversized
+    args = {"tool": "edit_clip", "arguments": {"mode": "apply"}}
+    for live in (tools, project(state, planner, turn)[1]):
+        payload, error = model_tool_payload("call_tool", args, live)
+        assert not error and payload["action"] == "write"
+    for kwargs in ({"layer": "planning"}, {"skillPolicy": {"disallowedTools": ["registered_apply"]}},
+                   {"unloadedToolBlocks": [leaf]}, {"childReadOnly": True}):
+        restricted = project(state, planner, turn, **kwargs)[1]
+        assert model_tool_payload("call_tool", args, restricted)[0] is None

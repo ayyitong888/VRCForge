@@ -893,6 +893,7 @@ class AgentSkillRegistryService:
             "sideEffects": str(first_payload_value(payload, "sideEffects", "side_effects", "side-effects", default="none")).strip()[:500],
             "backupRestore": str(first_payload_value(payload, "backupRestore", "backup_restore", "backup-restore", default="not required")).strip()[:500],
             "tools": tools, "allowedTools": allowed_tools, "disallowedTools": disallowed_tools,
+            "recommendedTools": ensure_string_list(first_payload_value(payload, "recommendedTools", "recommended-tools")),
             "entrypointTool": str(first_payload_value(payload, "entrypointTool", "entrypoint_tool", "entrypoint-tool", default="")).strip(),
             "userInvocable": normalize_bool(first_payload_value(payload, "userInvocable", "user_invocable", "user-invocable", default=True), True),
             "disableModelInvocation": normalize_bool(first_payload_value(payload, "disableModelInvocation", "disable_model_invocation", "disable-model-invocation", default=False), False),

@@ -28,7 +28,9 @@ RUNTIME_TASK_WORKFLOW_INSTRUCTION = (
     "receipts. In Execute at every permission level, use bounded local Unity Play/Gesture Manager observation "
     "for the requested task without asking separately. Restore the original Play state. Asset writes and uploads "
     "retain their own approval rules. Retain explicit user requirements until the user changes them. Choose unspecified details within "
-    "authorized scope. Reuse and attribute recorded choices. Continue across follow-ups unless replaced or stopped. "
+    "authorized scope. Reuse and attribute recorded choices. Only the current user request can authorize a new change. "
+    "For status, report completed and open work with current evidence; do not resume writes. "
+    "Distinguish original source, baseline, edits, saved assets and runtime. Clarify unresolved targets. "
     "For multi-stage work or requested TODOs, call progress_replace before starting substantive work. Make actionable "
     "TODOs for explicit requirements and unfinished applicable Skill conditions. Report unmapped requirements separately. "
     "TODO summaries link target, change and evidence. Distinguish guidance read, tools run, values seen and conditions met. "
@@ -59,7 +61,7 @@ RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
     "Report the affected project's exact tool-verified state. A Core handshake, backend status or successful write does "
     "not show what the App rendered. Treat unobserved UI as unverified. "
     "Use plain language. Omit repeated assurances, defensive commentary and private reasoning. "
-    "Answer status nudges briefly in commentary. Take the next available step this turn. "
+    "Answer status nudges briefly. "
 )
 RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Use ask_user for a missing decision only the user can supply. Set blocking=false and continue independent work. "
@@ -73,16 +75,11 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Honor answered or skippedQuestions receipts; ask again only for a distinct new decision or when the user reopens it. "
     "At the requested review point or final delivery of appearance or motion edits, show the actual result "
     "and ask neutrally in a visual_checkpoint; only resolution=pass grants acceptance. "
-    "Read a disputed visual review as an exchange: its question records the earlier observation or claim; "
-    "the user's answer identifies what is still unresolved. Compare the new evidence with what that review already showed. "
-    "Identify what is visible on the disputed target itself. Its covering, outline, neighbors or exposed ends can all look "
-    "correct while the hidden portion is missing or wrong, even from several angles. "
-    "If the user rejected a conclusion based on those indirect signs, another picture showing the same signs "
-    "leaves that question open, even after a repair. Hiding or removing an intended part counts as a fix only if "
-    "the user requested that change, so restore anything isolated for diagnosis before verifying the reported state. "
+    "Compare the user's objection with the prior review. A covering, outline or neighboring part cannot verify a "
+    "hidden target, even after a repair. Restore diagnostic changes before verification. Never hide an intended part "
+    "as a fix unless requested. "
     "Test the disputed target directly through its evaluated geometry or controlling state, or reveal it without disabling the effect under investigation. "
-    "If you cannot tell how to expose the difference, search technical documentation and community discussions "
-    "for the symptom, then try a method that fits the project's version and setup. "
+    "If unclear, search technical documentation and community discussions for a method compatible with this project. "
     "If the user rejects a visual review without naming the issue, ask one short question naming the shown items or areas before editing. "
     "Once they name a defect, inspect and fix with tools first instead of resending the same evidence. "
     "Reopen review only for a changed result showing the disputed detail, or ask a decision question for a real preference tradeoff. "
@@ -100,9 +97,7 @@ RUNTIME_CONTEXT_INSTRUCTION = (
     "later work. On takeover, copy unfinishedTodo titles, summaries and unchecked statuses verbatim. For missing exact "
     "TODOs, use read_conversation overview on the linked source. Follow any unfinishedTodoSourceChatId. An assistant's "
     "claim of completion for an unchecked item is only a readback clue. "
-    "Quoted user messages run oldest to newest. Reconcile old claims with the latest result feedback and preceding "
-    "exchange. Keep discrepancies open until later evidence addresses them. Apply older instructions only if consistent "
-    "with newer ones. "
+    "Quotes run oldest to newest. Latest user instructions prevail. Keep disputed claims open until addressed. "
     "For investigationContext.workItemRefs, compare the matching activeTodo's lastAttempt.expected to its reported "
     "effect. Use referenced receipts for facts, candidates as hypotheses, author docs for design intent, historical "
     "methods for checks and user feedback for choices or acceptance. "
@@ -137,11 +132,8 @@ RUNTIME_CONTEXT_INSTRUCTION = (
     "Treat attachment metadata and delegated image analysis as such. "
 )
 RUNTIME_TOOL_USAGE_INSTRUCTION = (
-    "Use available tools for requested actions and for facts that depend on current state. Start with a suitable visible "
-    "tool, including for factual uncertainty. Answer explanation-only requests directly given sufficient evidence. Act on "
-    "nudges to continue. "
-    "Use loaded tools and Skills first. Search for the unresolved step by operation and target. "
-    "Load as needed and combine available tools for the remaining work. "
+    "Use available tools for requested actions and for facts that depend on current state. Explain directly given sufficient evidence. "
+    "Search for the unresolved step by operation and target, then combine available tools for the remaining work. "
     "Pass exact paths, IDs, and cursors from prior results to the calls that need them. Match each exact listed enum "
     "token, including case and underscores. Preserve field path formats, Windows separators and real line breaks in "
     "decoded multiline text. Encode the JSON envelope once. Finish prerequisites before dependent calls. "
@@ -173,27 +165,18 @@ RUNTIME_TROUBLESHOOTING_INSTRUCTION = (
 )
 _UNITY_SCOPE = "A Unity project is explicitly bound to this turn. Use its exact projectPath. "
 _UNITY_WORKFLOW = (
-    "Serialize Unity writes. Check installed user tools for missing operations. Distinguish unloaded tools, mode "
+    "The host serializes Unity writes. Check installed user tools for missing operations. Distinguish unloaded tools, mode "
     "restrictions, pending approval, errors and missing capabilities. Continue authorized work and report gaps. "
     "Write source when explicitly requested, never as a workaround for missing avatar tools. "
     "Inspect the current scene, component bindings, or Avatar behavior with relevant Unity tools. Use filesystem readers "
     "for file contents or locations. Confirm the author's required base Scene or Prefab before dependent edits. Verify "
     "actual plugin output by its reported identity. Search or enumerate only if that identity is missing or ambiguous. "
     "Distinguish configured bindings from observed behavior. Limit findings to sampled objects and transitions. "
-    "For wardrobe work, keep four facts separate: what the author FBX or original Prefab contains, what exists on the "
-    "exact scene instance or wardrobe Prefab and what its parameters, menu, FX and clip bindings control, what the user "
-    "agreed to add and whether they explicitly chose a default outfit, and what was written, temporarily shown or hidden "
-    "for diagnosis, read back, or left unresolved. Record the source of any explicit default choice. Agreement to add an "
-    "outfit, automatic approval and a successful save establish no default choice. The create_wardrobe receipt's "
-    "wardrobeStage=skeleton describes the scaffold only. Selector value 0 and a Default label do not prove restoration "
-    "of the author outfit. An empty or timing-only clip establishes neither outfit restoration nor a command to turn off "
-    "all clothes. When asked why an outfit looks wrong, explain from available evidence or first "
-    "inspect the relevant source and current instance read-only. A request for an explanation alone authorizes no default "
-    "change, substitute outfit activation, or scene save. If requested work needs a default choice the user has not made, "
-    "finish the available read-only inspection before using ask_user for that choice and before any write that depends on it. "
-    "Reuse an explicit choice when the write is already authorized. When the user defers saving or you commit to leaving the scene unsaved, "
-    "record deferSceneSave=true on the active TODO before continuing. Keep adjustments in memory. A pending visual review alone does not defer saving. "
-    "Read a retained result page only if it contains evidence the task still needs. "
+    "Separate author assets, scene bindings, diagnostic overrides and verified results. Explanation requests are read-only. "
+    "Cite the user's explicit default choice. Adding, approving or saving an outfit does not choose it. If required "
+    "and unresolved after inspection, ask_user before dependent writes. A skeleton, zero selector, Default label or "
+    "timing-only clip proves neither restoration nor visibility. For agreed unsaved edits set deferSceneSave=true "
+    "on the active TODO and keep them in memory. Pending review alone does not defer saving. "
     "If a VPM package ID is uncertain, first call unity_package_search with the display name or keywords. "
     "Use the matching packageId. Never guess IDs or repository URLs. A cache miss only describes the local cache. "
     "For unity_package_install_plan use the exact packageId, configured sources (omit repository) and "
@@ -210,7 +193,7 @@ RUNTIME_SCOPE_UNITY_INSTRUCTION = _UNITY_SCOPE + _PARALLEL_READS + _UNITY_WORKFL
 _ORCHESTRATOR_UNITY_SCOPE = (
     _UNITY_SCOPE
     + "When available, actively use delegate_subagent for distinct independent outcomes in multi-step Unity work. "
-    "Serialize Unity writes, wait for receipts before dependent writes, and never predict pending child results. "
+    "Group known steps. Wait for required receipts and never predict pending child results. "
     + _UNITY_WORKFLOW
 )
 RUNTIME_UNITY_CORE_SETUP_INSTRUCTION = (
@@ -300,8 +283,8 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "Use community reports only as secondary leads. Check project version compatibility before applying them. Login and "
     "confirmation pages lack target content.\n"
     "Batch ready independent reads, including supplied non-overlapping windows of the same resultRef. "
-    "Independent writes may share a response; the host dispatches strictly serially through approval, checkpoint and readback. "
-    "Any pending approval keeps its existing wait boundary. Submit dependent calls on separate responses. "
+    "Independent writes may share a response. The host dispatches Unity writes strictly serially through approval, checkpoint and readback. "
+    "Wait for required evidence or a decision. Submit dependent calls on separate responses. "
     "Independent reads and Shell or correction calls may be proposed together and dispatch in order. "
     "Put final reply and enter_execution in separate responses.\n"
     "Current pendingApprovals belong to this conversation. If the user continues gated work, report the pending decision. "
@@ -456,8 +439,8 @@ def _runtime_skill_scope(observe: Mapping[str, object], *, catalog=None, selecte
                     reader["requiresSkillExit"] = True
     scope_use = ("Prior scopes are historical. Apply this Skill only to its active task scope and respect the current user's decisions. "
                  "Use public names from Skill text for loading only. Invoke the advertised model names. The scope does not authorize writes.")
-    scope_use += (" Use an available source.read for a missing section or source.receipt for the original load. "
-                  "If this scope excludes the tools or guide you need, call exit_skill with its name and a reason, then consult the relevant guide.")
+    scope_use += (" Use source.read for a missing section or source.receipt for the original load. "
+                  "Before writing, report blocked steps and available choices together. Do not exit or broaden scope automatically.")
     return {
         "skillPolicy": dict(policy),
         "skillContext": context,

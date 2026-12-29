@@ -253,7 +253,7 @@ def build_native_plan_request(
     }
     control = tool_contracts.PlannerTool(
         "vrcforge_runtime_action",
-        "When to use: " + action_description + " "
+        "When to use: allowed runtime controls (" + ", ".join(control_actions) + "). "
         "When NOT to use: ordinary tool operations; use call_tool instead. "
         "Negative example: do not use shell or enter_execution in user-selected Plan. "
         "This control never grants permissions or executes Unity changes itself.",
@@ -262,8 +262,8 @@ def build_native_plan_request(
     if any(tool.name in {control.name, "call_tool"} for tool in selected):
         raise ValueError("Native runtime control name conflicts with the catalog.")
     dispatcher = tool_contracts.PlannerTool("call_tool",
-        "When to use: execute one currently available tool using its exact name and arguments from the tool definitions in conversation. "
-        "When NOT to use: unknown, unloaded, revoked tools or runtime control. "
+        "When to use: call an exact live directory or availableToolNames entry with its declared arguments. "
+        "When NOT to use: unknown, explicitly unloaded or revoked tools, or runtime control. "
         "Negative example: loading a tool does not approve its writes. The host validates its schema, current permissions and approval.",
         "runtime/dispatch", effect=ToolEffect.SESSION, input_schema={"type": "object", "additionalProperties": False,
             "required": ["tool", "arguments"], "properties": {
@@ -516,6 +516,9 @@ def build_native_plan_request(
     projected_messages.append(state_message)
     origin = {
         "childReadOnly": child_read_only,
+        # Definitions compete for handoff space. A signature in this live
+        # directory remains callable independently of its detailed schema.
+        "directoryToolNames": [tool.name for tool in directory or ()],
         "internalToolSelections": observe.get("internalToolSelections") or {},
         # Handoff and its budget use the authoritative rows, separate from the provider slot.
         "handoffTodoItems": observe.get("activeTodo"),

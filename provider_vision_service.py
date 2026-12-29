@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from backend.providers import errors as provider_errors
 from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, google_gateway_client, openai_auth
+from backend.providers.clients import ProviderClients, configured_client
 
 import base64
 import binascii
@@ -278,7 +279,10 @@ class ProviderVisionSdkRunner:
         self,
         policy: ProviderVisionPolicyPorts,
         sdk: ProviderVisionSdkPorts | None = None,
+        *,
+        clients: ProviderClients | None = None,
     ) -> None:
+        self._clients = clients
         self._policy = policy
         self._sdk = sdk or default_provider_vision_sdk_ports()
 
@@ -339,13 +343,14 @@ class ProviderVisionSdkRunner:
         vertex_location: tuple[str, str] | None = None
         if config.provider == "vertexai":
             vertex_location = self._policy.resolve_vertex_project_location(config.base_url)
-        client = self._sdk.google_client(config, vertex_location)
         contents: list[Any] = [
             self._sdk.google_part_from_bytes(base64.b64decode(payload), mime)
             for mime, payload in decoded
         ]
         contents.append(prompt)
-        response = client.models.generate_content(model=config.model, contents=contents)
+        with configured_client(self._clients, lambda: self._sdk.google_client(config, vertex_location),
+                               "vision", config, "generate_content") as lease:
+            response = lease.client.models.generate_content(model=config.model, contents=contents)
         text = str(getattr(response, "text", "") or "").strip()
         metadata = getattr(response, "usage_metadata", None)
         return text, _vision_usage(
@@ -360,13 +365,14 @@ class ProviderVisionSdkRunner:
         prompt: str,
         decoded: Sequence[tuple[str, str]],
     ) -> tuple[str, dict[str, Any]]:
-        if config.provider == "custom":
-            client = self._sdk.anthropic_client(
-                config.api_key,
-                endpoint_for_protocol(config.base_url, "messages", provider="custom"), gateway=config.gateway,
-            )
-        else:
-            client = self._sdk.anthropic_client(config.api_key)
+        def create_client():
+            if config.provider == "custom":
+                return self._sdk.anthropic_client(
+                    config.api_key, endpoint_for_protocol(config.base_url, "messages", provider="custom"),
+                    gateway=config.gateway,
+                )
+            return self._sdk.anthropic_client(config.api_key)
+
         content: list[dict[str, Any]] = [
             {
                 "type": "image",
@@ -375,11 +381,12 @@ class ProviderVisionSdkRunner:
             for mime, payload in decoded
         ]
         content.append({"type": "text", "text": prompt})
-        response = client.messages.create(
-            model=config.model,
-            max_tokens=VISION_OUTPUT_BUDGET,
-            messages=[{"role": "user", "content": content}],
-        )
+        with configured_client(self._clients, create_client, "vision", config, "messages") as lease:
+            response = lease.client.messages.create(
+                model=config.model,
+                max_tokens=VISION_OUTPUT_BUDGET,
+                messages=[{"role": "user", "content": content}],
+            )
         parts = getattr(response, "content", []) or []
         text = "\n".join(str(getattr(part, "text", "") or "") for part in parts).strip()
         usage_obj = getattr(response, "usage", None)
@@ -403,14 +410,19 @@ class ProviderVisionSdkRunner:
         base_url = config.base_url or None
         if config.provider == "custom":
             base_url = endpoint_for_protocol(config.base_url, protocol, provider="custom")
-        client = self._sdk.openai_client(config.api_key if config.provider == "custom" else config.api_key or "ollama", base_url, 60.0, **gateway_args(config))
+        def create_client():
+            return self._sdk.openai_client(config.api_key if config.provider == "custom" else config.api_key or "ollama",
+                                           base_url, 60.0, **gateway_args(config))
+
+        request_client = configured_client(self._clients, create_client, "vision", config, protocol)
         if protocol == "responses":
             content = [{"type": "input_text", "text": prompt}, *[
                 {"type": "input_image", "image_url": f"data:{mime};base64,{payload}"}
                 for mime, payload in decoded
             ]]
-            response = client.responses.create(model=config.model, input=[{"role": "user", "content": content}])
-            provider_errors.raise_for_reported_error(config.provider, response)
+            with request_client as lease:
+                response = lease.client.responses.create(model=config.model, input=[{"role": "user", "content": content}])
+                provider_errors.raise_for_reported_error(config.provider, response)
             return str(response.output_text or "").strip(), extract_openai_usage(response)
         message_content: list[dict[str, Any]] = [
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{payload}"}}
@@ -432,11 +444,12 @@ class ProviderVisionSdkRunner:
         else:
             vision_kwargs["temperature"] = 0
             vision_kwargs["max_tokens"] = VISION_OUTPUT_BUDGET
-        response = client.chat.completions.create(**vision_kwargs)
-        choices = getattr(response, "choices", None)
-        choice = choices[0] if choices else None
-        message = getattr(choice, "message", None)
-        provider_errors.raise_for_reported_error(config.provider, response, choice, message)
+        with request_client as lease:
+            response = lease.client.chat.completions.create(**vision_kwargs)
+            choices = getattr(response, "choices", None)
+            choice = choices[0] if choices else None
+            message = getattr(choice, "message", None)
+            provider_errors.raise_for_reported_error(config.provider, response, choice, message)
         usage = extract_openai_usage(response)
         if getattr(choice, "finish_reason", None) == "length":
             usage["finishReason"] = "length"

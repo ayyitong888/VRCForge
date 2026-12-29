@@ -47,26 +47,44 @@ def _just_loaded(snapshot, eligible):
             break
 
 
-def _reused_in_turn(snapshot, eligible):
+def _recent_in_turn(snapshot, eligible, directory, pending):
     # Count separate settled assistant batches. Parallel calls in a single
     # batch do not imply that another request needs the schema.
     settled = set()
     recent = {}
     reused = set()
+    in_flight = []
+    previews = []
     for index in range(len(snapshot["messages"]) - 1, -1, -1):
         message = snapshot["messages"][index]
         if message["role"] == "tool" and not _not_executed(message.get("content")):
             settled.add(message["tool_call_id"])
         if message["role"] != "assistant":
             continue
-        batch = dict.fromkeys(native_call_name(call["function"]) for call in reversed(message.get("tool_calls") or [])
-                              if call["id"] in settled)
+        batch = {}
+        for call in reversed(message.get("tool_calls") or []):
+            name = native_call_name(call["function"])
+            if name not in eligible:
+                continue
+            if call["id"] in pending:
+                in_flight.append(name)
+            elif call["id"] in settled:
+                batch.setdefault(name, call["function"])
         for name in batch:
             if name in recent:
                 reused.add(name)
-            elif index >= snapshot["activeTurnStart"] and name in eligible:
+            elif index >= snapshot["activeTurnStart"]:
                 recent[name] = None
-    return [name for name in recent if name in reused]
+                function = batch[name]
+                try:
+                    args = ensure_dict(json.loads(function.get("arguments", "")))
+                except (TypeError, ValueError, RecursionError):
+                    continue
+                if function["name"] in ("call_tool", "vrcforge_runtime_action"):
+                    args = ensure_dict(args.get("arguments"))
+                if args.get("mode") == "preview":
+                    previews.append(name)
+    return in_flight, previews, [name for name in recent if name in reused or name in directory]
 
 
 def _json(value):
@@ -77,7 +95,7 @@ def _observation(definitions):
     return native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + _json({"loadedToolDefinitions": definitions}))
 
 
-def fit_tools(request, snapshot, candidates, remaining, added=()):
+def fit_tools(request, snapshot, candidates, remaining, added=(), pending=()):
     if not candidates or remaining <= 0:
         return {}, None
     # Use the actual projected descriptions and parameter schemas, including
@@ -86,7 +104,9 @@ def fit_tools(request, snapshot, candidates, remaining, added=()):
     groups = {}
     kept = []
     remaining -= estimate_runtime_context_tokens(_json(_observation([])) + ",")
-    for name in dict.fromkeys([*added, *_just_loaded(snapshot, candidates), *_reused_in_turn(snapshot, candidates)]):
+    directory = request.get("_diagnosticOrigin", {}).get("directoryToolNames", ())
+    in_flight, previews, recent = _recent_in_turn(snapshot, candidates, directory, pending)
+    for name in dict.fromkeys([*in_flight, *previews, *added, *_just_loaded(snapshot, candidates), *recent]):
         if name not in definitions:
             continue
         block = candidates[name]
@@ -107,11 +127,12 @@ def project_inventory(request, state_message, state, dropped, groups):
         projected = {**state, "loadedToolBlocks": sorted({"core", *groups}),
                      "availableToolNames": [n for n in state["availableToolNames"] if n not in dropped]}
         state_message["content"] = NATIVE_RUNTIME_STATE_PREFIX + _json(projected)
-    if not dropped:
-        return request
+    unavailable = dropped.difference(request.get("_diagnosticOrigin", {}).get("directoryToolNames", ()))
+    if not unavailable:
+        return request, unavailable
     metadata = request["_requestMetadata"]
     return copy_native_request(request, {"_requestMetadata": {
-        **metadata, "toolMetadata": {k: v for k, v in metadata["toolMetadata"].items() if k not in dropped}}})
+        **metadata, "toolMetadata": {k: v for k, v in metadata["toolMetadata"].items() if k not in unavailable}}}), unavailable
 
 
 def inventory_snapshot(snapshot, excluded):
@@ -131,18 +152,21 @@ def fresh_inventory(request, state, tools, context, original, child):
     current = _merged_slot_context(request["messages"], "runtimeContextTurn")
     activated = [item for item in current.get("activatedToolDefinitions", ())
                  if not child or item["name"] not in selected]
+    fresh = {key: current[key] for key in ("directoryChanges", "webResearch") if key in current}
+    if activated:
+        fresh["activatedToolDefinitions"] = activated
     for index, message in enumerate(context):
         payload = _owned_runtime_context(message)
         if "runtimeContextTurn" in payload:
-            payload.pop("activatedToolDefinitions", None)
-            if activated:
-                payload["activatedToolDefinitions"] = activated
+            for key in ("activatedToolDefinitions", "directoryChanges", "webResearch"):
+                payload.pop(key, None)
+            payload.update(fresh)
             context[index] = native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + _json(payload))
             break
     else:
-        if activated:
+        if fresh:
             context.append(native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + _json(
-                {"runtimeContextTurn": "", "activatedToolDefinitions": activated})))
+                {"runtimeContextTurn": "", **fresh})))
     added = [name for name in state["availableToolNames"] if name in selected and not child
              and (selected[name] not in original or
                   original[selected[name]] is not None and name not in original[selected[name]])]

@@ -116,8 +116,15 @@ def gateway_args(config: Any) -> dict:
 def _bind_transport(gateway: Gateway | None, transport: Any, protocol: str, key: str, streaming: bool) -> None:
     if gateway is not None:
         gateway.bind(transport, protocol, key)
-    hooks = getattr(transport, "event_hooks", None) if streaming else None
-    callbacks = hooks.get("response") if isinstance(hooks, dict) else None
+    hooks = getattr(transport, "event_hooks", None)
+    if isinstance(hooks, dict):
+        import httpx
+        if not isinstance(transport, httpx.AsyncClient):
+            from backend.diagnostics.request_details import RequestDetails, observe
+            # Resolve the current worker at send time. A pooled client must never retain a turn.
+            hooks["request"].append(lambda _request: observe(RequestDetails.http_send))
+            hooks["response"].append(lambda response: observe(RequestDetails.http_status, response.status_code))
+    callbacks = hooks.get("response") if streaming and isinstance(hooks, dict) else None
     if isinstance(callbacks, list):
         from backend.providers.stream_http import stream_error_hook
         callbacks.append(stream_error_hook(key, gateway.headers if gateway else ()))
@@ -159,11 +166,38 @@ def google_stream_options(key: str = "") -> Any:
     return types.HttpOptions(client_args={"event_hooks": {"response": [stream_error_hook(key)]}})
 
 
+def google_ssl_context(*, vertex=False):
+    """Match the SDK trust selection when supplying its HTTPX transport."""
+    import certifi
+    import os
+    import ssl
+
+    if vertex:
+        from google.auth.transport import mtls
+        get_context = getattr(mtls, "get_default_ssl_context", None)
+        if get_context is not None:
+            context = get_context()
+            if context is not None:
+                return context
+    return ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE", certifi.where()),
+                                      capath=os.getenv("SSL_CERT_DIR"))
+
+
 def google_gateway_client(key: str, options: Any, gateway: Gateway | None, *, streaming: bool = False) -> Any:
     from google import genai
 
+    if gateway is None and not streaming:
+        return genai.Client(api_key=key)
     if gateway is None:
-        return genai.Client(api_key=key, **({"http_options": google_stream_options(key)} if streaming else {}))
+        options = google_stream_options(key)
+    if options.httpx_async_client is None:
+        # Gen AI initializes HTTPX, aiohttp and WebSocket trust even for sync
+        # requests. They use different option names for the same CA selection.
+        context = google_ssl_context()
+        options.client_args["verify"] = context
+        options.async_client_args = {"verify": context, "ssl": context}
+    if gateway is None:
+        return genai.Client(api_key=key, http_options=options)
     if options.httpx_async_client is not None:
         gateway.bind(options.httpx_async_client, "generate_content", key)
     else:

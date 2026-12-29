@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ssl
 import types
 from pathlib import Path
 
@@ -755,6 +756,9 @@ def test_custom_generate_content_uses_google_sdk_http_options_for_gateway_prefix
     assert options.base_url == "https://gateway.example/prefix"
     assert options.api_version == "v1beta"
     hooks = options.client_args.pop("event_hooks")
+    context = options.client_args.pop("verify")
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+    assert options.async_client_args["ssl"] is options.async_client_args["verify"] is context
     assert options.client_args == {"follow_redirects": False}
     assert len(hooks["request"]) == len(hooks["response"]) == 1
 

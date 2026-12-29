@@ -112,7 +112,7 @@ def prepare() -> dict[str, object]:
             source_workflow.get("schema") != "vrcforge.skill-package.workflow.v1"
             or not source_workflow.get("steps")
             or not all(
-                step.get("tool") in skill.get("allowedTools", [])
+                step.get("tool") in (skill.get("recommendedTools") or skill.get("allowedTools", []))
                 for step in source_workflow["steps"]
             )
             or (read_only and bool(write_steps))

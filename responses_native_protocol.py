@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from backend.diagnostics.request_details import RequestDetails, observe, recording, tool_call
+from backend.diagnostics.request_details import RequestDetails, observe, request_callback, tool_call
 
 import copy
 import json
@@ -399,8 +399,8 @@ def stream_response(
     stream_output_seen = False
     if cancel_event is not None:
         def close_on_cancel() -> None:
-            while not watcher_stop.is_set():
-                if cancel_event.wait(0.05):
+            while not watcher_stop.wait(0.05):
+                if cancel_event.is_set():
                     close_client()
                     return
 
@@ -413,9 +413,10 @@ def stream_response(
     try:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError(f"{provider_label} request cancelled.")
-        if request_observer is not None or (recording() and activity_callback is not None):
+        observer = request_observer or request_callback()
+        if observer is not None:
             from provider_request_metrics import RequestMetrics
-            metrics = RequestMetrics(request_observer or activity_callback, payload if request_observer else None)
+            metrics = RequestMetrics(observer, payload if request_observer else None)
         stream = client.responses.create(**dict(payload))
         if response_headers_callback is not None:
             response_headers_callback(getattr(getattr(stream, "response", None), "headers", {}))
@@ -556,7 +557,7 @@ def stream_response(
                 return result
         raise ConnectionError(f"{provider_label} stream ended before response.completed.")
     except Exception as exc:
-        request_failure = type(exc).__name__
+        request_failure = exc
         try:
             setattr(exc, "stream_started", stream_started)
             response_headers = _value(terminal_response, "headers") if terminal_response is not None else None

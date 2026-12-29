@@ -37,7 +37,7 @@ from backend.agent.native_snapshot_ops import (
 from backend.sessions.history_format import NativeSelectionChanged, NativeSnapshotChanged, validate_provider_blocks
 from backend.sessions.history_format import merge_native_recoveries, native_window_fields, record_native_input, recovery_identity
 from backend.sessions.task_records import SessionTaskRecords
-from backend.sessions.turn_history import SessionTurnHistory, cancelled, closed_native_turn
+from backend.sessions.turn_history import SessionTurnHistory, cancelled, closed_native_turn, replace_native_input
 from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
@@ -1355,6 +1355,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         initial_history: list[dict[str, Any]] | None = None,
         input_source: RuntimeInputSource = RuntimeInputSource.USER,
         input_id: str = "",
+        replaces_client_turn_id: str = "",
         source_text: str | None = None,
         attachments: list[dict[str, Any]] | None = None,
         references: list[dict[str, str]] | None = None,
@@ -1389,6 +1390,8 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                     return copy.deepcopy(existing)
                 if existing["binding"] == binding:
                     candidate = copy.deepcopy(existing)
+                    if replaces_client_turn_id and input_source.is_human:
+                        candidate = replace_native_input(candidate, replaces_client_turn_id, NATIVE_RUNTIME_CONTEXT_PREFIX)
                     relay_ids = set(candidate.get("relayInputIds", []))
                     if current_relay_id and current_relay_id in relay_ids:
                         raise ValueError("Agent relay was already delivered to this session.")

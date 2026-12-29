@@ -122,14 +122,16 @@ class McpPromptRegistry:
 
     @staticmethod
     def _skill_tools(skill: Mapping[str, Any]) -> list[str]:
-        names = _string_list(skill.get("allowedTools") or skill.get("tools"))
+        names = _string_list(skill.get("recommendedTools") or skill.get("allowedTools") or skill.get("tools"))
         for step in skill.get("steps") or ():
             if isinstance(step, Mapping):
                 names.extend(_string_list(step.get("tools")))
         entrypoint = str(skill.get("entrypointTool") or "").strip()
         if entrypoint:
             names.append(entrypoint)
-        return sorted(set(names))
+        allowed = _string_list(skill.get("allowedTools"))
+        denied = _string_list(skill.get("disallowedTools"))
+        return sorted(name for name in set(names) if (not allowed or name in allowed) and name not in denied)
 
     @staticmethod
     def _version(skill: Mapping[str, Any], content_hash: str) -> tuple[str, str]:

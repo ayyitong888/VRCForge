@@ -486,7 +486,7 @@ class NativeBudget:
                 if reproject is not None:
                     selected, added = fresh_inventory(projected, state, dispatch, current_context, original, child_read_only)
                 dropped = set(selected)
-                candidate_base = project_inventory(projected, state_message, state, dropped, {})
+                candidate_base, unavailable = project_inventory(projected, state_message, state, dropped, {})
                 if loaded or selected:
                     project_definition_history(original_blocks["messages"], NATIVE_RUNTIME_CONTEXT_PREFIX, [], [], state["availableToolNames"])
 
@@ -507,11 +507,11 @@ class NativeBudget:
                 if required_reduction:
                     limit = min(limit, guard["beforeTokens"] - required_reduction)
                 eligible = {} if child_read_only else {n: selected[n] for n in state["availableToolNames"] if n in selected}
-                retained, observation = fit_tools(projected, snapshot, eligible, limit - after_tokens, added)
+                retained, observation = fit_tools(projected, snapshot, eligible, limit - after_tokens, added, pending_call_ids)
                 if observation:
                     current_context.append(observation)
                     dropped.difference_update(name for names in retained.values() for name in names)
-                    candidate_base = project_inventory(projected, state_message, state, dropped, retained)
+                    candidate_base, unavailable = project_inventory(projected, state_message, state, dropped, retained)
                     after_tokens = measured_tokens(summary, blocks)
                 reduction = guard["beforeTokens"] - after_tokens
                 # Unstructured adapters still use the normal reduction gate. A
@@ -537,7 +537,7 @@ class NativeBudget:
                     expected_selections=expected, retained_selections=saved, refreshable=reproject is not None,
                     pressure_limit=sizing_budget if pressure else None, after_tokens=after_tokens, blocked=blocked,
                     request=candidate_base, tail=candidate_runtime_messages,
-                    dispatch=[tool for tool in dispatch or () if tool.name not in dropped],
+                    dispatch=[tool for tool in dispatch or () if tool.name not in unavailable],
                 )
 
             committed = yield fit

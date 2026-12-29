@@ -1,5 +1,31 @@
 """Project request metadata for timing and usage attribution before worker admission."""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Mapping
+
+
+_ATTEMPTS = ContextVar("provider_dispatch_attempts", default=None)
+
+
+@dataclass
+class DispatchAttempts:
+    """One logical call or page. SDK resends update the ID without consuming caller retries."""
+
+    count: int = 0
+    previous: str = ""
+
+    @staticmethod
+    def current():
+        return _ATTEMPTS.get() or DispatchAttempts()
+
+    @contextmanager
+    def bind(self):
+        token = _ATTEMPTS.set(self)
+        try:
+            yield
+        finally:
+            _ATTEMPTS.reset(token)
 
 
 def provider_request_context(context, config, request_index, request_phase, native_request):

@@ -1091,6 +1091,8 @@ def approval_task_context(
         **({"_modelOverrideBase": base} if (base := _bounded_snapshot_digest(seed.get("_modelOverrideBase"))) else {}),
         "taskId": _bounded_text(seed.get("taskId"), 80),
         "objective": objective,
+        **({"currentWriteRequest": dict(seed["currentWriteRequest"])}
+           if isinstance(seed.get("currentWriteRequest"), Mapping) else {}),
         "sessionId": _bounded_text(seed.get("sessionId"), 180),
         "turnId": _bounded_text(seed.get("turnId"), 180),
         "parentChatId": _bounded_text(seed.get("parentChatId"), 180),

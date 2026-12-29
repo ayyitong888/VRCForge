@@ -1,7 +1,10 @@
 """Bind, validate and execute scoped tool actions for a runtime turn."""
 from __future__ import annotations
 
+import json
+
 from backend.agent.child_results import PENDING_READ
+from backend.diagnostics.dispatch_timing import tool_interval
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.tools.contracts import AgentTool, resolve_catalog_tool
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL
@@ -15,7 +18,7 @@ from typing import Any, Mapping
 from backend.common.redaction import redact_sensitive, summarize_params
 from backend.common.values import ensure_dict, ensure_list, summarize_text, utc_now_iso
 from backend.desktop import shell as desktop_shell
-from agent_task_loop import SUB_AGENT_TASK_TOOLS
+from agent_task_loop import SUB_AGENT_TASK_TOOLS, native_call_action_id
 from agent_shell_service import summarize_shell_result as summarize_owned_shell_result
 from agent_general_no_progress import is_visual_checkpoint
 from agent_question_service import AgentQuestionServiceError
@@ -206,7 +209,7 @@ def invoke_runtime_tool(
     agent_token = agent_context.set(tool_agent_name)
     owner_token = owner_context.set(tool_owner_id)
     try:
-        with project_context(extract_project_root(tool_params)):
+        with project_context(extract_project_root(tool_params)), tool_interval("execute"):
             return tool.invoke(tool_params)
     except PermissionError as exc:
         # Only native denials from the fixed file-read handlers define
@@ -260,6 +263,51 @@ class TurnToolDispatch:
     agent_name: str
     goal_delivery_id: str
     engram_seen: set[str] = field(default_factory=set, compare=False)
+
+    def bind_call_trace(self, native_turn, task_loop, finished_native_calls, tool_for_name, audit, append_timeline_event):
+        """Keep undelivered proposals distinct from calls dispatched to a handler."""
+        def tool_call_trace(tool_name: str, *, call_id: str = "", ordinal: int | None = None) -> dict[str, Any]:
+            definition = tool_for_name(tool_name)
+            effect = definition.effective_effect if definition is not None else (
+                ToolEffect.SESSION if tool_name in {"vrcforge_runtime_action", "load_internal_tool_block", "unload_internal_tool_block"}
+                else ToolEffect.WRITE
+            )
+            return {"toolCallId": call_id or None, "modelReplyOrdinal": ordinal,
+                    "effect": effect.value, "startedAt": utc_now_iso()}
+
+        def record_untraced_call(call: Mapping[str, Any], status: str, reason: str) -> None:
+            call_id = str(call["id"])
+            if call_id in finished_native_calls:
+                return
+            function = ensure_dict(call.get("function"))
+            name = str(function.get("name") or "")
+            if name == "call_tool" and isinstance(function.get("arguments"), str):
+                try:
+                    proposed = ensure_dict(json.loads(function["arguments"])).get("tool")
+                except json.JSONDecodeError:
+                    proposed = None
+                if isinstance(proposed, str):
+                    resolved = proposed if proposed.startswith("vrcforge_") else "vrcforge_" + proposed
+                    if tool_for_name(resolved) is not None:
+                        name = resolved
+            trace = tool_call_trace(name, call_id=call_id, ordinal=task_loop.model_turns_used or None)
+            trace.update(endedAt=trace["startedAt"], dispatchStarted=False)
+            action_id = native_call_action_id(self.turn_id, call_id)
+            if name == "vrcforge_runtime_action" and not reason:
+                # Final replies and other transport controls have an audit receipt.
+                # Preserve the conversation UI's assistant-message rendering.
+                audit.append({"event": "runtime_control_receipt", "tool": name,
+                    "sessionId": self.session_id, "turnId": self.turn_id, "clientTurnId": self.client_turn_id,
+                    "actionId": action_id, "status": status, **trace})
+            else:
+                append_timeline_event(
+                    "tool_result", label=name, tool=name, status=status,
+                    action_id=action_id, summary=reason, call_trace=trace,
+                )
+            finished_native_calls.add(call_id)
+
+        native_turn.on_call_settled = record_untraced_call
+        return tool_call_trace
 
     def execute_shell(
         self, shell, *, step_tool, command, shell_cwd, shell_workspace_root, shell_step_params,
@@ -516,7 +564,8 @@ class TurnToolDispatch:
               and read_continuation_allowed(step_tool)):
             # The query is complete even when the job is not. The original
             # write stays pending until its own verified readback arrives.
-            step_payload = execute_scoped_skill()
+            with tool_interval("readback"):
+                step_payload = execute_scoped_skill()
             tool_wait_target = {"tool": step_tool, "arguments": action_arguments}
             if job_receipt(step_payload) and not job_poll_state(step_payload, job_id):
                 return SkillDispatch(step_payload, tool_wait_timed_out, tool_wait_target, unconfirmed=True)

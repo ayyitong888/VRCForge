@@ -20,7 +20,7 @@ from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
 from agent_native_handoff_blocks import handoff_block_messages
 from backend.sessions.history_format import native_input_measurement, recovery_identity
 from agent_task_loop import SUB_AGENT_TASK_TOOLS
-from agent_user_path_context import human_indices, human_user_projection
+from backend.sessions.turn_history import remap_steer_attachments
 from agent_runtime_input import RuntimeInputSource, classify_steer
 from responses_native_protocol import public_assistant_messages
 from agent_scan_result_policy import (
@@ -175,6 +175,7 @@ class NativeRuntimeTurn:
         attachments: list[dict[str, Any]] | None = None,
         question_reference: Callable[[str], dict[str, str] | None] | None = None,
         question_answer: dict[str, str] | None = None,
+        replaces_client_turn_id: str = "",
     ) -> None:
         self._state = owner
         self._observe_result = observe_result
@@ -182,6 +183,7 @@ class NativeRuntimeTurn:
         self._session_id = session_id
         self._question_reference = question_reference
         self._turn_id = turn_id
+        self.has_prior_context = False
         self._client_turn_id = client_turn_id
         self._binding = binding
         self.provider_turn_state: dict[str, str] = {}
@@ -341,19 +343,21 @@ class NativeRuntimeTurn:
                 else:
                     self._append_question_answer(question_id, answer, attachments)
         else:
-            state.begin_native_turn(
+            started = state.begin_native_turn(
                 session_id,
                 binding=binding,
                 turn_id=turn_id,
                 message=message,
                 initial_history=initial_history,
                 input_source=input_source,
+                replaces_client_turn_id=replaces_client_turn_id,
                 input_id="question-answer:" + question_answer["id"] if question_answer and input_source.is_human else client_turn_id,
                 source_text=source_text,
                 attachments=attachments,
                 references=[reference] if question_answer and question_reference
                     and (reference := question_reference(question_answer["id"])) else None,
             )
+            self.has_prior_context = bool(started.get("activeTurnStart"))
             if question_answer and not input_source.is_human:
                 self._append_question_answer(question_answer["id"], question_answer["text"], attachments)
 
@@ -563,16 +567,10 @@ class NativeRuntimeTurn:
                 # as source material; only future steers are bound as attachments.
                 self.steer_attachments.clear()
             elif self.steer_attachments:
-                retained_indices = (
-                    index for index in human_indices(expected_snapshot)
-                    if (index in self._state._native_handoff_indices(expected_snapshot, tail_from) if tail_from is not None
-                        else human_user_projection(expected_snapshot["messages"][index]) is not None)
+                self.steer_attachments = remap_steer_attachments(
+                    expected_snapshot, compacted, self.steer_attachments,
+                    self._state._native_handoff_indices(expected_snapshot, tail_from) if tail_from is not None else None,
                 )
-                self.steer_attachments = {
-                    new_index: self.steer_attachments[old_index]
-                    for old_index, new_index in zip(retained_indices, compacted["humanUserMessageIndices"])
-                    if old_index in self.steer_attachments
-                }
 
     def admit(self, receipt: dict[str, Any], *, tool_names: Iterable[str] = ()) -> None:
         """Record one provider receipt before the dispatcher may admit any call."""
@@ -829,6 +827,8 @@ class NativeRuntimeTurn:
                     self._observe_result(
                         item, project_context_active=self._project_context_active,
                         retained_tool_definitions=retained_definitions,
+                        **({"admitted_tool_names": self.admitted_tool_names}
+                           if item.get("tool") == "vrcforge_read_installed_skill" else {}),
                     )
                     for item in observations
                 ]

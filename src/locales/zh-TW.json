@@ -1509,6 +1509,8 @@
       "importCode": "[程式碼]",
       "genericTitle": "變更 Unity 專案",
       "genericSummary": "將對「{{project}}」套用一項要求的變更。",
+      "requestedTarget": "要求的目標為「{{target}}」。",
+      "previewTarget": "預覽目標為「{{target}}」。",
       "genericNotificationSummary": "對目前 Unity 專案套用一項受監督的變更。",
       "rollbackAvailable": "執行前會建立檢查點；還原仍需另行確認。",
       "rollbackSkippedByUser": "本次無還原點（使用者聲明引用）：{{sourceQuote}}",

@@ -92,6 +92,18 @@ def todo_gate_observe(observe, native_turn):
     return observe
 
 
+def current_write_scope(request, seed, active_todo):
+    """A scoped answer can refine its own unfinished assignment, never revive an old one."""
+    scope = {key: value for key, value in request.items() if key != "openWork"}
+    task_id = scope.get("answerTaskId")
+    if task_id and task_id == seed.get("taskId") and scope.get("question"):
+        task = {"taskId": task_id, "actions": seed.get("priorActions", ())}
+        open_work = unfinished_task_todos({"task": task}, active_todo, resumed=True, substantive_progress=False, claim={})
+        if open_work:
+            scope["openWork"] = open_work
+    return scope
+
+
 def unfinished_task_todos(assessment, active_todo, *, resumed, substantive_progress, claim):
     """A task owns the instances it created. An explicit resume also carries its progress receipts."""
     if not (resumed or substantive_progress or claim.get("satisfied") is not None):

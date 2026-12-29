@@ -121,8 +121,9 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
             after="allowed_read_paths_or_actual_capability_or_task_budget_exhausted",
         )
     assert workflow["uncertaintyPolicy"]["onInsufficientEvidence"] == expected_uncertainty
+    declared = set(skill.get("recommendedTools") or skill["allowedTools"])
     assert all(
-        tool in skill["allowedTools"]
+        tool in declared
         for step in workflow["steps"]
         for tool in [step["tool"], *step.get("tools", [])]
     )
@@ -152,8 +153,7 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
         assert workflow["checkpoint"]["required"] is True
         assert workflow["rollback"]["requiresSeparateApproval"] is True
 
-    allowed = set(skill["allowedTools"])
-    missing = allowed - (internal_execution & external_execution)
+    missing = declared - (internal_execution & external_execution)
     assert not missing
 
 
@@ -162,13 +162,14 @@ def test_wardrobe_skill_preserves_capabilities_without_project_presets() -> None
     manifest = _json(root / "manifest.json")
     workflow = _json(root / manifest["entrypoints"]["workflow"])
     skill = parse_skill_markdown(root / "SKILL.md")
-    assert manifest["version"] == "1.1.48"
+    assert manifest["version"] == "1.1.49"
+    assert not skill.get("allowedTools")
     assert {
         "vrcforge_setup_outfit", "vrcforge_add_wardrobe_outfit",
         "vrcforge_ensure_expression_parameter", "vrcforge_ensure_animator_state",
         "vrcforge_write_animation_curve", "vrcforge_ensure_expression_menu_control",
         "vrcforge_get_runtime_observation", "vrcforge_scan_inbound_reference_closure",
-    } <= set(skill["allowedTools"])
+    } <= set(skill["recommendedTools"])
     assert workflow["selectionPolicy"]["presetProjectDesign"] is False
     assert workflow["steps"][0]["name"] == "inspect_local_author_instructions"
     assert workflow["steps"][0]["writes"] is False
@@ -210,16 +211,17 @@ def test_avatar_authoring_packages_start_with_local_author_evidence(
     assert workflow["authorGuidance"] == f"references/{shared.name}"
     assert workflow["authorGuidance"] in skill["body"]
     assert "boothAssetEvidenceContract" not in workflow
-    assert set(BOOTH_EVIDENCE_LOCAL_READ_TOOLS) <= set(skill["allowedTools"])
+    declared = set(skill.get("recommendedTools") or skill["allowedTools"])
+    assert set(BOOTH_EVIDENCE_LOCAL_READ_TOOLS) <= declared
     assert set(BOOTH_EVIDENCE_LOCAL_READ_TOOLS) <= {
         tool["name"]
         for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "planning", tool_blocks=["*"]
         )
     }
-    assert "vrcforge_web_search" not in skill["allowedTools"]
-    assert "vrcforge_web_fetch" not in skill["allowedTools"]
-    assert "vrcforge_read_local_image" not in skill["allowedTools"]
+    assert "vrcforge_web_search" not in declared
+    assert "vrcforge_web_fetch" not in declared
+    assert "vrcforge_read_local_image" not in declared
     evidence_step = workflow["steps"][0]
     assert evidence_step["name"] == "inspect_local_author_instructions"
     assert evidence_step["writes"] is False

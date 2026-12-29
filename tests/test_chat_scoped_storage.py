@@ -363,7 +363,7 @@ def test_branch_edit_failure_recovers_removed_archived_and_inline_tools(chat_sto
     legacy["response"]["steps"] = [{"tool": "legacy", "result": "private legacy tool result"}]
     old = [user("kept"), user("edit"), agent("large"), legacy]
     write_store(path, [{"id": "branch", "title": "before", "items": old}])
-    scope = {"chatId": "branch", "owner": "1"}
+    scope = {"chatId": "branch", "chatProjectPath": "", "owner": "1"}
     before = client.get("/api/app/chats", params=scope).json()
     req = patch_request(before, title="edited")
     req.update(displayPatch=True, branchEditId="retry-1")
@@ -1373,3 +1373,53 @@ def test_display_projection_keeps_earlier_captures_and_full_duration_when_trunca
     assert projected["response"]["startedAt"] == "2026-12-20T12:00:00Z"
     assert projected["response"]["completedAt"] == "2026-12-20T12:08:10Z"
     assert projected["elapsedSeconds"] == 490
+
+@pytest.mark.parametrize("prefix, action", [(False, "edit"), (True, "retry")])
+def test_saved_branch_owns_latest_replacement_at_app_dispatch(chat_store, monkeypatch, prefix, action):
+    from types import SimpleNamespace
+    from backend.host import composition as server
+
+    client, path, *_ = chat_store
+    previous = {**user("source"), "clientTurnId": "source-turn", "attachments": [
+        {"id": "x", "name": "asset.txt", "type": "text/plain", "size": 5, "text": "asset", "payloadKind": "text"}]}
+    kept = [user("prior")] if prefix else []
+    write_store(path, [{"id": "branch", "sessionId": "session", "title": "before",
+                        "items": [*kept, previous, agent("old-reply")]}])
+    scope = {"chatId": "branch", "owner": "1"}
+    before = client.get("/api/app/chats", params=scope).json()
+    new_id = action + "-new"
+    req = patch_request(before, title="edited")
+    req.update(displayPatch=True, branchEditId=new_id)
+    req["chatPatch"].update(itemOrder=[*(row["id"] for row in kept), "new"],
+                            newItems={"new": {**user("new"), "clientTurnId": new_id}})
+    client.post("/api/app/chats/single", json=req).raise_for_status()
+    requests = []
+    def capture(params, **kwargs):
+        requests.append(params)
+        return {"ok": True, "sessionId": "session", "clientTurnId": new_id, "turnId": "turn",
+                "status": "completed", "plan": {"nextStep": "done"}}
+    monkeypatch.setattr(server.APP_TURNS, "engine", SimpleNamespace(run_turn=capture))
+    body = {"chatId": "branch", "session_id": "session", "clientTurnId": new_id, "message": "Where are we?"}
+    old_approval = {"id": "previous", "status": "pending", "taskContext": {
+        "sessionId": "session", "clientTurnId": "source-turn"}}
+    monkeypatch.setattr(server.APP_TURNS, "approvals", SimpleNamespace(list_approvals=lambda: [old_approval]))
+    for status in ("pending", "approved", "applying", "partial"):
+        old_approval["status"] = status
+        assert client.post("/api/app/agent/message", json=body).status_code == 409
+    old_approval["sessionId"] = old_approval.pop("taskContext")["sessionId"]
+    assert client.post("/api/app/agent/message", json=body).status_code == 409
+    assert requests == []
+    if action == "retry":
+        from unity_import_recovery import COMPLETED_IMPORT_READBACK_FAILED
+        old_approval["resultSummary"] = {
+            "error": COMPLETED_IMPORT_READBACK_FAILED, "failureLayer": "unity_core_job_polling",
+            "mutationStarted": True, "commitState": "unknown", "jobId": "a" * 32,
+        }
+    else:
+        old_approval["status"] = "applied"
+    client.post("/api/app/agent/message", json=body).raise_for_status()
+    assert requests[-1]["_humanUserMessageSource"]["replacesClientTurnId"] == "source-turn"
+    assert requests[-1]["history"] == []
+    assert client.post("/api/app/agent/message", json={**body, "session_id": "other"}).status_code == 409
+    client.post("/api/app/agent/message", json={**body, "clientTurnId": "unrelated"}).raise_for_status()
+    assert "replacesClientTurnId" not in requests[-1]["_humanUserMessageSource"]

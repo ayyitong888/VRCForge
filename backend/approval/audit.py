@@ -9,8 +9,23 @@ from typing import Any, Callable
 from backend.common.atomic_io import flush_and_fsync
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_dict, utc_now_iso
+from backend.diagnostics.dispatch_timing import approval_timing
 from credential_redaction import redact_credential_text
 from atomic_file_replace import iter_jsonl_generations
+
+
+def apply_run_fields(approval, approval_id, target_tool, call_trace, permission_context):
+    """Attach the apply clock only to the local run ledger, alongside its existing identity."""
+    return {
+        **call_trace,
+        "timing": approval_timing(),
+        "approvalId": approval_id,
+        "approvalIds": [approval_id],
+        **permission_context,
+        "targetTool": target_tool,
+        "agent": approval.get("agentName") or "",
+        "projectRoot": ensure_dict(approval.get("arguments")).get("projectRoot") or "",
+    }
 
 
 def iter_applied_events(path: Path, *identities: str):

@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_animation",
   "name": "VRChat 动画与体型补偿",
   "skill_name": "vrcforge-avatar-animation",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "Author or repair VRChat outfit, hair or accessory animations, including menu-triggered states and clips that combine visibility, BlendShapes, materials and other animatable properties while preserving authored timelines.",

@@ -6,11 +6,10 @@ from backend.providers import errors as provider_errors
 from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, google_gateway_client, google_stream_options, openai_auth
 
 import json
-from contextlib import contextmanager
+from backend.providers.clients import ProviderClients, configured_client
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable, Protocol
 
 from backend.providers.vertex_account import vertex_client, vertex_fingerprint
@@ -323,7 +322,10 @@ class ProviderTextProbeRunner:
         self,
         policy: ProviderProbePolicyPorts,
         sdk: ProviderProbeSdkPorts | None = None,
+        *,
+        clients: ProviderClients | None = None,
     ) -> None:
+        self._clients = clients
         self._policy = policy
         self._sdk = sdk or default_provider_probe_sdk_ports()
         self._test_options = {"connectivity_test": True} if sdk is None else {}
@@ -341,6 +343,8 @@ class ProviderTextProbeRunner:
     ) -> str:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Provider review was cancelled.")
+        from backend.diagnostics.request_details import RequestDetails, observe
+
         options = self._test_options if connectivity_test else {}
         self._policy.validate_provider_api_key(config.api_key)
         _requested_api_type, resolved_api_type = self._policy.normalize_provider_api_type(
@@ -359,7 +363,8 @@ class ProviderTextProbeRunner:
                     **({"fast_mode": True} if config.chatgpt_fast_mode else {}),
                 )
             else:
-                adapter = self._sdk.responses_adapter(config.api_key, config.base_url, **gateway_args(config), **options)
+                extra = {"clients": self._clients, "provider": config.provider} if self._clients else {}
+                adapter = self._sdk.responses_adapter(config.api_key, config.base_url, **gateway_args(config), **options, **extra)
             response = adapter.send_request(
                 self._policy.runtime_request_factory(
                     model=config.model,
@@ -376,6 +381,10 @@ class ProviderTextProbeRunner:
                 )
             )
             return response.text
+        def acquire(factory):
+            return configured_client(self._clients, factory, "probe", config, resolved_api_type,
+                                     cancel_event=cancel_event, policy=connectivity_test)
+
         settings = self.probe_settings(config)
         if instructions is not None:
             settings.llm_system_instruction = instructions
@@ -387,8 +396,8 @@ class ProviderTextProbeRunner:
                 vertex_location = self._policy.resolve_vertex_project_location(
                     config.base_url
                 )
-            client = self._sdk.google_client(config, vertex_location, **options)
-            with _cancellable_probe_client(client, cancel_event):
+            with acquire(lambda: self._sdk.google_client(config, vertex_location, **options)) as lease:
+                client = lease.client
                 generate_kwargs: dict[str, Any] = {
                     "model": config.model,
                     "contents": prompt,
@@ -400,7 +409,9 @@ class ProviderTextProbeRunner:
                     )
                     if generate_config is not None:
                         generate_kwargs["config"] = generate_config
+                observe(RequestDetails.start, "generate_content")
                 response = client.models.generate_content(**generate_kwargs)
+                observe(RequestDetails.google, response)
                 if connectivity_test:
                     return getattr(response, "text", None) or ""
                 return str(getattr(response, "text", "") or response)
@@ -410,13 +421,15 @@ class ProviderTextProbeRunner:
                 if config.base_url
                 else ""
             )
-            client = self._sdk.anthropic_client(config.api_key, base_url, **gateway_args(config), **options)
-            with _cancellable_probe_client(client, cancel_event):
+            with acquire(lambda: self._sdk.anthropic_client(config.api_key, base_url, **gateway_args(config), **options)) as lease:
+                client = lease.client
                 request_payload = self._policy.build_anthropic_request_payload(
                     settings,
                     prompt,
                 )
+                observe(RequestDetails.start, "messages")
                 response = client.messages.create(**request_payload)
+                observe(RequestDetails.messages, response)
                 parts = getattr(response, "content", []) or []
                 if connectivity_test:
                     _check_probe_document(response, *parts)
@@ -436,13 +449,15 @@ class ProviderTextProbeRunner:
             kwargs["max_tokens"] = max_output_tokens if max_output_tokens is not None else 64
         if structured:
             kwargs["response_format"] = {"type": "json_object"}
-        client = self._sdk.openai_client(
+        with acquire(lambda: self._sdk.openai_client(
             config.api_key if config.provider == "custom" else config.api_key or "ollama",
             config.base_url or None,
             30.0, **gateway_args(config), **options,
-        )
-        with _cancellable_probe_client(client, cancel_event):
+        )) as lease:
+            client = lease.client
+            observe(RequestDetails.start, "chat_completions")
             response = client.chat.completions.create(**kwargs)
+            observe(RequestDetails.chat_response, response)
             choices = getattr(response, "choices", []) or []
             choice = choices[0] if choices else None
             message = getattr(choice, "message", None)
@@ -494,11 +509,11 @@ def default_provider_probe_sdk_ports() -> ProviderProbeSdkPorts:
 
 
 def _default_responses_adapter(api_key: str, base_url: str, *, gateway: Gateway | None = None,
-                               connectivity_test: bool = False) -> ResponsesAdapterPort:
+                               connectivity_test: bool = False, clients=None, provider="openai") -> ResponsesAdapterPort:
     from provider_runtime_adapters import OpenAIResponsesAdapter
 
     return OpenAIResponsesAdapter(api_key=api_key, base_url=base_url, gateway=gateway,
-                                  max_retries=0 if connectivity_test else None)
+                                  max_retries=0 if connectivity_test else None, provider=provider, clients=clients)
 
 
 def _default_google_client(
@@ -575,31 +590,3 @@ def _default_openai_client(
     transport = httpx.Client(follow_redirects=False)
     options = {"max_retries": 0} if connectivity_test else {}
     return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout, http_client=transport, **options)
-
-
-@contextmanager
-def _cancellable_probe_client(client: Any, cancel_event: Any | None):
-    from vrchat_blendshape_agent import _start_provider_cancel_watcher
-
-    stopped, watcher = _start_provider_cancel_watcher(
-        SimpleNamespace(close=lambda: _close_sdk_client(client)),
-        cancel_event, name="vrcforge-provider-review-cancel",
-    )
-    try:
-        if cancel_event is not None and cancel_event.is_set():
-            raise RuntimeError("Provider review was cancelled.")
-        yield client
-    finally:
-        stopped.set()
-        if watcher is not None:
-            watcher.join(0.1)
-        _close_sdk_client(client)
-
-
-def _close_sdk_client(client: Any) -> None:
-    close = getattr(client, "close", None)
-    if callable(close):
-        try:
-            close()
-        except Exception:
-            pass

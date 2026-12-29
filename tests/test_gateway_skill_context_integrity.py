@@ -151,7 +151,10 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     first_scope, later_scope = scope(records[1]), scope(records[2])
     for current in (first_scope, later_scope):
         assert current["skillPolicy"]["name"] == name
-        assert current["skillPolicy"]["allowedTools"]
+        if wardrobe:
+            assert current["skillPolicy"]["allowedTools"] == []
+        else:
+            assert current["skillPolicy"]["allowedTools"]
         context = current["skillContext"]
         assert context["status"] == "active" and context["name"] == name
         assert context["scope"] == parse_skill_markdown(skill_file)["description"]

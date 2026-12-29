@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from agent_runtime_input import canonical_history_role
-from agent_user_path_context import human_indices
+from agent_user_path_context import human_indices, human_user_projection
 from backend.common.values import ensure_dict
 from context_compaction import handoff_text_payload
 
@@ -90,7 +90,7 @@ def _without_feedback(row, removed, prefix):
     return {**row, "content": prefix + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
 
 
-def closed_native_turn(snapshot: dict[str, Any], context_prefix: str) -> dict[str, Any]:
+def closed_native_turn(snapshot: dict[str, Any], context_prefix: str, *, edited=False) -> dict[str, Any]:
     """Drop the stopped request and replies. Keep matched tool receipts as facts."""
     start = snapshot["activeTurnStart"]
     tail = snapshot["messages"][start:]
@@ -112,6 +112,12 @@ def closed_native_turn(snapshot: dict[str, Any], context_prefix: str) -> dict[st
             continue
         calls = []
         for call in row.get("tool_calls", []):
+            if edited and call["function"]["name"] == "vrcforge_runtime_action":
+                try:
+                    if ensure_dict(json.loads(call["function"]["arguments"])).get("action") == "reply":
+                        continue
+                except ValueError:
+                    pass
             result = results.get(call["id"])
             if result is None:
                 continue
@@ -143,6 +149,33 @@ def closed_native_turn(snapshot: dict[str, Any], context_prefix: str) -> dict[st
         if field in closed:
             closed[field] = {key: row for key, row in closed[field].items() if key not in discarded}
     return closed
+
+
+def remap_steer_attachments(before, after, attachments, retained_indices):
+    """Keep each attachment with its retained human input after history compaction."""
+    retained = set(retained_indices) if retained_indices is not None else None
+    sources = (
+        index for index in human_indices(before)
+        if (index in retained if retained is not None else human_user_projection(before["messages"][index]) is not None)
+    )
+    return {target: attachments[source]
+            for source, target in zip(sources, after["humanUserMessageIndices"]) if source in attachments}
+
+
+def replace_native_input(snapshot, client_turn_id, context_prefix):
+    """Edit the last human exchange, keeping the tool pairs that changed the project."""
+    if not client_turn_id:
+        return snapshot
+    human = human_indices(snapshot)
+    positions = [i for i in human if snapshot["messages"][i].get("messageId") == client_turn_id]
+    if not positions:
+        # Stop may already have detached this input. Never guess another owner.
+        return snapshot
+    if len(positions) != 1 or positions[0] != max(human):
+        raise ValueError("The edited input is no longer the latest user message in this session.")
+    projection = {**snapshot, "activeTurnStart": positions[0]}
+    projection.pop("handoffPriorReply", None)
+    return closed_native_turn(projection, context_prefix, edited=True)
 
 
 class SessionTurnHistory:

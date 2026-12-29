@@ -25,6 +25,7 @@ from agent_command_safety import is_path_within, looks_like_absolute_path, norma
 from atomic_file_replace import replace_with_retry
 from backend.approval import ledger_compaction, restore_safety, snapshot_lifecycle
 from backend.approval.audit import AuditService
+from backend.diagnostics.dispatch_timing import tool_interval
 from backend.approval.scene_precision import map_scene_precision_restore_result
 from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, read_tree, snapshot_entry_stat, snapshot_volume_cache
 from backend.approval.operation_undo import (
@@ -2596,6 +2597,7 @@ class AgentCheckpointRecoveryService:
         )
         return {"ok": True, "recovery": saved, "safetyBackup": backup}
 
+    @tool_interval("restore")
     def _execute_checkpoint_restore(
         self,
         checkpoint: dict[str, Any],
@@ -2721,9 +2723,10 @@ class AgentCheckpointRecoveryService:
             if baseline_required and isinstance(checkpoint_prepare.get("assetBaseline"), list):
                 reload_context["assetBaseline"] = checkpoint_prepare["assetBaseline"]
             try:
-                reload_result = ensure_dict(
-                    self._checkpoint_restore_handler(project_root, reload_context)
-                )
+                with tool_interval("reloadAndReadback"):
+                    reload_result = ensure_dict(
+                        self._checkpoint_restore_handler(project_root, reload_context)
+                    )
             except Exception as exc:  # noqa: BLE001
                 reload_result = checkpoint_core_error(
                     exc,

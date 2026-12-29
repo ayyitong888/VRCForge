@@ -1522,6 +1522,8 @@
       "importCode": "[Code]",
       "genericTitle": "Change the Unity project",
       "genericSummary": "Applies one requested change to {{project}}.",
+      "requestedTarget": "Requested target is “{{target}}”.",
+      "previewTarget": "Preview target is “{{target}}”.",
       "genericNotificationSummary": "Apply one supervised change to the current Unity project.",
       "rollbackAvailable": "A checkpoint is created first. Restoring it requires separate approval.",
       "rollbackSkippedByUser": "No checkpoint for this operation (user statement): {{sourceQuote}}",

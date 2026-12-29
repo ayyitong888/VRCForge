@@ -1509,6 +1509,8 @@
       "importCode": "[代码]",
       "genericTitle": "更改 Unity 项目",
       "genericSummary": "将对“{{project}}”应用一项请求的更改。",
+      "requestedTarget": "请求目标为“{{target}}”。",
+      "previewTarget": "预览目标为“{{target}}”。",
       "genericNotificationSummary": "对当前 Unity 项目应用一项受监督的更改。",
       "rollbackAvailable": "执行前会创建检查点；恢复仍需另行确认。",
       "rollbackSkippedByUser": "本次无还原点（用户声明引用）：{{sourceQuote}}",
