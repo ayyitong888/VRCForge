@@ -390,7 +390,7 @@ def build_native_plan_request(
     web_guidance, search_allowed = web_research_tools(catalog, selected, active_navigation, dispatch_tools)
     turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text, "webResearch": web_guidance}
     if search_allowed:
-        instructions += (
+        turn_context["webResearch"] += (
             "\nFor public evidence, prefer the provider's built-in web search when offered. Otherwise use the client "
             "web_search tool. Verify uncertain names and sources before guessing URLs or declaring a source unreachable. "
             "Cite the supporting links. Keep private data out of searches."

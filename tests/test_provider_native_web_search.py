@@ -91,7 +91,7 @@ def test_worker_sends_only_authorized_search_and_publishes_public_sources(tmp_pa
     tools = [t["type"] for t in payloads[0]["tools"]]
     assert "function" in tools
     assert ("deepseek_web_search" in tools) is not blocked
-    assert ("prefer the provider's built-in web search" in request["instructions"]) is not blocked
+    assert ("prefer the provider's built-in web search" in json.dumps(payloads[0]["input"])) is not blocked
     assert response.text == "Reading."
     rows = [data for kind, data in visible if kind == "tool_result"]
     if blocked:
