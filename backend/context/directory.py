@@ -176,7 +176,7 @@ def directory_at_turn_start(cache, tools, base, observe, layer, project, profile
             changes["addedOrReplaced"] = sorted(additions)
     if not initial:
         return "", changes
-    rows = ["Call these exact names via call_tool without loading. R read, W supervised write, S session, "
+    rows = ["Use these exact directory names in call_batch or call_tool without loading. R read, W supervised write, S session, "
             "RW choose mode. Signatures show required inputs, ? optional, ... more fields. "
             "Apply the latest directoryChanges relative to this list. Only current permissions allow calls. "
             "Load a definition for full constraints. Never guess targets or approval."]

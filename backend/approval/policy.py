@@ -65,6 +65,9 @@ def automatic_checkpoint(
 
 
 def saves_scene(target: str, arguments: Mapping[str, Any], execution_plan: Mapping[str, Any] | None = None) -> bool:
+    if target == "vrcforge_execute_transaction":
+        scope = (arguments.get("_authoring") or {}).get("scope") or {}
+        return bool(scope.get("scene") and scope["scene"] in scope.get("existing", ()))
     if target in _SCENE_SAVE_TARGETS:
         return True
     core_tool = arguments.get("toolName") or arguments.get("tool_name")

@@ -14,6 +14,7 @@ import json
 import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
+from backend.context.receipt_lookup import archive_record, batch_member, child_selector
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, removed_check_page_root
 from backend.tools.scan_weight_receipts import scan_weight_fields
 from planner_structured_tool_evidence import _identity_key, _key, _private_or_opaque, project_structured_tool_evidence
@@ -46,6 +47,8 @@ INPUT_SCHEMA = {
     "properties": {
         "messageId": {"type": "string", "minLength": 1, "description": "Copy the exact archived messageId including any version suffix. Never construct it from a task node ID. Use textOffset to continue."},
         "executionId": {"type": "string", "minLength": 1, "description": "Read an execution receipt by its exact executionId or recoverOperations value."},
+        "stepId": {"type": "string", "minLength": 1,
+                   "description": "With executionId set to the batch call ID, read one child or its atomic write group."},
         "receiptId": {"type": "string", "pattern": RECEIPT_ID_PATTERN,
                       "description": "Read a tool receipt by a recoverReceipts value, a receipt evidence ID or a history match's receiptId. Use textOffset to continue."},
         "historyQuery": {"type": "string", "minLength": 1, "maxLength": 128,
@@ -78,7 +81,7 @@ INPUT_SCHEMA["oneOf"] = [
     for selector, allowed in (
         ("resultRef", ("resultRef", "source", "jsonPointer", "offset", "limit", "textOffset", "matchNameOrPath")),
         ("messageId", ("messageId", "textOffset")),
-        ("executionId", ("executionId", "textOffset")),
+        ("executionId", ("executionId", "stepId", "textOffset")),
         ("receiptId", ("receiptId", "textOffset")),
         ("historyQuery", ("historyQuery", "offset")),
         ("archiveId", ("archiveId", "textOffset")),
@@ -242,9 +245,9 @@ def observation_result_continuation(step: Mapping[str, Any], visible_result: obj
             return fields, descriptor
     following = 0
     try:
-        source = _select(step.get("result"), pointer, sanitize)
-        visible = _select(fields, pointer, sanitize)
-        parent = _select(step.get("result"), pointer.rsplit("/", 1)[0], sanitize)
+        source = select_result_field(step.get("result"), pointer, sanitize)
+        visible = select_result_field(fields, pointer, sanitize)
+        parent = select_result_field(step.get("result"), pointer.rsplit("/", 1)[0], sanitize)
         base = parent.get("paging", {}).get("offset", 0) if isinstance(parent, Mapping) else 0
         if isinstance(source, list) and isinstance(visible, list) and type(base) is int and base >= 0:
             # Projection may drop array members. Only an exact continuous
@@ -530,7 +533,7 @@ def nested_collection_manifest(value: object, sanitize: Callable[[object, int], 
                 or not isinstance(parent.get("jsonPointer"), str)):
             continue
         try:
-            items = _select(value, parent["jsonPointer"], sanitize)
+            items = select_result_field(value, parent["jsonPointer"], sanitize)
         except (ValueError, PermissionError, TypeError):
             continue
         if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
@@ -654,7 +657,7 @@ def _unavailable_field_page(
     }
 
 
-def _select(root: object, pointer: str, sanitize: Callable[[object, int], str]) -> object:
+def select_result_field(root: object, pointer: str, sanitize: Callable[[object, int], str]) -> object:
     if not isinstance(pointer, str) or len(pointer) > 1024 or (pointer and not pointer.startswith("/")):
         raise ValueError("jsonPointer must be a bounded RFC6901 pointer")
     parts = pointer.split("/")[1:] if pointer else []
@@ -759,7 +762,7 @@ def _source_constraints(root: object, pointer: str, sanitize: Callable[[object, 
     # global incomplete search does not invalidate an individually proven item.
     for depth in range(len(parts), -1, -1):
         path = "/" + "/".join(parts[:depth]) if depth else ""
-        value = _select(root, path, sanitize)
+        value = select_result_field(root, path, sanitize)
         if not isinstance(value, dict):
             continue
         scopes = [(path, value)]
@@ -897,6 +900,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         raise PermissionError("Result reads require the owning active runtime turn")
     if set(params) - set(INPUT_SCHEMA["properties"]):
         raise ValueError("Result reader received unknown parameters")
+    child = child_selector(params)
     if "historyQuery" in params:
         query, offset = params["historyQuery"], params.get("offset", 0)
         if (set(params) - {"historyQuery", "offset"} or not isinstance(query, str) or not query.strip()
@@ -908,21 +912,13 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         if key not in params:
             continue
         identity, offset = params[key], params.get("textOffset", 0)
-        if (not isinstance(identity, str) or not identity or set(params) - {key, "textOffset"}
+        if (not isinstance(identity, str) or not identity or set(params) - {key, "textOffset"} - child.keys()
                 or type(offset) is not int or offset < 0):
             raise ValueError("Use one exact handoff ID with an optional nonnegative textOffset")
         if key == "archiveId":
             if not re.fullmatch(INPUT_SCHEMA["properties"][key]["pattern"], identity):
                 raise ValueError("Use the exact sourceDigest:recordIndex archive pointer")
-            digest, index_text = identity.split(":")
-            index = int(index_text)
-            archive = (context.archive_lookup(digest) if context.archive_lookup else
-                       next((item for item in context.archives() if item["sourceDigest"] == digest), None))
-            if archive is None:
-                raise ValueError("The archive is unavailable in this session and project. Use historyQuery to find a retained source.")
-            if index >= len(archive["sourceEntries"]):
-                raise ValueError("This record index is unavailable in the specified archive. Copy an archiveId from a historyQuery match.")
-            record = archive["sourceEntries"][index]
+            record = archive_record(context, identity)
         elif key == "receiptId":
             if not re.fullmatch(RECEIPT_ID_PATTERN, identity):
                 raise ValueError("Use the exact tool receipt ID")
@@ -941,11 +937,15 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
             record = context.handoff_lookup(key, identity) if context.handoff_lookup else None
         if not record:
             raise ValueError(f"The {key} record is unavailable in this session and project. Use historyQuery to find a retained source.")
+        if child:
+            record = batch_member(record, identity, child["stepId"])
         content = json.dumps(record, ensure_ascii=False, separators=(",", ":")) if key == "executionId" else record.get("text")
         if not isinstance(content, str):
             raise ValueError("The handoff record has no readable content")
         page = {"schema": PAGE_SCHEMA, "ok": True, "authority": "historical_context_data", key: identity,
-                "textOffset": offset, "textTotalChars": len(content)}
+                **child, "textOffset": offset, "textTotalChars": len(content)}
+        if child and "stepIds" in record:
+            page["stepIds"] = record["stepIds"]
         if key == "messageId" and isinstance(record.get("attachments"), list):
             descriptors = []
             for attachment in record["attachments"]:
@@ -979,7 +979,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
             more = end < len(content)
             result = {**page, "text": content[offset:end], "hasMore": more}
             if more:
-                result["nextRequest"] = {"tool": TOOL_NAME, "arguments": {key: identity, "textOffset": end}}
+                result["nextRequest"] = {"tool": TOOL_NAME, "arguments": {key: identity, **child, "textOffset": end}}
             return result
 
         return _fit_text_page(offset, len(content), handoff_text_page)
@@ -1035,7 +1035,7 @@ def _retained_page(step, params, position, sanitize, *, stale, host_verification
         root = removed_check_page_root(step, position.pointer)
     pointer = position.pointer
     try:
-        value = _select(root, pointer, sanitize)
+        value = select_result_field(root, pointer, sanitize)
     except _ResultFieldUnavailable as exc:
         missing = _unavailable_field_page(
             exc, result_ref=ref, source=source, step=step, sanitize=sanitize,
@@ -1043,7 +1043,7 @@ def _retained_page(step, params, position, sanitize, *, stale, host_verification
         if (source == "owner_model" and step.get("resultRead", {}).get("resultRef") == ref
                 and eligible_result(str(step.get("tool") or ""), step.get("result"))):
             try:
-                _select(step["result"], pointer, sanitize)
+                select_result_field(step["result"], pointer, sanitize)
             except (ValueError, PermissionError):
                 pass
             else:

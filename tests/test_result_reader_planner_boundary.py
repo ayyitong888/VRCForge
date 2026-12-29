@@ -62,7 +62,7 @@ def test_observation_projects_catalog_name_without_mutating_retained_result(page
     names = {item["function"]["name"] for item in request["tools"]}
     marker = "; retainedResultPage=" if page else "; resultContinuation="
     next_call = json.loads(request["messages"][0]["content"].split(marker)[1])["nextRequest"]
-    assert names == {"call_tool", "load_internal_tool_block", "unload_internal_tool_block", "vrcforge_runtime_action"}
+    assert names == {"call_tool", "call_batch", "load_internal_tool_block", "unload_internal_tool_block", "vrcforge_runtime_action"}
     assert next_call["tool"] not in names
     receipt = {"role": "assistant", "tool_calls": [{"id": "read-next", "type": "function",
         "function": {"name": "call_tool", "arguments": json.dumps(next_call)}}]}

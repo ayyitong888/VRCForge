@@ -46,7 +46,7 @@ def test_entire_tools_array_is_fixed_across_load_unload_mode_and_project():
     serialized = [json.dumps(req["tools"], ensure_ascii=False) for req, _ in cases]
     assert len(set(serialized)) == 1
     assert {t["function"]["name"] for t in cases[0][0]["tools"]} == {
-        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "vrcforge_runtime_action"}
+        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "call_batch", "vrcforge_runtime_action"}
 
 
 def test_successful_load_returns_full_schema_in_native_observation():

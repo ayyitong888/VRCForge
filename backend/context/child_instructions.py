@@ -1,6 +1,6 @@
 """Read-only delegates report findings to their parent within the assigned scope."""
 
-from backend.context.instructions import RUNTIME_REPLY_LANGUAGE_INSTRUCTION
+from backend.context.instructions import NATIVE_DISPATCH_GUIDANCE, RUNTIME_REPLY_LANGUAGE_INSTRUCTION
 
 
 REPORT = (
@@ -20,10 +20,8 @@ REPORT = (
 )
 
 NATIVE = (
-    'Use call_tool with {"tool":"<available name>","arguments":{...}} for ordinary reads. '
-    "Follow availableToolNames and allowedRuntimeActions. Use resident and loaded schemas. "
-    "When available, use load_internal_tool_block to load missing definitions for the next response. "
-    "Batch independent reads. Wait for each prerequisite before making dependent calls. "
+    NATIVE_DISPATCH_GUIDANCE
+    + "When available, use load_internal_tool_block to load missing definitions for the next response. "
     "Use vrcforge_runtime_action for reply or correct. For a correction cite the exact correction_for_action_id."
 )
 

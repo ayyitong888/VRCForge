@@ -230,7 +230,7 @@ def test_reader_is_fresh_core_read_in_both_contexts_and_layers():
             assert tool.block == "core" and not tool.write
             assert set(tool.input_schema["properties"]) - {"promptSkillProvenance"} == {
                 "resultRef", "messageId", "executionId", "source", "jsonPointer", "offset", "limit",
-                "textOffset", "matchNameOrPath", "historyQuery", "archiveId", "receiptId",
+                "textOffset", "matchNameOrPath", "historyQuery", "archiveId", "receiptId", "stepId",
             }
             prompt = legacy_prompt.build_llm_plan_prompt(composition.AGENT_GATEWAY.turns.runtime_planner.projection,
                 "Read omitted data", [], exposure_layer=layer, project_context_active=project, internal_tool_blocks=["core"])

@@ -424,14 +424,36 @@ def knowledge_changes(view, visible):
 def scope_skill_receipts(messages):
     """Only a later identical read may point to an earlier receipt in this history."""
     from agent_handoff_legacy_receipt import projected_object
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 
     def key(source):
         return (source.get("name"), source.get("file") or "SKILL.md", source.get("version"))
 
     page_owners = {}
     seen = {}
+    visible_bodies = {}
     for index, message in enumerate(messages):
         text = message.get("content")
+        if (visible_bodies and message.get("role") == "system" and message.get("runtimeObservation")
+                and isinstance(text, str) and text.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX) and "skillReattachment" in text):
+            try:
+                context = ensure_dict(json.loads(text[len(NATIVE_RUNTIME_CONTEXT_PREFIX):]))
+            except ValueError:
+                continue
+            changed = False
+            for delivery in ensure_dict(context.get("skillReattachment")).get("deliveries") or ():
+                page = ensure_dict(delivery)
+                body = page.get("text")
+                if (isinstance(body, str) and page.get("file") == "SKILL.md" and page.get("start") == 0
+                        and page.get("end") == page.get("totalChars") == len(body)
+                        and (owner := visible_bodies.get((*key(page), body)))):
+                    page.pop("text")
+                    page["sameReadAs"] = {"receiptId": owner}
+                    changed = True
+            if changed:
+                messages[index] = {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                    context, ensure_ascii=False, separators=(",", ":"))}
+            continue
         if message.get("role") != "tool" or not isinstance(text, str) or not any(
             marker in text for marker in ("installedSkillRead", "installedSkillSource", "skillActivationSource", "retainedResultPage")
         ):
@@ -457,6 +479,11 @@ def scope_skill_receipts(messages):
                 continue
             identity = key(source)
             if full:
+                instructions = ensure_dict(full).get("instructions")
+                if (obs.get("runtimeTool") == "vrcforge_read_installed_skill" and not obs.get("isError")
+                        and isinstance(instructions, str) and instructions and full.get("version")
+                        and not obs.get("stepId") and message.get("tool_call_id")):
+                    visible_bodies.setdefault((*key(full), instructions), message["tool_call_id"])
                 identity += ("read", json.dumps(full, ensure_ascii=False, sort_keys=True), body)
             elif page.get("resultRef") and isinstance(page.get("textOffset"), int):
                 identity += ("page", body)

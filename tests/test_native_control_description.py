@@ -27,7 +27,7 @@ def test_native_control_schema_is_fixed_and_runtime_state_describes_allowed_acti
     action = control['parameters']['properties']['action']
     assert action['enum'] == ['reply', 'shell', 'correct', 'enter_execution']
     assert [tool['function']['name'] for tool in request['tools']] == [
-        'load_internal_tool_block', 'unload_internal_tool_block', 'call_tool', 'vrcforge_runtime_action']
+        'load_internal_tool_block', 'unload_internal_tool_block', 'call_tool', 'call_batch', 'vrcforge_runtime_action']
     prefix = 'Current runtime state (data): '
     state_message = next(message for message in request['messages']
                          if message.get('role') == 'system' and message.get('content', '').startswith(prefix))
@@ -38,7 +38,7 @@ def test_native_control_schema_is_fixed_and_runtime_state_describes_allowed_acti
         assert name in control['description']
     assert 'When to use:' in control['description']
     assert 'When NOT to use:' in control['description']
-    assert 'ordinary tool operations; use call_tool instead' in control['description']
+    assert 'ordinary tool operations; use call_batch or call_tool' in control['description']
     assert 'never grants permissions' in control['description']
     assert 'enter execution through vrcforge_runtime_action' not in request['instructions']
     assert 'In user-selected Plan, inspect and deliver the plan.' in request['instructions']

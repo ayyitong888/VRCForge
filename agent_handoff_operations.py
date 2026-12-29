@@ -15,6 +15,7 @@ from credential_redaction import redact_credential_text
 from outfit_package_inspector import ARCHIVE_CURSOR_PATTERN, INSPECTION_SCHEMA
 from agent_handoff_legacy_receipt import legacy_write_receipt_fields
 from backend.compaction.scene_receipt_facts import visibility_notice
+from backend.context.receipt_lookup import batch_for_call
 from backend.compaction.inspection_scope import inspection_scope
 from backend.agent.handoff_reads import corrective_readback, retire_corrected_readbacks
 from agent_handoff_sources import retire_historical_next_actions
@@ -497,6 +498,10 @@ def lookup_native_handoff_receipt(snapshot, execution_id):
     exact = None
     aliases = {}
     messages = tuple(_receipt_messages(snapshot))
+    # A batch has one wire call ID. Its last child cannot stand for the parent.
+    is_batch, original = batch_for_call(messages, execution_id)
+    if is_batch:
+        return original
     for call_id, observation in _receipts(messages):
         kind, identity = _identity(call_id, observation, _receipt_fields(observation))
         if execution_id in (identity, call_id):

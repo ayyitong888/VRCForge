@@ -7,6 +7,7 @@ from typing import Any, Callable, Mapping
 from backend.common.values import ensure_dict
 from backend.context import attachments as context_attachments
 from backend.context import instructions as context_instructions
+from backend.context.settled_history import project_settled_history
 from backend.context.tool_history import project_tool_history
 
 
@@ -84,11 +85,19 @@ def _native_work_limit(work_budget, window_trigger, session_id):
 
 def project_native_history(metadata, work_budget, messages, *, session_id, **options):
     """Use the same recoverable history for preflight and the provider request."""
-    threshold, _ = budget_limits(work_budget, usage_int(metadata.verified_context_limit) or None)
+    # A scoped receipt can be recovered even when the window itself is
+    # smaller than the separate large-window working limit.
     shortened = 0
-    if _native_work_limit(work_budget, threshold, session_id):
+    if session_id:
         messages, shortened = project_tool_history(messages, work_budget, estimate_runtime_context_tokens)
-    return context_instructions.project_provider_history(metadata, messages, **options), shortened
+    projected = context_instructions.project_provider_history(metadata, messages, **options)
+    if session_id:
+        settled, retired = project_settled_history(projected, work_budget, estimate_runtime_context_tokens)
+        if settled is not projected and metadata.provider == "deepseek" and metadata.thinking_level != "none":
+            settled = context_instructions.quote_tool_history_without_reasoning(settled)
+        projected = settled
+        shortened += retired
+    return projected, shortened
 
 
 def native_context_guard(

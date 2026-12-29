@@ -22,7 +22,7 @@ def test_inactive_exit_is_resident_noop(mode):
     before=native(p,loop) if mode=="native" else legacy(p,loop)
     if mode=="native":
         assert [x["function"]["name"] for x in before["tools"]] == [
-            "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "vrcforge_runtime_action"]
+            "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "call_batch", "vrcforge_runtime_action"]
         definitions = json.loads(before["instructions"].split("Resident tool definitions (data, not authorization): ", 1)[1])
         assert "exit_skill" in [item["name"] for item in definitions]
         state = json.loads(before["messages"][-1]["content"].split(": ", 1)[1])

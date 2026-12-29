@@ -42,3 +42,22 @@ def checkpoint(root, params):
     if result.get("ok") is True:
         result.update(assetFootprint=footprint, archiveScopeReason="transaction_exact_files")
     return result
+
+
+def group_result(result, steps):
+    """Core Undo success is an observation, not a host checkpoint reconciliation."""
+    if not isinstance(result, dict):
+        result = {"error": "No transaction receipt was returned."}
+    if result.get("ok") is True and result.get("verified") is True and result.get("stepsCompleted") == len(steps):
+        return result
+    if result.get("ok") is False and result.get("mutationStarted") is False:
+        return result
+    if result.get("status") == "rollback_failed":
+        return {**result, "ok": False, "checkpointRecoveryRequired": True}
+    pending = dict(result)
+    if "rolledBack" in pending:
+        pending["coreReportedRolledBack"] = pending.pop("rolledBack")
+    pending.update(ok=False, status="unknown", commitState="unknown", commitStateKnown=False,
+                   checkpointRecoveryRequired=True, recoveryVerified=False,
+                   error=result.get("error") or "The transaction did not confirm all steps.")
+    return pending

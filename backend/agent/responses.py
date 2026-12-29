@@ -198,7 +198,7 @@ def classify_queued_call(call, tools) -> tuple[str, tuple[str, dict[str, Any]] |
     return scope, (tool.runtime_name, arguments)
 
 
-def native_action_payload(receipt, tools, *, catalog=None):
+def native_action_payload(receipt, tools, *, catalog=None, turn=None, project_root=None):
     calls = receipt.get("tool_calls") or []
     if not calls:
         messages = public_assistant_messages(receipt)
@@ -218,6 +218,9 @@ def native_action_payload(receipt, tools, *, catalog=None):
         return None, {"kind": "control" if name == "vrcforge_runtime_action" else "skill", "tool": name,
                       "arguments": raw, "summary": "Choose one tool at a time; none of these calls was executed.",
                       "issues": [{"path": "arguments", "code": "parallel_calls_unsupported"}]}
+    if name == "call_batch" and turn is not None:
+        from backend.agent.call_batch import next_action
+        return next_action(turn, calls[0], tools, catalog, project_root, classify_queued_call)
     return tool_selection.model_tool_payload(name, raw, tools, catalog=catalog, receipt=receipt)
 
 
@@ -229,3 +232,83 @@ def native_tool_calls(receipt: Mapping[str, object]) -> tuple[list[dict], list[s
     if any(not isinstance(item, str) or not item.strip() for item in native_call_ids) or len(set(native_call_ids)) != len(native_call_ids):
         raise ValueError("Native tool call IDs must be nonempty and unique.")
     return calls, native_call_ids
+
+
+_WAITING_STATUSES = {
+    "approval_pending",
+    "pending_approval",
+    "pending",
+    "running",
+}
+
+
+def is_waiting(item: Mapping[str, Any]) -> bool:
+    from agent_tool_result_contract import pending_execution_receipt, runtime_observation_receipt
+    status = str(item.get("status") or "")
+    outcome = item.get("outcome")
+    outcome_status = (
+        str(outcome.get("status") or "")
+        if isinstance(outcome, Mapping)
+        else ""
+    )
+    if item.get("tool") == "vrcforge_read_subagent":
+        return False
+    if item.get("ownsInteraction"):
+        return True
+    # A write wrapper may retain approval_pending at the transport
+    # layer even after its inner approved request has failed (for
+    # example, the interrupted-apply recovery guard).  Preserve
+    # real approval/question waits, but settle a call when the
+    # canonical action outcome is already terminally failed.
+    if outcome_status in {"failed", "denied", "rejected", "cancelled", "not_executed"}:
+        return False
+    if outcome_status == "pending" and (runtime_observation_receipt(item) or pending_execution_receipt(item)):
+        # The dispatch/start/poll call returned its receipt. The
+        # work remains unverified, but the model needs this result
+        # before it can inspect or poll the existing operation.
+        return False
+    if outcome_status == "pending":
+        result = item.get("result")
+        if isinstance(result, Mapping) and result.get("ok") is True and (
+            str(result.get("status") or "").casefold() == "completed"
+            or (item.get("kind") == "shell" and status == "done")
+        ):
+            # A synchronous handler completed its dispatch, but a
+            # durable write still lacks readback. Forward the
+            # pending/unverified receipt to the model; it is not an
+            # interrupted orphan and must never be rewritten as
+            # runtime_interrupted by session recovery.
+            return False
+    result = item.get("result")
+    if item.get("kind") == "shell" and isinstance(result, Mapping) and result.get("pollTarget"):
+        return False
+    if (
+        item.get("tool") == "vrcforge_read_conversation"
+        and isinstance(result, Mapping)
+        and result.get("ok") is True
+        and result.get("clientTurnId")
+    ):
+        # An exact read returned its observation. A peer may still
+        # be running, but it owns no callback for this native call.
+        return False
+    if (
+        item.get("tool") == "vrcforge_shell_process" and isinstance(result, Mapping)
+        and result.get("action") and isinstance(result.get("session"), Mapping)
+    ):
+        # The control call returned. Its process may still be running.
+        return False
+    if (
+        item.get("tool") in SUB_AGENT_TASK_TOOLS and isinstance(result, Mapping)
+        and str(result.get("status") or "") == "running"
+    ):
+        # Only a supervised worker owns a terminal continuation.
+        return result.get("background") is not True
+    if status in _WAITING_STATUSES or outcome_status in _WAITING_STATUSES:
+        return True
+    if (status == "awaiting_approval" or outcome_status == "awaiting_approval") and (
+        item.get("approvalId")
+        or item.get("approval_id")
+        or (isinstance(result, Mapping) and (result.get("approval") or result.get("approvalId")))
+    ):
+        return True
+    return False

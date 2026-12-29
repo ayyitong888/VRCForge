@@ -672,7 +672,7 @@ class RuntimePlannerService:
                         if native_turn.has_queued_calls:
                             native_turn.classify_queued_calls(native_tools)
                         payload, rejection = planner_responses.native_action_payload(
-                            receipt, native_tools, catalog=current_catalog,
+                            receipt, native_tools, catalog=current_catalog, turn=native_turn, project_root=project_path,
                         )
                         mark("plan.decodeAction")
                         if (not rejection and native_call_ids and native_turn.receipt_has_multiple_calls

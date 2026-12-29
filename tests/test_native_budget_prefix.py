@@ -124,5 +124,5 @@ def test_entire_runtime_state_changes_only_tail_and_keeps_tool_authority():
     assert state(loaded)['availableToolNames'] == ['inspect', 'change']
     assert state(plan)['availableToolNames'] == ['inspect']
     assert state(unloaded)['availableToolNames'] == []
-    assert tools(unloaded) == tools(base) == {'load_internal_tool_block', 'unload_internal_tool_block', 'call_tool', 'vrcforge_runtime_action'}
+    assert tools(unloaded) == tools(base) == {'load_internal_tool_block', 'unload_internal_tool_block', 'call_tool', 'call_batch', 'vrcforge_runtime_action'}
     assert state(unloaded)['loadedToolBlocks'] == ['core']

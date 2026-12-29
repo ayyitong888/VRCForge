@@ -102,7 +102,8 @@ def test_native_snapshot_reuse_preserves_fixed_prefix_tools_and_history(active, 
     assert request == expected
     assert messages == original_messages and request["messages"][0] == original_messages[0]
     assert "write_asset" not in request["instructions"]
-    assert len(request["tools"]) == 4
+    assert {item["function"]["name"] for item in request["tools"]} == {
+        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "call_batch", "vrcforge_runtime_action"}
 
 
 def test_catalog_is_fresh_for_each_prompt_and_profile():

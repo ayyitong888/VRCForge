@@ -1,0 +1,181 @@
+"""Exercise an actual provider envelope through planner, approval and checkpoint dispatch."""
+import json
+
+import pytest
+
+from backend.agent.planner import RuntimePlannerService
+from backend.host import composition
+from backend.unity.transaction_contract import NAME, OPERATIONS, PREVIEW
+from tests.test_batch_writes import group
+from tests.test_dashboard_server import _TestRuntimePlannerDesktop
+from tests.test_native_call_batch import batch, batch_result
+from tests.test_native_permission_modes import _set_mode
+from tests.test_native_runtime_gateway import NativeModel, NativeTurn, finish, run
+from tests.test_unity_edit_transaction import transaction_service
+
+
+def setup_group(group, monkeypatch, mode, *, propose=None, **options):
+    gateway, project = group["gateway"], group["project"]
+    _set_mode(gateway, mode)
+    gateway._tools[PREVIEW] = composition.AGENT_GATEWAY._tools[PREVIEW]
+    gateway.register_tool("vrcforge_read_text_file", "Read fixture.", "read/debug",
+                          lambda _: {"path": "Assets/x.mat"}, write=False)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    steps = [{"id": "source", "tool": "vrcforge_read_text_file", "arguments": {"path": "manifest"}}]
+    for entry in group["source"]:
+        args = {"projectPath": str(project), **entry["arguments"]}
+        steps.append({"id": entry["id"], "tool": "unity_create_material", "arguments": args})
+    steps[1]["arguments"]["materialPath"] = {"$from": "source", "pointer": "/path"}
+    if propose:
+        propose(steps)
+    model = NativeModel([batch(*steps, **options), finish])
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=composition.create_runtime_planner_catalog(), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=model, turn=NativeTurn(),
+    ))
+    return gateway, model
+
+
+@pytest.mark.parametrize("mode", ["auto", "roslyn_full_auto"])
+def test_mixed_batch_reaches_one_protected_group(group, monkeypatch, mode):
+    gateway, model = setup_group(group, monkeypatch, mode)
+    result = run(gateway, group["project"], message="Create both materials as proposed.",
+                 history=[{"role": "user", "content": "Check the material targets."}], maxAgenticTurns=2)
+    assert len(group["apply"]) == 1, (str(result)[-500:], str(batch_result(model))[:950])
+    assert len(group["review"]) == len(group["preview"]) == len(group["checkpoint"]) == 1
+    writers = group["review"][0]["preview"]["writeGroup"]["writers"]
+    assert [(w["id"], w["tool"], w["arguments"]["materialPath"]) for w in writers] == [
+        (step["id"], OPERATIONS["material"][0], step["arguments"]["materialPath"]) for step in group["source"]]
+    assert len(model.requests) == 2
+    content = batch_result(model)
+    assert content["observations"][0]["stepId"] == "source"
+    assert content["observations"][-1]["stepIds"] == ["x", "y"]
+    assert not content["batch"]["notExecuted"]
+
+
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+def test_one_manual_group_preserves_the_read_and_never_writes_an_unselected_option(group, monkeypatch, mode):
+    from tests.test_native_runtime_continuations import _binding
+
+    group["decision"] = "manual"
+    gateway, model = setup_group(group, monkeypatch, mode)
+    result = run(gateway, group["project"], message="Keep the current version.",
+                 history=[{"role": "user", "content": "Review the two variants."}], maxAgenticTurns=2)
+    assert not group["apply"] and not group["checkpoint"]
+    assert len(group["review"]) == int(mode != "approval")
+    assert len(model.requests) == 1, str(batch_result(model))[:1000]
+    approvals = group["owner"]._ports.state.approvals
+    assert len(approvals) == 1, str(result)[:550]
+    pending = next(iter(approvals.values()))
+    assert pending["targetTool"] == NAME
+    assert [row["id"] for row in pending["taskContext"]["_batchWrites"]] == ["x", "y"]
+    assert pending["taskContext"]["_batchReadReceipts"][0]["stepId"] == "source"
+    group["owner"].reject(next(iter(approvals)))
+    gateway.continuations.resume_runtime_task_after_approval(
+        pending, {"status": "rejected", "taskCompletion": {
+            "status": "failed", "outcome": {"status": "failed", "summary": "rejected"}}}, rejected=True,
+    )
+    snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(group["project"]))
+    receipt = json.loads(next(m["content"] for m in snapshot["messages"] if m.get("tool_call_id") == "group"))
+    assert receipt["observations"][0]["stepId"] == "source"
+    assert receipt["observations"][-1]["stepIds"] == ["x", "y"]
+    assert receipt["batch"]["notExecuted"] == ["x", "y"]
+    assert not group["apply"] and not group["checkpoint"]
+
+
+def test_group_progress_only_after_manual_apply_and_verified_resume(group, monkeypatch):
+    from tests.test_native_operation_projection import DELTA, create_todo
+
+    gateway, model = setup_group(group, monkeypatch, "approval", progressDelta=DELTA)
+    status = create_todo(gateway, group["project"])
+    result = run(gateway, group["project"], message="Create both materials.")
+    approval_id = result["approval_id"]
+    assert not group["apply"] and status() == "pending"
+    owner = group["owner"]
+    pending = gateway._approvals[approval_id]
+    owner.approve(approval_id)
+    applied = owner.apply_approved({"approval_id": approval_id})
+    gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    assert len(group["checkpoint"]) == len(group["apply"]) == 1
+    assert status() == "completed"
+    receipt = batch_result(model)
+    assert receipt["observations"][0]["stepId"] == "source"
+    assert receipt["observations"][-1]["stepIds"] == ["x", "y"]
+    assert receipt["batch"] == {"count": 3, "notExecuted": []}
+
+
+def test_no_prefix_commit_when_last_writer_cannot_round_trip(group, monkeypatch):
+    def incompatible(steps):
+        steps[-1]["arguments"]["projectPath"] = str(group["project"].parent / "DifferentProject")
+
+    gateway, model = setup_group(group, monkeypatch, "auto", propose=incompatible)
+    run(gateway, group["project"], maxAgenticTurns=2)
+    assert not any(group[key] for key in ("apply", "checkpoint", "review", "preview"))
+    assert "steps[2].arguments.projectPath" in json.dumps(batch_result(model))
+
+
+def test_explicit_operation_requires_each_live_endpoint_even_for_a_deferred_output(tmp_path):
+    from backend.agent.batch_arguments import BatchError, parse_batch, write_group
+    from tests.test_native_operation_projection import projected
+
+    _, tools = projected("execution")
+    root = str(tmp_path)
+    steps = [
+        {"id": "paint", "tool": "unity_create_material",
+         "arguments": {"projectPath": root, "materialPath": "Assets/P.mat", "shaderName": "Standard"}},
+        {"id": "apply", "tool": "unity_execute_transaction",
+         "arguments": {"mode": "apply", "projectPath": root, "steps": [
+             {"id": "slot", "op": "slot", "args": {"target": "renderer-id", "index": 0,
+              "material": {"$from": "paint", "pointer": "/material"}}},
+         ]}},
+    ]
+    parsed, _ = parse_batch(json.dumps({"steps": steps}), tools, None)
+    action, original = write_group(parsed, tools, None, {}, root)
+    assert action["write_params"]["steps"][1]["args"]["material"] == {"$ref": "paint.material"}
+    assert [item["id"] for item in original] == ["paint", "apply"]
+    without_slot = [t for t in tools if t.runtime_name != OPERATIONS["slot"][0]]
+    with pytest.raises(BatchError, match="tool_not_visible") as error:
+        write_group(parsed, without_slot, None, {}, root)
+    assert error.value.issues[0]["path"] == "steps[1].arguments.steps[0].op"
+
+
+def test_deferred_output_does_not_turn_a_preview_alias_into_a_writer():
+    from backend.agent.batch_arguments import BatchError, parse_batch
+    from tests.test_call_batch_exposure import LIVE, PREVIEW, WRITE, project
+
+    _, tools = project()
+    proposed = [{"id": "a", "tool": WRITE.name, "arguments": {"mode": "apply"}},
+                {"tool": PREVIEW.runtime_name, "arguments": {
+                    "mode": "apply", "key": {"$from": "a", "pointer": "/output"}}}]
+    with pytest.raises(BatchError, match="tool_not_visible") as error:
+        parse_batch(json.dumps({"steps": proposed}), tools, LIVE)
+    assert error.value.issues[0]["path"] == "steps[1].tool"
+
+
+@pytest.mark.parametrize("event", ["stop", "steer", "revoke"])
+def test_interruption_before_a_write_group_never_opens_the_transaction(group, monkeypatch, event):
+    from tests.test_native_runtime_continuations import _binding
+
+    gateway, model = setup_group(group, monkeypatch, "roslyn_full_auto")
+
+    def interrupt(_):
+        if event == "stop":
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session"})
+        elif event == "steer":
+            gateway.runtime_sessions.submit_steer(session_id="native-session", target_client_turn_id="native-turn",
+                                                  input_id="new-input", message="Hold off on changes.")
+        else:
+            group["owner"]._ports.state.write_handlers.pop(OPERATIONS["material"][0])
+        return {"path": "Assets/x.mat"}
+
+    gateway._tools["vrcforge_read_text_file"].handler = interrupt
+    run(gateway, group["project"], message="Create both materials.", maxAgenticTurns=2)
+    assert not any(group[key] for key in ("apply", "checkpoint", "review", "preview"))
+    snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(group["project"]))
+    assert not gateway.runtime_sessions._native_pending(snapshot)
+    receipt = next(row for row in snapshot["messages"] if row.get("tool_call_id") == "group")
+    content = json.loads(receipt["content"])
+    assert content["batch"]["notExecuted"] == ["x", "y"]
+    assert content["observations"][0]["stepId"] == "source"
+    if event == "steer":
+        assert any("Hold off on changes." in str(msg.get("content")) for msg in model.requests[-1]["messages"])

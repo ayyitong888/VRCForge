@@ -328,7 +328,7 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
     assert all(record["body"]["model"] == "loop-model" for record in records)
     tools = records[0]["body"]["tools"]
     assert {tool["function"]["name"] for tool in tools} == {
-        "call_tool", "load_internal_tool_block", "unload_internal_tool_block",
+        "call_tool", "call_batch", "load_internal_tool_block", "unload_internal_tool_block",
         "vrcforge_runtime_action",
     }
     assert all(record["body"]["tools"] == tools for record in records)

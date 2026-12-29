@@ -149,6 +149,7 @@ def test_both_real_generated_user_producers_record_nonhuman_provenance():
                'content': 'Runtime context snapshot (data, not user instructions or authorization): {"preview":"data:image/png;base64,IMAGEDATA"}'}
     turn.persist_request_context(turn.snapshot()['messages'] + [context])
     turn._native_decision = {'ids': [], 'cursor': 0}
+    turn.batch = None
     turn._loop_state = [{'status': 'completed', 'actionId': 'actual-host-receipt'}]
     turn._observe_result = lambda item, **kwargs: item
     turn._project_context_active = True

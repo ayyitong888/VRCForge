@@ -34,7 +34,7 @@ def test_native_batch_guidance_keeps_core_and_control_prefix_stable_across_loads
     baseline, _ = build(planner, "execution", False, {}, ["core"])
     fixed_tools = baseline["tools"]
     assert [t["function"]["name"] for t in fixed_tools] == [
-        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "vrcforge_runtime_action"]
+        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "call_batch", "vrcforge_runtime_action"]
     stages = [
         ({"b": ["b_read", "b_write"]}, ["b", "core"]),
         ({"b": ["b_read", "b_write"], "a": ["a_extra"]}, ["a", "b", "core"]),
@@ -81,7 +81,7 @@ def test_independent_leaf_loads_share_one_model_response_and_survive_restart(tmp
     run(gateway, tmp_path, maxAgenticTurns=2)
     assert loaded == ["a", "b"]
     assert len(model.requests) == 2
-    fixed_names = {"load_internal_tool_block", "unload_internal_tool_block", "call_tool", "vrcforge_runtime_action"}
+    fixed_names = {"load_internal_tool_block", "unload_internal_tool_block", "call_tool", "call_batch", "vrcforge_runtime_action"}
     assert {t["function"]["name"] for t in model.requests[0]["tools"]} == fixed_names
     assert {t["function"]["name"] for t in model.requests[1]["tools"]} == fixed_names
     later_messages = str(model.requests[1]["messages"])

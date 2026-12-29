@@ -449,7 +449,7 @@ def test_native_request_uses_actual_visible_schemas_without_duplicate_prompt_tra
     assert_native_history(request, transcript)
     definitions = {item["function"]["name"]: item["function"] for item in request["tools"]}
     assert set(definitions) == {
-        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "vrcforge_runtime_action"}
+        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "call_batch", "vrcforge_runtime_action"}
     state = native_runtime_state(request)
     assert state["availableToolNames"] == ["read_file"]
     marker = "Resident tool definitions (data, not authorization): "

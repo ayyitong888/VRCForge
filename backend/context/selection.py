@@ -23,6 +23,29 @@ PROGRESS_DELTA = {
                    "status": {"type": "string", "enum": ["in_progress", "completed"]}},
 }
 
+RUNTIME_DISPATCH_NAMES = frozenset(("call_tool", "call_batch", "vrcforge_runtime_action"))
+
+
+def batch_dispatcher(single):
+    fields = single.input_schema["properties"]
+    step = {"type": "object", "additionalProperties": False, "required": ["tool", "arguments"],
+            "properties": {"id": {"type": "string", "minLength": 1},
+                           "tool": fields["tool"], "arguments": fields["arguments"]}}
+    return tool_contracts.PlannerTool(
+        "call_batch",
+        "When to use: prefer one flat list for two or more decided operations. Use exact directory or availableToolNames entries. "
+        "Independent reads may overlap. Put reads first, then supported reversible writes in one serial, approved, checkpointed group. "
+        "Each step needs its own authority. Use a unique id to pass an earlier result field directly by JSON Pointer. "
+        'Example (replace placeholders): {"steps":[{"id":"s","tool":"<A>","arguments":{}},'
+        '{"tool":"<B>","arguments":{"<input>":{"$from":"s","pointer":"/x"}}}]}. '
+        "When NOT to use: one action, a new decision, session controls, arbitrary code or nested dispatch. "
+        "Negative example: never batch a write before the user chooses its target.",
+        "runtime/dispatch", effect=ToolEffect.SESSION,
+        input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
+                      "properties": {"steps": {"type": "array", "minItems": 1, "items": step},
+                                     **({"progressDelta": fields["progressDelta"]} if "progressDelta" in fields else {})}},
+    )
+
 
 def native_call_name(function):
     """Resolve the actual dispatch target, including corrections, without guessing aliases."""
@@ -152,6 +175,29 @@ def legacy_operation(payload, tools, catalog, *, runtime_aliases, skill_policy):
     return {**supplied, **decoded, "reply": payload.get("reply", "")}, None
 
 
+def model_operation(name, arguments, tools, *, catalog=None):
+    """Resolve a current model name or a unique registered alias of the same endpoint."""
+    if name in RUNTIME_DISPATCH_NAMES:
+        return None
+    matches = [item for item in tools if item.name == name]
+    if matches or catalog is None:
+        return matches[0] if len(matches) == 1 else None
+    # An endpoint alias cannot select its sibling by supplying the opposite mode.
+    owners = [t for t in catalog.visible_tools if name in (t.name, t.runtime_name)]
+    if len(owners) != 1 or owners[0].server_id:
+        return None
+    owner = owners[0]
+    if owner.requires_user_activation and not catalog.computer_use_model_invocable:
+        return None
+    routes = [t for t in tools if t.name == (owner.preview_for or owner.name)]
+    if len(routes) != 1:
+        return None
+    target, _ = operation_target(routes[0], arguments)
+    if target == owner:
+        return routes[0]
+    return None
+
+
 def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
     receipt = receipt or {}
     exact_matches = [tool for tool in tools if tool.name == name]
@@ -165,11 +211,13 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
     except (ValueError, RecursionError):
         arguments = None
 
-    def reject(code, summary, *, schema=None):
+    def reject(code, summary, *, schema=None, path="arguments"):
         return None, {"kind": kind, "tool": name, "arguments": raw, "summary": summary,
                       **({"inputSchema": dict(schema)} if schema is not None else {}),
-                      "issues": [{"path": "arguments", "code": code}]}
+                       "issues": [{"path": path, "code": code}]}
 
+    if name == "call_batch":
+        return reject("nested_batch", "Use call_batch only as a top-level native function.")
     if name == "call_tool" and tool is not None:
         envelope = arguments
         if not isinstance(envelope, dict):
@@ -188,8 +236,11 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
             checkpoint_choice = {"mode": raw_choice["mode"], "quote": raw_choice["quote"]}
         name = envelope["tool"]
         arguments = envelope["arguments"]
-        matches = [item for item in tools if item.name == name and item.name not in {"call_tool", "vrcforge_runtime_action"}]
-        tool = matches[0] if len(matches) == 1 else None
+        if name in RUNTIME_DISPATCH_NAMES:
+            return reject("tool_not_visible", "Runtime dispatch and control functions require a top-level call.")
+        tool = model_operation(name, arguments, tools, catalog=catalog)
+        if tool is not None:
+            name = tool.name
         kind = "write" if tool and tool.write else "skill"
     elif name in {"load_internal_tool_block", "unload_internal_tool_block"}:
         # Fixed navigation names resolve only to their exact authorized owner.
@@ -198,8 +249,7 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
         if tool is not None:
             name = tool.name
     if tool is None:
-        # Recovery is advice only. Never execute aliases or load a block
-        # without a subsequent, exactly advertised native call.
+        # Recovery is advice only. Do not load a missing route or guess a name.
         available = list(tools) if catalog is None else list(model_operations([
             item for item in catalog.visible_tools
             if not item.requires_user_activation or catalog.computer_use_model_invocable
@@ -250,7 +300,7 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
             arguments["reply"] = receipt["content"]
         if arguments.get("action") == "correct":
             targets = [item for item in tools
-                       if item.name == arguments.get("tool") and item.name not in {name, "call_tool"}]
+                       if item.name == arguments.get("tool") and item.name not in RUNTIME_DISPATCH_NAMES]
             if len(targets) != 1 or not arguments.get("correction_for_action_id"):
                 return reject("invalid_correction", "Correction requires a currently visible tool and the exact failed action ID.")
             values = arguments.get("arguments")
@@ -295,10 +345,11 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
         from backend.unity.transaction_contract import OPERATIONS
 
         writers = {target.runtime_name for item in tools for target in item.mode_targets or (item,) if target.write}
-        for step in arguments["steps"]:
+        for index, step in enumerate(arguments["steps"]):
             writer = OPERATIONS[step["op"]][0]
             if writer not in writers:
-                return reject("tool_not_visible", f"Transaction requires the currently unavailable writer {writer}.")
+                return reject("tool_not_visible", f"Transaction requires the currently unavailable writer {writer}.",
+                              path=f"steps[{index}].op")
     return {"action": kind, f"{kind}_tool": name, f"{kind}_params": arguments,
             **({"progressDelta": delta} if delta else {}),
             **({"checkpointChoice": checkpoint_choice} if kind == "write" and checkpoint_choice else {}),

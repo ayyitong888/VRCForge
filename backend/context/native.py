@@ -183,7 +183,7 @@ def build_native_plan_request(
     if exposure_layer == EXPOSURE_LAYER_EXECUTION and project_context_active and not mode_constraint:
         occupied = {name for tool in (*catalog.visible_tools, *catalog.routable_tools)
                     for name in (tool.name, tool.runtime_name)}
-        occupied.update({"vrcforge_runtime_action", "call_tool", "load_internal_tool_block", "unload_internal_tool_block"})
+        occupied.update({*tool_selection.RUNTIME_DISPATCH_NAMES, "load_internal_tool_block", "unload_internal_tool_block"})
         # Registered tool names (including disabled ones) cannot be Skill
         # activations. Only an admitted non-tool target needs the live Skill list.
         skills = catalog.skills
@@ -199,12 +199,12 @@ def build_native_plan_request(
             and not skill.disable_model_invocation and skill.name not in occupied)
     # Calls from an earlier batch retain their identities for rejection at dispatch.
     # The model's current inventory reflects the same policy as that dispatch.
-    detailed = {tool.name for tool in selected}
-    dispatch_tools = [*selected, *(tool for tool in directory or () if tool.name not in detailed)]
+    history_selection = selected
     policy = observe.get("skillPolicy")
     if policy:
         selected = [tool for tool in selected if not tool_block_reason(policy, tool.runtime_name)]
-        dispatch_tools = [t for t in dispatch_tools if t.runtime_name != "vrcforge_progress_update" or t in selected]
+    detailed = {tool.name for tool in selected}
+    dispatch_tools = [*selected, *(tool for tool in directory or () if tool.name not in detailed)]
     control_actions = tool_selection.control_actions(inputs.catalog.profile, observe)
     action_descriptions = {
         "reply": "reply ends the turn with completion evidence.",
@@ -254,16 +254,16 @@ def build_native_plan_request(
     control = tool_contracts.PlannerTool(
         "vrcforge_runtime_action",
         "When to use: allowed runtime controls (" + ", ".join(control_actions) + "). "
-        "When NOT to use: ordinary tool operations; use call_tool instead. "
+        "When NOT to use: ordinary tool operations; use call_batch or call_tool. "
         "Negative example: do not use shell or enter_execution in user-selected Plan. "
         "This control never grants permissions or executes Unity changes itself.",
         "runtime/control", input_schema=control_schema, effect=ToolEffect.SESSION,
     )
-    if any(tool.name in {control.name, "call_tool"} for tool in selected):
+    if any(tool.name in tool_selection.RUNTIME_DISPATCH_NAMES for tool in dispatch_tools):
         raise ValueError("Native runtime control name conflicts with the catalog.")
     dispatcher = tool_contracts.PlannerTool("call_tool",
-        "When to use: call an exact live directory or availableToolNames entry with its declared arguments. "
-        "When NOT to use: unknown, explicitly unloaded or revoked tools, or runtime control. "
+        "When to use: one operation from the current directory or availableToolNames. "
+        "When NOT to use: for multiple decided operations prefer call_batch. Never call unknown, unloaded or revoked tools or controls here. "
         "Negative example: loading a tool does not approve its writes. The host validates its schema, current permissions and approval.",
         "runtime/dispatch", effect=ToolEffect.SESSION, input_schema={"type": "object", "additionalProperties": False,
             "required": ["tool", "arguments"], "properties": {
@@ -278,15 +278,16 @@ def build_native_plan_request(
         ("load_internal_tool_block", 'When to use: omit block to load exact public names from Skills or model names across leaves together in tools. Exact names load once from their owners. Check unavailableTools. Follow nextCall for more candidates. Search across sources with short English task keywords, e.g. {"query":"change Animator state speed","tools":[]}. Effective query limit is 160 characters; longer input uses the first whole keywords within that limit and reports queryTruncated=true. Search by operation and target. If a combined search misses a step, search it separately. Check candidate inputs and exclusions before deciding a capability is unavailable. Inspection and explicit preview queries remain read-only. Results include full leaf paths and exact tool names. Use currently available tools from alreadyLoadedTools; copy loadCall.tools exactly to load missing definitions. If no match, omit block to browse roots, e.g. {"tools":[]}; copy an exact root or leaf ID from the tree or enum. allTools:true loads one exact leaf. For call_tool use only the returned model names and parameters. When NOT to use: guess a block, repeat loaded definitions, execute a tool or grant approval. Negative example: mentioning a tool is not an instruction to load it.'),
         ("unload_internal_tool_block", "When to use: unload one selected tool leaf. When NOT to use: execute tools or erase conversation evidence. Negative example: unloading does not undo an asset edit."),
     ) if inputs.catalog.allows("vrcforge_" + name)]
+    dispatchers = (dispatcher, tool_selection.batch_dispatcher(dispatcher), control)
     if dispatch_only:
         # Queued calls still use fresh schemas and authority, but no model
         # request, history projection, or request composition is needed.
-        return {}, [*dispatch_tools, dispatcher, control]
+        return {}, [*dispatch_tools, *dispatchers]
     definitions = [{"type": "function", "function": {
         "name": tool.name,
         "description": observations.planner_tool_usage_description(tool.name, tool.description, write=tool.write),
         "parameters": deepcopy(dict(tool.input_schema)),
-    }} for tool in [*navigation, dispatcher, control]]
+    }} for tool in [*navigation, *dispatchers]]
     state = {"exposureLayer": exposure_layer, "projectContextActive": project_context_active,
              **observations.runtime_operation_state(observe)}
     if observe.get("agentMode"):
@@ -397,6 +398,10 @@ def build_native_plan_request(
         )
     if changes:
         turn_context["directoryChanges"] = changes
+        turn_context["directoryAccess"] = (
+            "In directoryChanges, unavailable removes only the listed names. The 'only' list restricts the directory. "
+            "Apply addedOrReplaced signatures. "
+            "Remaining entries are callable even when absent from availableToolNames.")
     if session_handoff := observe.get("sessionHandoff"):
         turn_context["sessionHandoff"] = session_handoff
     if question_task := ensure_dict(observe.get("questionTask")):
@@ -433,7 +438,7 @@ def build_native_plan_request(
         if not child_read_only and inputs.catalog.allowed is None:
             # Plan mode and an active Skill only limit tools for a while. Rewriting sent messages
             # invalidates the provider cache, so only an unload or a project change may do it.
-            kept = [t for t in dispatch_tools if t.name in detailed]
+            kept = history_selection
             if (mode_constraint or exposure_layer != EXPOSURE_LAYER_EXECUTION) and not directory and not changes:
                 kept = build_native_plan_request(
                     inputs, [], observe={"internalToolSelections": observe.get("internalToolSelections")},
@@ -557,9 +562,9 @@ def build_native_plan_request(
     # call_tool receipt without exposing permissions or raw arguments to
     # the provider.  The transport still receives only the existing
     # messages/tools payload above.
-    request["_requestMetadata"] = request_tool_metadata([*dispatch_tools, *navigation, dispatcher, control])
+    request["_requestMetadata"] = request_tool_metadata([*dispatch_tools, *navigation, *dispatchers])
     request["_requestMetadata"]["webSearchAllowed"] = search_allowed
-    return request, [*dispatch_tools, dispatcher, control]
+    return request, [*dispatch_tools, *dispatchers]
 
 
 def retained_tool_definitions(messages) -> dict[str, dict[str, Any]]:

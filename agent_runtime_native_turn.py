@@ -15,11 +15,11 @@ from backend.context.directory import SessionDirectory
 from backend.context.native import retained_tool_definitions
 from backend.context.selection import native_call_name
 from backend.agent.completion_feedback import public_issues
-from backend.agent.responses import classify_queued_call
+from backend.agent.responses import classify_queued_call, is_waiting
+from backend.approval.transaction_steps import native_write_receipt
 from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
 from agent_native_handoff_blocks import handoff_block_messages
 from backend.sessions.history_format import native_input_measurement, recovery_identity
-from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from backend.sessions.turn_history import remap_steer_attachments
 from agent_runtime_input import RuntimeInputSource, classify_steer
 from responses_native_protocol import public_assistant_messages
@@ -201,6 +201,7 @@ class NativeRuntimeTurn:
         self.steer_attachments: dict[int, list[dict[str, Any]]] = {}
         self._consumed_steer_input_ids: list[str] = []
         self._on_steer_consumed = on_steer_consumed
+        self.batch = None
         self._queued_calls: list[dict[str, Any]] = []
         self._queued_failure_scopes: dict[str, str] = {}
         self._queued_classification_tools = None
@@ -267,13 +268,11 @@ class NativeRuntimeTurn:
                 )
                 return json.dumps({
                     "status": completion.get("status") or "completed",
-                    "observations": [
-                        observe_result(
-                            item, project_context_active=self._project_context_active,
-                            retained_tool_definitions=retained,
-                        )
+                    **native_write_receipt(context, [
+                        observe_result(item, project_context_active=self._project_context_active,
+                                       retained_tool_definitions=retained)
                         for item in observations
-                    ],
+                    ]),
                     "actionId": action_id or "",
                 }, ensure_ascii=False)
 
@@ -599,20 +598,27 @@ class NativeRuntimeTurn:
 
     @property
     def has_queued_calls(self) -> bool:
-        return bool(self._queued_calls)
+        return bool(self._queued_calls or (self.batch and self.batch.ready))
 
     @property
     def queued_tool_names(self) -> set[str]:
         """Names needing fresh lookup for the remaining calls, within their admitted scope."""
+        if self.batch and self.batch.ready:
+            return self.batch.queued_names
         names = {native_call_name(call["function"]) for call in self._queued_calls}
         return names.intersection(self.admitted_tool_names or ())
 
     @property
     def active_call_id(self) -> str:
+        if self.batch:
+            return self.batch.active_id
         ids = self._native_decision["ids"] if self._native_decision else []
         return ids[0] if len(ids) == 1 else ""
 
     def next_receipt(self) -> dict[str, Any]:
+        if self.batch and self.batch.ready:
+            # Internal steps share their original admission, dispatch marker and provider result.
+            return {"role": "assistant", "content": None, "tool_calls": self._native_decision["calls"]}
         if self._native_decision is not None or not self._queued_calls:
             raise ValueError("Native call cannot dispatch before its predecessor settles.")
         call = self._queued_calls.pop(0)
@@ -658,6 +664,12 @@ class NativeRuntimeTurn:
             self._read_proposals[call["id"]] = proposal
 
     def parallel_read_prefix(self, *, project_bound: bool):
+        if self.batch:
+            for scope, identity, name, params in self.batch.prefetch:
+                if scope == "project_read" and not project_bound:
+                    break
+                yield identity, name, params
+            return
         scope = self._queued_failure_scopes.get(self.active_call_id)
         if scope == "project_read" and not project_bound:
             return
@@ -671,6 +683,9 @@ class NativeRuntimeTurn:
             yield call["id"], *proposal
 
     def mark_parallel_reads(self, call_ids: list[str]) -> None:
+        if self.batch:
+            self.batch.started.update(call_ids)
+            return
         self._state.mark_native_parallel_reads(self._session_id, binding=self._binding, call_ids=call_ids)
 
     def prepare_admitted_batch(self, tools) -> None:
@@ -680,6 +695,8 @@ class NativeRuntimeTurn:
             self.subagent_batch_call_ids = tuple(call["id"] for call in self._queued_calls)
 
     def _settle_unexecuted(self, reason: str) -> None:
+        if self.batch:
+            self.batch.stop_reason = reason
         if not self._queued_calls:
             return
         from agent_tool_result_contract import normalize_agent_tool_result
@@ -721,83 +738,8 @@ class NativeRuntimeTurn:
             return
         if self._native_decision is not None:
             observations = self._loop_state[self._native_decision["cursor"] :]
-            waiting_statuses = {
-                "approval_pending",
-                "pending_approval",
-                "pending",
-                "running",
-            }
-            def is_waiting(item: Mapping[str, Any]) -> bool:
-                from agent_tool_result_contract import pending_execution_receipt, runtime_observation_receipt
-                status = str(item.get("status") or "")
-                outcome = item.get("outcome")
-                outcome_status = (
-                    str(outcome.get("status") or "")
-                    if isinstance(outcome, Mapping)
-                    else ""
-                )
-                if item.get("tool") == "vrcforge_read_subagent":
-                    return False
-                if item.get("ownsInteraction"):
-                    return True
-                # A write wrapper may retain approval_pending at the transport
-                # layer even after its inner approved request has failed (for
-                # example, the interrupted-apply recovery guard).  Preserve
-                # real approval/question waits, but settle a call when the
-                # canonical action outcome is already terminally failed.
-                if outcome_status in {"failed", "denied", "rejected", "cancelled", "not_executed"}:
-                    return False
-                if outcome_status == "pending" and (runtime_observation_receipt(item) or pending_execution_receipt(item)):
-                    # The dispatch/start/poll call returned its receipt. The
-                    # work remains unverified, but the model needs this result
-                    # before it can inspect or poll the existing operation.
-                    return False
-                if outcome_status == "pending":
-                    result = item.get("result")
-                    if isinstance(result, Mapping) and result.get("ok") is True and (
-                        str(result.get("status") or "").casefold() == "completed"
-                        or (item.get("kind") == "shell" and status == "done")
-                    ):
-                        # A synchronous handler completed its dispatch, but a
-                        # durable write still lacks readback. Forward the
-                        # pending/unverified receipt to the model; it is not an
-                        # interrupted orphan and must never be rewritten as
-                        # runtime_interrupted by session recovery.
-                        return False
-                result = item.get("result")
-                if item.get("kind") == "shell" and isinstance(result, Mapping) and result.get("pollTarget"):
-                    return False
-                if (
-                    item.get("tool") == "vrcforge_read_conversation"
-                    and isinstance(result, Mapping)
-                    and result.get("ok") is True
-                    and result.get("clientTurnId")
-                ):
-                    # An exact read returned its observation. A peer may still
-                    # be running, but it owns no callback for this native call.
-                    return False
-                if (
-                    item.get("tool") == "vrcforge_shell_process" and isinstance(result, Mapping)
-                    and result.get("action") and isinstance(result.get("session"), Mapping)
-                ):
-                    # The control call returned. Its process may still be running.
-                    return False
-                if (
-                    item.get("tool") in SUB_AGENT_TASK_TOOLS and isinstance(result, Mapping)
-                    and str(result.get("status") or "") == "running"
-                ):
-                    # Only a supervised worker owns a terminal continuation.
-                    return result.get("background") is not True
-                if status in waiting_statuses or outcome_status in waiting_statuses:
-                    return True
-                if (status == "awaiting_approval" or outcome_status == "awaiting_approval") and (
-                    item.get("approvalId")
-                    or item.get("approval_id")
-                    or (isinstance(result, Mapping) and (result.get("approval") or result.get("approvalId")))
-                ):
-                    return True
-                return False
-
+            if self.batch and self.batch.advance(observations, terminal):
+                return
             waiting = any(is_waiting(item) for item in observations if isinstance(item, Mapping))
             terminal_map = terminal if isinstance(terminal, Mapping) else {}
             terminal_gate = terminal_map.get("completionGate")
@@ -833,6 +775,9 @@ class NativeRuntimeTurn:
                     for item in observations
                 ]
             }
+            if self.batch:
+                result["batch"] = self.batch.project(result["observations"], self.buffered_read_content)
+                self.batch = None
             split("settle.observe")
             if terminal is not None:
                 result["terminal"] = {
@@ -990,7 +935,14 @@ class NativeRuntimeTurn:
                 seed["_nativeConversation"] = snapshot
                 seed["_nativeAdmittedToolNames"] = sorted(self.admitted_tool_names or ())
                 if call_id := self.active_call_id:
-                    seed["_nativeCallId"] = call_id
+                    seed["_nativeCallId"] = self.batch.call_id if self.batch else call_id
+                if self.batch and self.batch.group:
+                    seed["_batchWrites"] = self.batch.group
+                    prior = self._loop_state[self._native_decision["cursor"]:]
+                    seed["_batchReadReceipts"] = [
+                        {**self._observe_result(row, project_context_active=self._project_context_active),
+                         **self.batch.labels.get(i, {})} for i, row in enumerate(prior)
+                    ]
         return seed
 
     def messages(self) -> list[dict[str, Any]]:

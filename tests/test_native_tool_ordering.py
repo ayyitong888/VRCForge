@@ -62,7 +62,7 @@ def test_native_keeps_core_and_control_prefix_across_load_append_unload(layer, p
     baseline, _ = build(planner, layer, plan, {}, ["core"])
     fixed_tools = baseline["tools"]
     assert [t["function"]["name"] for t in fixed_tools] == [
-        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "vrcforge_runtime_action"]
+        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "call_batch", "vrcforge_runtime_action"]
     stages = [
         ({"b": ["b_read", "b_write"]}, ["b", "core"]),
         ({"b": ["b_read", "b_write"], "a": ["a_extra"]}, ["a", "b", "core"]),

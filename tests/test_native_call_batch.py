@@ -1,0 +1,146 @@
+"""A provider owns one call. Every child must pass the normal execution gates."""
+import json
+import threading
+
+import pytest
+
+from tests.test_native_runtime_gateway import finish, run, setup_gateway
+
+
+def batch(*steps, call_id="group", **options):
+    return {"role": "assistant", "content": None, "tool_calls": [{
+        "id": call_id, "type": "function", "function": {
+            "name": "call_batch", "arguments": json.dumps({"steps": list(steps), **options}),
+        },
+    }]}
+
+
+def read(path, step_id=None, tool="vrcforge_read_text_file"):
+    return {"tool": tool, "arguments": {"path": path}, **({"id": step_id} if step_id else {})}
+
+
+def batch_result(model, call_id="group"):
+    messages = model.requests[-1]["messages"]
+    tools = [item for item in messages if item["role"] == "tool" and item["tool_call_id"] == call_id]
+    assert len(tools) == 1
+    return json.loads(tools[0]["content"])
+
+
+def test_one_real_receipt_with_heterogeneous_reads_and_live_result_pointer(tmp_path):
+    gateway, model, seen = setup_gateway(tmp_path, [
+        batch(read("find", "found"), read({"$from": "found", "pointer": "/a~1b/0/~0name"}, "inspect", "inspect_record")),
+        finish,
+    ])
+    gateway._tools["vrcforge_read_text_file"].handler = lambda p: {"a/b": [{"~name": "live-value"}]}
+    gateway.register_tool("inspect_record", "Inspect a record.", "read/debug",
+                          lambda p: seen.append(p["path"]) or {"answer": "checked"}, write=False)
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert seen == ["live-value"]
+    assert len(model.requests) == 2
+    result = batch_result(model)
+    assert [row["stepId"] for row in result["observations"]] == ["found", "inspect"]
+    assert "checked" in json.dumps(result)
+    assert [item["tool_call_id"] for item in model.requests[1]["messages"] if item["role"] == "tool"] == ["group"]
+
+
+@pytest.mark.parametrize("bad,code", [
+    (read("bad", "a"), "duplicate_step"),
+    (read({"$from": "later", "pointer": "/value"}), "invalid_dependency"),
+    (read("bad", tool="call_batch"), "nested_batch"),
+    (read("bad", tool="missing_read"), "tool_not_visible"),
+    ({"tool": "vrcforge_read_text_file", "arguments": {"path": 17}}, "wrong_type"),
+])
+def test_preflight_rejects_bad_step_without_dispatch_and_names_the_field(tmp_path, bad, code):
+    gateway, model, dispatched = setup_gateway(tmp_path, [batch(read("ok", "a"), bad), finish])
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert not dispatched
+    content = json.dumps(batch_result(model))
+    assert "steps[1]" in content and code in content
+    if code == "wrong_type":
+        assert "steps[1].arguments.path" in content
+
+
+@pytest.mark.parametrize("result,pointer", [
+    ({"items": []}, "/items/0"),
+    ({"items": ["A"], "truncated": True}, "/items/0"),
+    ({"token": "private-value"}, "/token"),
+])
+def test_reference_failure_stops_at_the_consumer_and_never_forwards_hidden_values(tmp_path, result, pointer):
+    gateway, model, seen = setup_gateway(tmp_path, [
+        batch(read("start", "a"), read({"$from": "a", "pointer": pointer}, "b"), read("unreached", "c")), finish,
+    ])
+    gateway._tools["vrcforge_read_text_file"].handler = lambda p: seen.append(p["path"]) or result
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert seen == ["start"]
+    receipt = batch_result(model)
+    assert "steps[1].arguments.path" in json.dumps(receipt)
+    assert "c" in receipt["batch"]["notExecuted"]
+    if result.get("truncated"):
+        assert receipt["batch"]["notExecuted"] == ["b", "c"]
+        assert receipt["batch"]["blockedInputs"] == ["steps[1].arguments.path"]
+        assert receipt["batch"]["sourceReceipt"] == {"executionId": "group", "stepId": "a"}
+
+
+def test_independent_batch_reads_overlap_and_return_in_input_order(tmp_path):
+    gateway, model, seen = setup_gateway(tmp_path, [
+        batch(read("a", "a", "local_probe"), read("b", "b", "local_probe")), finish])
+    barrier = threading.Barrier(2)
+
+    def handler(params):
+        barrier.wait(3)
+        seen.append(params["path"])
+        return {"text": params["path"]}
+
+    gateway.register_tool("local_probe", "Read a local item.", "read/debug", handler, effect="read")
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert sorted(seen) == ["a", "b"]
+    assert [row["stepId"] for row in batch_result(model)["observations"]] == ["a", "b"]
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_progress_waits_for_all_required_results(tmp_path, fail):
+    from tests.test_native_operation_projection import DELTA, create_todo
+
+    gateway, model, seen = setup_gateway(tmp_path, [batch(read("a"), read("b"), progressDelta=DELTA), finish])
+    status = create_todo(gateway, tmp_path)
+
+    def inspect(args):
+        assert "progressDelta" not in args
+        seen.append(status())
+        if fail and len(seen) == 2:
+            raise LookupError("no data")
+        return {"ok": True, "text": "live"}
+
+    gateway._tools["vrcforge_read_text_file"].handler = inspect
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert seen == ["pending", "pending"]
+    assert status() == ("pending" if fail else "completed")
+    assert [r["stepId"] for r in batch_result(model)["observations"]] == ["1", "2"]
+
+
+def test_in_flight_reads_retained_on_failure_and_dependent_not_run(tmp_path):
+    gateway, model, seen = setup_gateway(tmp_path, [batch(
+        read("a", "a", "local_probe"), read("b", "b", "local_probe"), read({"$from": "a", "pointer": "/data"}, "c")),
+        finish])
+
+    def inspect(args):
+        seen.append(args["path"])
+        if args["path"] == "a":
+            raise ValueError("missing")
+        return {"text": "finished alongside a"}
+
+    gateway.register_tool("local_probe", "Read a local item.", "read/debug", inspect, effect="read")
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert sorted(seen) == ["a", "b"]
+    receipt = batch_result(model)
+    assert receipt["batch"]["notExecuted"] == ["c"]
+    assert [row["stepId"] for row in receipt["observations"]] == ["a", "b"]
+    assert "finished alongside a" in json.dumps(receipt)
+
+
+def test_dereferenced_data_cannot_create_a_new_transaction_reference():
+    from backend.agent.batch_arguments import BatchError, _field
+
+    source = {"selected": {"color": {"$from": "unrelated", "pointer": "/object"}}}
+    with pytest.raises(BatchError, match="field_unavailable"):
+        _field(source, "/selected", "steps[2].arguments.colors", for_write=True)

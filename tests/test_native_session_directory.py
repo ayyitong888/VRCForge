@@ -1,4 +1,5 @@
 """Offline developer-prefix projection across native conversation boundaries."""
+import json
 import threading
 
 from agent_native_history_store import NativeHistoryStore
@@ -75,6 +76,11 @@ def test_foreground_directory_survives_subagent_result_restart_and_compaction(tm
     compacted, visible, changes = project(background, foreground=False)
     assert compacted[0] == original[0] and "browser" not in visible
     assert changes == [{"unavailable": ["browser"]}]
+    assert "call_batch or call_tool without loading" in compacted[0]["content"]
+    access = next(json.loads(row["content"].split(": ", 1)[1]) for row in reversed(compacted)
+                  if '"directoryChanges"' in str(row.get("content", "")))
+    assert "availableToolNames" in access["directoryAccess"]
+    assert "unavailable removes only the listed names" in access["directoryAccess"]
     answer = NativeRuntimeTurn(reopen(), None, "s", "answer", "b", "My answer.", [], None, None, None)
     answered, visible, changes = project(answer, foreground=True)
     assert answered[:len(compacted)] == compacted

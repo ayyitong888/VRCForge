@@ -86,6 +86,7 @@ from backend.approval.checkpoints import (
     PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
     UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_failure_result, import_progress_writer, is_unity_project_root,
 )
+from backend.approval.transaction_steps import authorize_steps, bind_group, check_current_group, native_write_receipt
 from backend.approval.write_preparation import _write_policy, _write_preparation, _write_rejection
 from backend.approval.policy import (
     AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, _requires_pre_write_checkpoint,
@@ -1673,24 +1674,7 @@ class AgentApprovalTransactionService:
             ) from exc
 
     def _authorize_steps(self, arguments, config, *, external=False, context=None):
-        from backend.skills.scope import tool_block_reason
-        from backend.unity.transaction import policies
-
-        context = ensure_dict(context)
-        allowed = self._ports.transaction_step_allowed
-        steps = []
-        for name, values in policies(arguments.get("steps")):
-            if not external and (tool_block_reason(context.get("skillPolicy"), name)
-                                 or (allowed and not allowed(name, context.get("sessionId")))):
-                raise _write_rejection(name, f"Transaction step outside active tool scope: {name}", status_code=403)
-            handler = self._ports.state.write_handlers.get(name)
-            if not handler or not self._ports.write_handler_visible(handler, config) or (
-                external and name in WRAPPER_ONLY_WRITE_TARGETS and not external_mcp_typed_wrapper_allowed(handler)
-            ):
-                raise _write_rejection(name, f"Transaction operation unavailable: {name}", status_code=403)
-            args = {**values, "projectPath": arguments.get("projectPath")}
-            steps.append((handler, args, _write_policy(handler, args, None, external=external)))
-        return steps
+        return authorize_steps(self._ports, arguments, config, external=external, context=context)
 
     def registered_write_handler(self, name: str) -> AgentWriteHandler | None:
         return self._ports.state.write_handlers.get(name)
@@ -2148,6 +2132,8 @@ class AgentApprovalTransactionService:
         arguments.pop("_vrcforge_incident_restore_auto", None)
         arguments.pop(OWNED_ROLLBACK_ARGUMENT, None)
         arguments.pop("_restorePrepareForRecovery", None)
+        arguments.pop("_batchWrites", None)
+        arguments.pop("_batchReadReceipts", None)
         if write_handler.requires_approved_execution_context and arguments.get("preview") is True:
             raise _write_rejection(target_tool,
                 f"{target_tool} is an execution entry that performs the requested change; "
@@ -2204,6 +2190,10 @@ class AgentApprovalTransactionService:
         )
         permission_context = self.permission_audit_context(config)
         normalized_task_context = approval_task_context(task_context, tool=target_tool, arguments=arguments)
+        if steps and "_batchWrites" in (task_context or {}):
+            if not internal_runtime:
+                raise _write_rejection(target_tool, "Batch context is internal.", 403)
+            bind_group(normalized_task_context, task_context, arguments, preview, steps)
         if internal_runtime and (task_context or {}).get("currentWriteRequest") and not normalized_task_context:
             raise _write_rejection(target_tool, "Current request ownership could not be established.", status_code=409)
         owned_rollback, matching_recovery = (
@@ -2918,7 +2908,8 @@ class AgentApprovalTransactionService:
                 raise AgentGatewayError(f"Write target is no longer available: {target_tool}", status_code=404)
 
             if target_tool == "vrcforge_execute_transaction":
-                self._authorize_steps(approval["arguments"], self._ports.ensure_config(), context=approval.get("taskContext"))
+                steps = self._authorize_steps(approval["arguments"], self._ports.ensure_config(), context=approval.get("taskContext"))
+                check_current_group(approval, steps)
             project_root = self._approval_project_root(approval)
             project_lock_key, project_lock_acquired = reservation.key, reservation.acquired
             if (lane_root and not project_lock_key or target_tool != pre_target_tool
@@ -3036,6 +3027,8 @@ class AgentApprovalTransactionService:
                     checkpoint_user_skip = False
                     task_context.pop("checkpointUserPolicy", None)
                     approval["taskContext"] = task_context
+            if task_context.get("_batchWrites") and (checkpoint_user_skip or not current_config.auto_checkpoints_enabled):
+                raise _write_rejection(target_tool, "The group cannot run without its checkpoint.", 409)
             if checkpoint_user_skip:
                 task_context["checkpointSkipApplied"] = True
                 approval["taskContext"] = task_context
@@ -3135,7 +3128,7 @@ class AgentApprovalTransactionService:
                         ensure_dict(approval.get("approvedUnityExecutionPlan")),
                         verification_baseline,
                         ensure_dict(approval.get("taskContext")),
-                        checkpoint_required=requires_checkpoint,
+                        checkpoint_required=requires_checkpoint or bool(task_context.get("_batchWrites")),
                         recovery=recovery,
                         approval=approval,
                         plan_start_index=plan_start_index,
@@ -3341,7 +3334,7 @@ class AgentApprovalTransactionService:
                         "binding": native_snapshot.get("binding") or ensure_dict(native_context.get("_nativeConversationRef")).get("binding"),
                         "turnId": native_context.get("turnId"),
                         "callId": native_context["_nativeCallId"],
-                        "content": {"observations": [observation]},
+                        "content": native_write_receipt(native_context, [observation]),
                     }
                 memory_evidence = self._ports.validated_memory_evidence_for_applied_write(
                     approval,
@@ -3553,6 +3546,8 @@ class AgentApprovalTransactionService:
             if settled_recoveries:
                 payload["settledRecoveries"] = settled_recoveries
             guidance = _unresolved_write_guidance(write_failure, ensure_dict(recovery))
+            if recovery and task_context.get("_batchWrites") and self._is_unsettled_apply_recovery(recovery):
+                guidance.update(recoveryId=recovery["id"], safeToRetry=False, restoreRequiresApproval=True)
             payload.update(guidance)
             completion_outcome.update(guidance)
             if task_completion is not None:
@@ -4097,6 +4092,9 @@ class AgentApprovalTransactionService:
             with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
                 with self._scan_mutation(project_root, target_tool, recovery) as mutation:
                     result = write_handler.handler(handler_arguments)
+                    if task_context.get("_batchWrites"):
+                        from backend.unity.transaction import group_result
+                        result = group_result(result, arguments["steps"])
                     if journal_writer is not None and isinstance(result, dict) and result.get("ok") is False:
                         journal_writer({"handlerResult": result, "handlerFinishedAt": utc_now_iso()})
                     mutation["outcome"] = _domain_write_receipt(result)
@@ -4795,7 +4793,7 @@ class AgentApprovalTransactionService:
         restore_owner = (
             {"approvedAt": approval["approvedAt"], "checkpointId": checkpoint["id"],
              "taskContext": {key: task_ctx[key] for key in ("taskId", "sessionId", "projectRoot")}}
-            if checkpoint.get("ok") is True and checkpoint.get("id")
+            if checkpoint.get("ok") is True and checkpoint.get("id") and not task_ctx.get("_batchWrites")
             and self._same_approved_rollback_scope(approval, task_ctx, project_root) else None
         )
         readback_hint = _build_recovery_readback_hint(target_tool, arguments)

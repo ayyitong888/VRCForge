@@ -16,6 +16,7 @@ from backend.context.removed_checks import removal_control_text
 from backend.tools import contracts as tool_contracts
 from backend.tools.modes import model_operations
 from backend.context.directory import native_definition
+from backend.context.receipt_projection import compact_native_receipt
 from backend.context.receipt_summary import native_metadata, progress_summary
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from external_tool_result_contract import OPERATION_PROGRESS_FIELDS
@@ -976,7 +977,9 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             result, inputs.catalog, project_context_active=project_context_active,
             retained_tool_definitions=retained_tool_definitions, admitted_tool_names=admitted_tool_names,
         ))
-    return observation
+    if inputs is not None and step.get("tool") == "vrcforge_progress_list":
+        step = planner_result_read_step(inputs, dict(step))
+    return compact_native_receipt(observation, step, sanitize=sanitize_planner_observation_text)
 
 
 def planner_result_read_step(inputs, step: dict[str, object]) -> dict[str, object]:

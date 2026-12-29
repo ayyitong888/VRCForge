@@ -231,6 +231,10 @@ def review_auto_approval(
     }
     can_resume = record.get("canResumeAssignment") and "unfinishedAssignment" in user
     preview = record.get("preview") if isinstance(record.get("preview"), dict) else {}
+    if task_context.get("_batchWrites") and preview.get("writeGroup"):
+        # Original writer arguments and every compiled action are already in the
+        # group and scope.diff. Do not send the same edit plan and scope twice.
+        arguments = {key: value for key, value in arguments.items() if key not in {"steps", "_authoring"}}
     if evidence["tool"] == "vrcforge_import_outfit_package":
         summary = preview.get("importSummary")
         fields = ("targetFolders", "fileCount", "overwriteFiles", "codePayloadPaths")

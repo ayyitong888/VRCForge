@@ -269,11 +269,16 @@ RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
     "If asked to report an expected read-only Unity preview rejection with commitState=not_started, use satisfied=false. "
     "Cite only its actionId.\n"
 )
+NATIVE_DISPATCH_GUIDANCE = (
+    "Prefer one flat call_batch over separate call_tool calls for two or more decided operations. "
+    "Include independent reads and steps whose input comes directly from an earlier result field via $from and pointer. "
+    'Use call_tool with {"tool":"<name>","arguments":{...}} for a single operation. Stop before a new decision. '
+    "Use exact names from both sources. availableToolNames covers resident and loaded tools only. "
+    "The current directory is also callable, including after compaction. Only allowedRuntimeActions govern controls. "
+)
 RUNTIME_NATIVE_TOOL_PROTOCOL = (
-    "Native tool protocol\n"
-    'Use call_tool with {"tool":"<available name>","arguments":{...}} for ordinary tools. '
-    "Use exact directory names directly or the latest availableToolNames. Only allowedRuntimeActions govern controls. "
-    "When available, use load_internal_tool_block to discover or load missing tools. Omit block to combine exact "
+    "Native tool protocol\n" + NATIVE_DISPATCH_GUIDANCE
+    + "When available, use load_internal_tool_block to discover or load missing tools. Omit block to combine exact "
     "public or model names across leaves. Use short English search keywords. "
     "Loading returns full definitions on the next response. Directory calls need no prior load.\n"
     "For uncertain mechanisms, version differences or edge cases affecting decisions, start with read-only observations "
@@ -284,7 +289,7 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "confirmation pages lack target content.\n"
     "Batch ready independent reads, including supplied non-overlapping windows of the same resultRef. "
     "Independent writes may share a response. The host dispatches Unity writes strictly serially through approval, checkpoint and readback. "
-    "Wait for required evidence or a decision. Submit dependent calls on separate responses. "
+    "Wait for required evidence or a decision before choosing further actions. "
     "Independent reads and Shell or correction calls may be proposed together and dispatch in order. "
     "Put final reply and enter_execution in separate responses.\n"
     "Current pendingApprovals belong to this conversation. If the user continues gated work, report the pending decision. "

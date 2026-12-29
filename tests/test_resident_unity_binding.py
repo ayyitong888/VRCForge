@@ -53,7 +53,7 @@ def test_unity_binding_is_no_longer_resident_and_selection_respects_blocks():
     assert "unity_list_execution_targets" not in runtime_state(wire)["availableToolNames"]
     assert '"name":"unity_bind_execution_target"' not in wire["instructions"]
     assert {x["function"]["name"] for x in wire["tools"]} == {
-        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "vrcforge_runtime_action",
+        "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "call_batch", "vrcforge_runtime_action",
     }
 
 
