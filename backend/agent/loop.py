@@ -274,6 +274,7 @@ def run_turn_body(
         session_id=session_id,
     )
     restored_absent_paths = checkpoint_restore_absence_paths(ensure_dict(task_continuation))
+    pending_task = {}
     if continuation_context and continuation_completion:
         task_loop = AgentTaskLoop.from_approval_context(
             {**continuation_context, "priorActions": _restored_actions(
@@ -285,7 +286,7 @@ def run_turn_body(
     else:
         pending_task = self._runtime_session_state.pending_task(session_id, project_root)
         task_loop = AgentTaskLoop(
-            message, task_id=pending_task.get("taskId", ""),
+            message, task_id="" if replacement else pending_task.get("taskId", ""),
             exposure_layer=EXPOSURE_LAYER_PLANNING if child_read_only or plan_mode or orchestrator else EXPOSURE_LAYER_EXECUTION,
             plan_mode=plan_mode,
             session_id=session_id,
@@ -715,7 +716,8 @@ def run_turn_body(
         seed["clientTurnId"] = client_turn_id
         if current_request:
             seed["currentWriteRequest"] = todo_gate_hooks.current_write_scope(
-                current_request, seed, planner_observe.get("activeTodo"))
+                current_request, seed, observed_todos if observed_todos is not None
+                else self.progress.scoped_todos(session_id, project_root))
         seed["agentMode"] = mode
         if sub_agent_route is not None:
             seed["subAgentRoute"] = deepcopy(sub_agent_route)
@@ -969,6 +971,7 @@ def run_turn_body(
     )
     latest_feedback = {}
     planner_observe = {}
+    observed_todos = None
     user_inputs: list[tuple[str, str]] = []
     knowledge_focus = None
     knowledge_step_count = 0
@@ -979,6 +982,13 @@ def run_turn_body(
                                       or client_turn_id, self._runtime_subagent_adopted_task)
     rounds = play_rounds.PlayRounds(self._runtime_session_state, owner, project_root)
     current_request = continuation_context.get("currentWriteRequest")
+    assignment_objective = task_loop.objective if replacement else (
+        pending_task.get("objective") or (current_request or {}).get("assignmentObjective") or task_loop.objective)
+
+    def bind_input(request):
+        return todo_gate_hooks.bind_assignment(request, task_loop, assignment_objective,
+                                               self.progress.scoped_todos(session_id, project_root))
+
     if continuation_context.get("playReservation"):
         rounds.finish(continuation_context["playReservation"], {"result": approved_result, "outcome": continuation_completion.get("outcome")})
     if native_question_answer:
@@ -988,8 +998,8 @@ def run_turn_body(
             if project_context_active and not is_child:
                 current_request = {"text": native_question_answer["text"], "question": ref.get("text", ""),
                                    "inputId": "question-answer:" + native_question_answer["id"]}
-                if owned_answer:
-                    current_request["answerTaskId"] = continuation_context.get("taskId")
+                current_request["answerTaskId"] = continuation_context.get("taskId") or continuation.get("previousTaskId")
+                current_request = bind_input(current_request)
         latest_feedback = todo_gate_hooks.feedback_source(user_inputs, native_question_answer["text"], questionId=native_question_answer["id"])
     elif authenticated_app_input and input_source.is_human:
         rounds.decision(str(user_source.get("message") or message), client_turn_id)
@@ -997,8 +1007,8 @@ def run_turn_body(
         if project_context_active and not resuming_task and (
             replacement or history or native_turn.has_prior_context or pending_task or visual_feedback
         ):
-            current_request = {"text": user_source.get("message") or "", "inputId": client_turn_id,
-                               **({"replacesClientTurnId": replacement} if replacement else {})}
+            current_request = bind_input({"text": user_source.get("message") or "", "inputId": client_turn_id,
+                                          **({"replacesClientTurnId": replacement} if replacement else {})})
     memory_user_texts = [
         *([memory_request_text] if memory_request_text else []),
         *(str(item.get("text") or item.get("message") or "") for item in history if item.get("role") == "user"),
@@ -1045,8 +1055,8 @@ def run_turn_body(
                     rounds.decision(str(answer or item.get("message") or ""), source_ids.get("questionId") or input_id, (ref or {}).get("text", ""))
                 latest_feedback = todo_gate_hooks.feedback_source(user_inputs, str(answer or item.get("message") or ""), **source_ids)
                 if project_context_active and not is_child:
-                    current_request = {"text": answer or item.get("message") or "", "inputId": input_id,
-                                       **({"question": (ref or {}).get("text", "")} if answer else {})}
+                    current_request = bind_input({"text": answer or item.get("message") or "", "inputId": input_id,
+                                                  **({"question": (ref or {}).get("text", "")} if answer else {})})
             steer_attachments = ensure_list(item.get("attachments"))
             if not steer_attachments:
                 continue
@@ -1439,8 +1449,10 @@ def run_turn_body(
                 if not child_read_only:
                     planner_observe["pendingQuestions"] = question_tasks.pending_question_context(self.questions, session_id, project_root)
                     planner_observe["outstandingGoalChecks"] = turn_goals()[1]
+            observed_todos = None
             if session_id and not queued_native_action:
                 planner_observe.update(self.progress.model_context(session_id, project_root))
+                observed_todos = planner_observe["activeTodo"]
                 investigation, live_todos, knowledge_owner, current_questions, focus = knowledge.todo_knowledge_focus(
                     latest_feedback, planner_observe["activeTodo"], steps, input_source.is_human,
                 )
@@ -3111,6 +3123,8 @@ def run_turn_body(
         resumed_approval_id=resumed_approval_id if continuation_context else "",
     )
     return result.record(
+        assignment_objective=assignment_objective if project_context_active and not is_child and
+            todo_gate_hooks.assignment_work(task_loop.task_id, self.progress.scoped_todos(session_id, project_root)) else "",
         state=self._runtime_session_state, runs=self._runtime_run_ledger, audit=self.audit,
         memory_access=self.memory_access, params=params, task_loop=task_loop,
         delegated_wait=delegated_wait, user_action_wait=user_action_wait, native_binding=native_binding,

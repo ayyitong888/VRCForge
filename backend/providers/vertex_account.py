@@ -83,6 +83,7 @@ def update_vertex_account(request: dict) -> dict[str, Any]:
 
 def vertex_client(project: str, location: str, *, http_options=None):
     from google import genai
+    from backend.providers.gateway import google_sync_options
 
     options = {}
     value = _read()
@@ -99,6 +100,5 @@ def vertex_client(project: str, location: str, *, http_options=None):
         prefix = "" if location == "global" else location + "-"
         http_options = http_options or types.HttpOptions()
         http_options.base_url = f"https://{prefix}aiplatform.googleapis.com"
-    if http_options is not None:
-        options["http_options"] = http_options
+    options["http_options"] = google_sync_options(http_options)
     return genai.Client(vertexai=True, project=project, location=location, **options)

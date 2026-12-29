@@ -92,15 +92,41 @@ def todo_gate_observe(observe, native_turn):
     return observe
 
 
+def assignment_work(task_id, todos, actions=()):
+    if not task_id:
+        return []
+    task = {"taskId": task_id, "actions": actions}
+    return unfinished_task_todos({"task": task}, todos, resumed=True, substantive_progress=False, claim={})
+
+
+def bind_assignment(request, task, objective, todos):
+    """Only work that existed when this user input arrived can accompany it."""
+    if not objective or request.get("replacesClientTurnId") or request.get("answerTaskId", task.task_id) != task.task_id:
+        return request
+    live = assignment_work(task.task_id, todos)
+    if live:
+        request.update(assignmentTaskId=task.task_id, assignmentObjective=objective, openWork=live)
+    else:
+        request.pop("answerTaskId", None)
+    return request
+
+
 def current_write_scope(request, seed, active_todo):
-    """A scoped answer can refine its own unfinished assignment, never revive an old one."""
-    scope = {key: value for key, value in request.items() if key != "openWork"}
-    task_id = scope.get("answerTaskId")
-    if task_id and task_id == seed.get("taskId") and scope.get("question"):
-        task = {"taskId": task_id, "actions": seed.get("priorActions", ())}
-        open_work = unfinished_task_todos({"task": task}, active_todo, resumed=True, substantive_progress=False, claim={})
-        if open_work:
-            scope["openWork"] = open_work
+    """Recheck live ownership even for queued calls and resumed approvals."""
+    scope = dict(request)
+    previous = scope.pop("openWork", None)
+    task_id = scope.get("assignmentTaskId") or scope.get("answerTaskId")
+    if task_id and task_id == seed.get("taskId") and not scope.get("replacesClientTurnId"):
+        actions = () if previous is not None else seed.get("actions") or seed.get("priorActions", ())
+        live = assignment_work(task_id, active_todo, actions)
+        if previous is not None:
+            admitted = {(item["progressId"], item.get("instanceId")) for item in previous}
+            if any(item["status"] in ACTIVE_STATUSES and (item["progressId"], item.get("instanceId")) not in admitted
+                   for item in live):
+                return scope
+            live = [item for item in live if (item["progressId"], item.get("instanceId")) in admitted]
+        if live:
+            scope["openWork"] = live
     return scope
 
 
@@ -117,7 +143,7 @@ def unfinished_task_todos(assessment, active_todo, *, resumed, substantive_progr
         for ref in [*ensure_list(refs.get("items")), refs.get("progress")]:
             if isinstance(ref, dict) and ref.get("instanceId"):
                 owned.add((ref.get("progressId"), ref["instanceId"]))
-    return [{"progressId": item["progressId"], "title": item["title"], "status": item["status"]}
+    return [{key: item[key] for key in ("progressId", "instanceId", "title", "status") if key in item}
             for item in active_todo or () if item.get("status") in {"pending", *ACTIVE_STATUSES}
             and (item.get("ownerTaskId") == task.get("taskId") if item.get("ownerTaskId") else
                  (item.get("progressId"), item.get("instanceId")) in owned)]

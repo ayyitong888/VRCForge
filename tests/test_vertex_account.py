@@ -79,7 +79,11 @@ def test_account_replacement_is_atomic_and_never_falls_back_to_adc(client, tmp_p
     assert not (tmp_path / "vertex-account.dpapi").exists()
     from google import genai
     monkeypatch.setattr(genai, "Client", lambda **kwargs: kwargs)
-    assert vertex_account.vertex_client("target-project", "global") == {
+    kwargs = vertex_account.vertex_client("target-project", "global")
+    http_options = kwargs.pop("http_options")
+    assert set(http_options.pop("client_args")["event_hooks"]) == {"request", "response"}
+    assert not http_options  # Clearing the imported account also clears the endpoint override.
+    assert kwargs == {
         "vertexai": True, "project": "target-project", "location": "global",
     }
 

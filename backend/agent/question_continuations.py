@@ -113,6 +113,7 @@ def build_question_continuation_dispatch(
             }
         continuation = {key: continuation[key] for key in ("source", "questionId", "plannerObservation")}
         continuation["previousObjective"] = str(seed.get("objective") or "")
+        continuation["previousTaskId"] = seed.get("taskId")
         origin_turn = dispatch_turn_id(seed)
         origin_client = str(seed.get("clientTurnId") or "")
         if seed.get("_questionKind") != "visual_checkpoint" and origin_turn and origin_client:

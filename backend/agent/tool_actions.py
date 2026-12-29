@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from backend.agent.child_results import PENDING_READ
+from backend.approval.review import AssignmentReview
 from backend.diagnostics.dispatch_timing import tool_interval
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.tools.contracts import AgentTool, resolve_catalog_tool
@@ -263,6 +264,7 @@ class TurnToolDispatch:
     agent_name: str
     goal_delivery_id: str
     engram_seen: set[str] = field(default_factory=set, compare=False)
+    assignment_review: AssignmentReview = field(default_factory=AssignmentReview, compare=False)
 
     def bind_call_trace(self, native_turn, task_loop, finished_native_calls, tool_for_name, audit, append_timeline_event):
         """Keep undelivered proposals distinct from calls dispatched to a handler."""
@@ -339,6 +341,7 @@ class TurnToolDispatch:
                 requested_arguments={"command": command, **shell_step_params},
             ),
             unity_project_access=unity_shell_access,
+            assignment_review=self.assignment_review,
             bound_project_root=bound_shell_project or None,
             poll_on_yield=shell_poll_allowed(),
         )
@@ -408,6 +411,7 @@ class TurnToolDispatch:
                 step_tool,
                 action_arguments,
                 self.agent_name,
+                assignment_review=self.assignment_review,
                 goal_delivery_id=self.goal_delivery_id,
                 task_context={
                     **action_approval_seed(requested_tool=step_tool, requested_arguments=action_arguments,

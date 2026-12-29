@@ -41,20 +41,29 @@ def scan_weight_fields(step, sanitize, budget):
             del destination[count_key]
 
     if tool == "vrcforge_scan_blendshapes":
+        weight_source = source.get("weightSource")
+        if isinstance(weight_source, str) and public({"weightSource": weight_source}):
+            facts["weightSource"] = weight_source
         avatar = source.get("selectedAvatar")
         if isinstance(avatar, Mapping) and (identity := observed_avatar_identity(avatar)) and public(identity):
             facts["selectedAvatar"] = identity
+            if not fits():
+                del facts["selectedAvatar"]
         if not source.get("blendshapeNames"):
             return facts if fits() else {}
         targets = source.get("blendshapes", [])
         groups = source.get("otherActiveBlendshapes", [])
         if not isinstance(targets, list) or not isinstance(groups, list):
-            return {}
+            return facts if fits() else {}
+        identity_fields = facts.copy()
         facts["unknownRendererCount"] = sum(isinstance(g, Mapping) and g.get("status") == "unknown" for g in groups)
         facts.update(otherActiveBlendshapes=[], omittedRendererCount=len(groups), blendshapes=[], omittedTargetCount=len(targets))
         names = source["blendshapeNames"]
         if isinstance(names, list):
             append_rows(facts, "blendshapeNames", names, "omittedQueryNameCount")
+        if not fits():
+            facts = identity_fields
+            return facts if fits() else {}
         append_rows(facts, "blendshapes", [_pick(t, ("rendererPath", "blendshapeName", "currentWeight"))
                     for t in targets if isinstance(t, Mapping)], "omittedTargetCount")
         # Admit renderer identities and counts before spending space on siblings.

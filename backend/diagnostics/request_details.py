@@ -96,16 +96,23 @@ class RequestDetails:
                 observe(RequestDetails.finish, None, "provider_error")
             _active.reset(token)
 
-    def start(self, protocol):
+    def start(self, protocol, payload=None, callback=None, *, measured_payload=None):
         if self.metrics:
             self.finish(None, "retry")
         self.sent = False
-        self.metrics = RequestMetrics(self.callback, None, protocol=protocol)
+        self.metrics = RequestMetrics(callback or self.callback, payload, protocol=protocol,
+                                      measured_payload=measured_payload)
+
+    def take_metrics(self):
+        """The SDK may have replaced the attempt since the stream started."""
+        metrics, self.metrics = self.metrics, None
+        return metrics
 
     def http_send(self):
         if self.metrics:
             if self.sent:
-                self.start(self.metrics.context["protocol"])
+                self.start(self.metrics.context["protocol"], callback=self.metrics.callback,
+                           measured_payload=self.metrics.measured_payload)
             self.sent = True
 
     def http_status(self, code):
@@ -357,9 +364,14 @@ class RequestDetails:
         append_request_details(self.ledger.path.parent / "native-history", self.context["sessionId"], project, rows)
 
 
-def request_callback():
-    active = _active.get()
-    return active.callback if active else None
+def start_response_metrics(payload, observer):
+    details = _active.get()
+    if details is None:
+        if observer is None:
+            return None
+        details = RequestDetails({}, None)
+    details.start("responses", payload, observer)
+    return details
 
 
 def observe(method: Callable, *args: Any) -> None:

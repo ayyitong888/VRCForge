@@ -18,6 +18,7 @@ from chatgpt_integration.adapter import CHATGPT_RESPONSES_BASE_URL, ChatGPTRespo
 from provider_request_ledger import ProviderRequestLedger
 from provider_runtime_adapters import ProviderRuntimeRequest
 from provider_test_integration_service import ProviderProbeSdkPorts, ProviderTextProbeRunner
+from tests.test_native_responses_protocol import CALL, MESSAGE, TOOLS
 from tests.test_provider_test_integration_service import _probe_policy
 import vrchat_blendshape_agent as sdk
 
@@ -205,6 +206,67 @@ def test_approval_sdk_retry_counts_real_sends_without_recording_the_error_body(r
     assert retry["localDispatchId"] != first["localDispatchId"]
     bucket, = run.daily.snapshot()["buckets"]
     assert (bucket["requests"], bucket["outputTokens"]) == (2, 5)
+
+
+@pytest.mark.parametrize("route", ["responses", "custom", "gemini", "vertexai"])
+@pytest.mark.parametrize("retry", [True, False])
+def test_native_sdk_attempts_match_wire_and_daily_usage(run, monkeypatch, route, retry):
+    sends = []
+
+    def handle_request(_transport, request):
+        sends.append(request.url.path)
+        if retry and len(sends) == 1:
+            return httpx.Response(503, headers={"retry-after-ms": "1"},
+                                  json={"error": {"code": 503, "status": "UNAVAILABLE", "message": "private-error"}})
+        if route == "responses":
+            event = {"type": "response.completed", "response": {
+                "id": "resp", "status": "completed", "output": [CALL, MESSAGE],
+                "usage": {"input_tokens": 17, "output_tokens": 5, "total_tokens": 22}}}
+        else:
+            event = {"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+                     "usageMetadata": {"promptTokenCount": 17, "candidatesTokenCount": 5, "totalTokenCount": 22}}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=f"data: {json.dumps(event)}\n\n")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
+    if route == "responses":
+        run.config = replace(run.config, provider="custom", api_type="responses")
+        if retry:
+            monkeypatch.setattr(run.model.workers.probe._policy, "settings_factory",
+                                lambda **kw: sdk.Settings(**kw, llm_sdk_max_retries=1))
+    else:
+        from google import genai
+        from google.auth.credentials import AnonymousCredentials
+        factory = genai.Client
+
+        def client(**kwargs):
+            if route == "vertexai":
+                kwargs["credentials"] = AnonymousCredentials()
+                kwargs["credentials"].token = "fixture"
+            if retry:
+                options = kwargs.setdefault("http_options", genai.types.HttpOptions())
+                options.retry_options = genai.types.HttpRetryOptions(attempts=2, max_delay=0.001)
+            return factory(**kwargs)
+
+        monkeypatch.setattr(genai, "Client", client)
+        monkeypatch.setattr("backend.providers.vertex_account._read", lambda: None)
+        run.config = replace(run.config, provider=route, model="gemini-test", api_type="generate_content",
+                             base_url="test-project/global" if route == "vertexai" else "https://offline.invalid/v1")
+
+    run.model.plan("private-prompt", native_request={"messages": [{"role": "user", "content": "check"}], "tools": TOOLS})
+    rows = run.ledger.read_rows()
+    bucket, = run.daily.snapshot()["buckets"]
+    assert len(sends) == (2 if retry else 1)
+    assert len(rows) == bucket["requests"] == len(sends)
+    assert rows[-1]["status"] == "completed" and bucket["outputTokens"] == 5
+    if retry:
+        first, last = rows
+        assert first["status"] == "failed" and first["statusCode"] == 503 and not first["usagePresent"]
+        assert first["localDispatchId"] != last["localDispatchId"]
+        assert last["retryOfLocalDispatchId"] == first["localDispatchId"]
+    if route == "responses":
+        assert rows[-1]["toolCalls"] == [{"id": "call_1", "name": "read_file"}]
+        assert rows[-1]["output"] == {"functionCallCount": 1, "messageCount": 1}
+        assert all(row["payloadMetrics"]["inputCount"] == 2 for row in rows)
 
 
 def test_subscription_compaction_is_counted_once_even_with_phase_callback(run):

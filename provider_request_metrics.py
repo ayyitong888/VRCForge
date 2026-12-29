@@ -312,7 +312,7 @@ class RequestMetrics:
         self,
         callback: Callable[[dict[str, Any]], None],
         payload: Mapping[str, Any] | None,
-        *, protocol: str = "responses",
+        *, protocol: str = "responses", measured_payload: Mapping[str, Any] | None = None,
     ):
         self.callback = callback
         scope = current_scope()
@@ -334,9 +334,12 @@ class RequestMetrics:
         self.started = time.monotonic()
         self.provider_request_id = _safe_id(self.context.get("providerRequestId"), 180)
         self.finished = False
+        self.measured_payload = measured_payload
         try:
-            # Diagnostic-only attempts need a physical ID, not a second serialization of the prompt.
-            self._emit("start", **({"payloadMetrics": payload_metrics(payload)} if payload is not None else {}),
+            # An SDK resend has a new physical ID but the same logical payload.
+            if payload is not None:
+                self.measured_payload = payload_metrics(payload)
+            self._emit("start", **({"payloadMetrics": self.measured_payload} if self.measured_payload is not None else {}),
                        **({"preRequestMs": preparation} if preparation else {}))
         except Exception:
             self._emit("start", telemetryMissing=True)

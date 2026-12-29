@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from backend.diagnostics.request_details import RequestDetails, observe, request_callback, tool_call
+from backend.diagnostics.request_details import RequestDetails, observe, start_response_metrics, tool_call
 
 import copy
 import json
@@ -392,7 +392,7 @@ def stream_response(
     completed_call_indexes: set[int] = set()
     completed_call_arguments: dict[int, str] = {}
     terminal_response: Any = None
-    metrics = None
+    request_details = None
     request_succeeded = False
     request_failure = ""
     stream_started = False
@@ -413,10 +413,7 @@ def stream_response(
     try:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError(f"{provider_label} request cancelled.")
-        observer = request_observer or request_callback()
-        if observer is not None:
-            from provider_request_metrics import RequestMetrics
-            metrics = RequestMetrics(observer, payload if request_observer else None)
+        request_details = start_response_metrics(payload, request_observer)
         stream = client.responses.create(**dict(payload))
         if response_headers_callback is not None:
             response_headers_callback(getattr(getattr(stream, "response", None), "headers", {}))
@@ -587,6 +584,7 @@ def stream_response(
             raise wrapped from exc
         raise
     finally:
+        metrics = request_details.take_metrics() if request_details else None
         if metrics is not None:
             output_items = _value(terminal_response, "output")
             tool_calls = []

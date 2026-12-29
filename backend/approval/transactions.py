@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
 from backend.approval.audit import apply_run_fields, iter_applied_events
 from backend.tools.mcp_client.runtime import McpAgentTools
-from backend.approval.review import review_decision, review_failure_reason
+from backend.approval.review import project_review, review_decision, review_failure_reason
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.approval.write_jobs import WriteJobCheckpoints
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
@@ -1883,6 +1883,7 @@ class AgentApprovalTransactionService:
         *,
         goal_delivery_id: str = "",
         task_context: Mapping[str, Any] | None = None,
+        assignment_review=None,
     ) -> dict[str, Any]:
         """Route an avatar/Unity write through the supervised tool path.
 
@@ -1921,12 +1922,15 @@ class AgentApprovalTransactionService:
                     },
                     internal_wrapper=internal_wrapper,
                     task_context=task_context,
+                    assignment_review=assignment_review,
                     internal_runtime=True,
                 )
             else:
-                if task_context and task_context.get("currentWriteRequest") and review_decision(
-                    self._auto_approval_reviewer, {"targetTool": tool_name, "arguments": params, "taskContext": task_context},
-                ) != "allow_auto":
+                mode = self.permission_audit_context()["permissionMode"]
+                scoped = project_review(assignment_review, task_context, mode, extract_project_root(params))
+                if (mode != "approval" and task_context and task_context.get("currentWriteRequest")
+                        and not (scoped and scoped.covers(task_context)) and review_decision(self._auto_approval_reviewer,
+                            {"targetTool": tool_name, "arguments": params, "taskContext": task_context}, scoped) != "allow_auto"):
                     raise _write_rejection(tool_name, "This action is not confirmed by the current request. "
                                            "Report existing results or clarify the requested change.", status_code=403)
                 outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
@@ -2122,6 +2126,7 @@ class AgentApprovalTransactionService:
         include_arguments_digest: bool = False,
         task_context: Mapping[str, Any] | None = None,
         internal_runtime: bool = False,
+        assignment_review=None,
     ) -> dict[str, Any]:
         config = self._ports.ensure_config()
         target_tool = str(params.get("target_tool") or params.get("targetTool") or "").strip()
@@ -2263,7 +2268,10 @@ class AgentApprovalTransactionService:
                 or (execution_mode == "auto" and not local_play and bool(auto_policy_reason))
             )
         )
-        current_scope = internal_runtime and bool((normalized_task_context or {}).get("currentWriteRequest"))
+        scoped = project_review(assignment_review, normalized_task_context, execution_mode, extract_project_root(arguments))
+        capture = write_handler.approval_category == "visual-capture" and write_handler.pre_write_checkpoint_required is False
+        current_scope = (internal_runtime and not local_play and bool((normalized_task_context or {}).get("currentWriteRequest"))
+                         and not (full_permission_auto and capture or scoped and scoped.covers(normalized_task_context)))
         directly_approved = (local_play or full_permission_auto or (owned_rollback and execution_mode != "approval")) and not (
             requires_explicit_for_mode or current_scope)
         saved_rule_scope = (
@@ -2306,6 +2314,7 @@ class AgentApprovalTransactionService:
             task_context=normalized_task_context,
             initial_status="approved" if directly_approved else "pending",
             review_before_publish=review_before_publish,
+            assignment_review=scoped,
             saved_rule_scope=saved_rule_scope,
         )
         if facts:
@@ -2433,8 +2442,8 @@ class AgentApprovalTransactionService:
             and (write_handler is None or write_handler.checkpoint_prepare_handler is None)
         )
 
-    def _review_write_approval(self, approval: dict[str, Any]) -> str:
-        decision = review_decision(self._auto_approval_reviewer, approval)
+    def _review_write_approval(self, approval: dict[str, Any], assignment_review=None) -> str:
+        decision = review_decision(self._auto_approval_reviewer, approval, assignment_review)
         self._ports.append_audit({
             "event": "approval_independent_auto_review",
             "approvalId": approval["id"],
@@ -6095,6 +6104,7 @@ class AgentApprovalTransactionService:
         initial_status: str = "pending",
         approval_channel: str = "internal",
         review_before_publish: bool = False,
+        assignment_review=None,
         saved_rule_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         normalized_status = str(initial_status or "pending").strip().casefold()
@@ -6156,7 +6166,7 @@ class AgentApprovalTransactionService:
             approval["userConstraintsApplied"] = True
             approval["userConstraintsPath"] = str(user_constraints.path)
         if review_before_publish:
-            decision = self._review_write_approval(approval)
+            decision = self._review_write_approval(approval, assignment_review)
             if decision in ("unavailable", "not_configured"):
                 approval.update(
                     requiresExplicitApproval=True, autoApprovalBlocked=True,

@@ -760,7 +760,7 @@ def test_custom_generate_content_uses_google_sdk_http_options_for_gateway_prefix
     assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
     assert options.async_client_args["ssl"] is options.async_client_args["verify"] is context
     assert options.client_args == {"follow_redirects": False}
-    assert len(hooks["request"]) == len(hooks["response"]) == 1
+    assert len(hooks["request"]) == len(hooks["response"]) == 2  # Gateway and physical request accounting.
 
 
 def test_dashboard_composes_typed_provider_vision_without_root_facades() -> None:

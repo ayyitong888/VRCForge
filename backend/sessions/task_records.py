@@ -51,9 +51,11 @@ class SessionTaskRecords:
         return False
 
     def set_pending_obligations(self, session_id: str, obligations: list[dict[str, Any]], *,
-                                project_root: str = "", task_id: str = "", receipts=()) -> None:
+                                project_root: str = "", task_id: str = "", receipts=(), objective: str = "") -> None:
         def replace(task):
             task.clear()
             if task_id or obligations or receipts:
                 task.update(taskId=task_id, obligations=obligations, receipts=list(receipts))
+                if objective:
+                    task["objective"] = objective
         self._task_record(session_id, project_native_binding(project_root), replace)

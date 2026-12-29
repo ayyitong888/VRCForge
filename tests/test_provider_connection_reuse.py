@@ -303,7 +303,12 @@ def test_vertex_preserves_sdk_trust_and_replaces_credentials_on_both_lanes(wire,
     def build(**kwargs):
         credentials = AnonymousCredentials()
         credentials.token = generation
-        created.append(kwargs["http_options"].async_client_args["verify"] if "http_options" in kwargs else None)
+        options = kwargs["http_options"]
+        if isinstance(options, dict):
+            assert set(options["client_args"]) == {"event_hooks"}  # Keep the SDK's Vertex trust selection.
+            created.append(None)
+        else:
+            created.append(options.async_client_args["verify"])
         return sdk(**kwargs, credentials=credentials)
 
     monkeypatch.setattr(genai, "Client", build)

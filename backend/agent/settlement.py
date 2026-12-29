@@ -568,7 +568,7 @@ class SettledTurn:
     def record(
         self, *, state, runs, audit, memory_access, task_loop: AgentTaskLoop, params,
         delegated_wait, user_action_wait, native_binding, native_turn, consumed_steer_input_ids,
-        child_read_only, usage_reconciliation, cancellation_reason,
+        child_read_only, usage_reconciliation, cancellation_reason, assignment_objective="",
     ) -> dict[str, Any]:
         if self.top_plan.get("nextStep") == "cancelled":
             self = replace(self, message="", attachments=[], vision_payload=None, observe={},
@@ -591,7 +591,8 @@ class SettledTurn:
         paused = self.top_plan.get("nextStep") in {"paused", "context_compaction_required"}
         state.set_pending_obligations(
             self.session_id, obligations, project_root=self.project_root, receipts=receipts,
-            task_id=task_loop.task_id if obligations or receipts or paused else "",
+            task_id=task_loop.task_id if obligations or receipts or paused or assignment_objective else "",
+            objective=assignment_objective,
         )
 
         audit.append(

@@ -136,6 +136,17 @@ def test_source_continuation_never_exposes_secret_or_redacted_argument():
         assert "C:/private" not in exported
 
 
+@pytest.mark.parametrize("named", [False, True])
+def test_weight_source_survives_exhausted_scalar_budget(named):
+    from backend.tools.scan_weight_receipts import scan_weight_fields
+    source = {"note": "x" * 1187, "weightSource": "scene_play_state_unknown", "layers": ["x" * 5000]}
+    if named:
+        source["blendshapeNames"] = ["Exact"]
+    scan = {**step(source), "tool": "vrcforge_scan_blendshapes"}
+    assert scan_weight_fields(scan, sanitize, 3000)["weightSource"] == source["weightSource"]
+    assert scan_result_summary(scan, sanitize)["fields"]["weightSource"] == source["weightSource"]
+
+
 @pytest.mark.parametrize("large", [False, True])
 def test_exact_weight_and_source_geometry_reach_first_native_observation(large):
     padding = {"layers": ["padding" * 650]} if large else {}

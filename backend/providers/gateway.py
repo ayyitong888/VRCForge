@@ -113,6 +113,13 @@ def gateway_args(config: Any) -> dict:
     return {"gateway": config.gateway} if config.provider == "custom" else {}
 
 
+def _observe_sends(hooks: dict) -> None:
+    from backend.diagnostics.request_details import RequestDetails, observe
+    # Resolve the current worker at send time. A pooled client must never retain a turn.
+    hooks.setdefault("request", []).append(lambda _request: observe(RequestDetails.http_send))
+    hooks.setdefault("response", []).append(lambda response: observe(RequestDetails.http_status, response.status_code))
+
+
 def _bind_transport(gateway: Gateway | None, transport: Any, protocol: str, key: str, streaming: bool) -> None:
     if gateway is not None:
         gateway.bind(transport, protocol, key)
@@ -120,10 +127,7 @@ def _bind_transport(gateway: Gateway | None, transport: Any, protocol: str, key:
     if isinstance(hooks, dict):
         import httpx
         if not isinstance(transport, httpx.AsyncClient):
-            from backend.diagnostics.request_details import RequestDetails, observe
-            # Resolve the current worker at send time. A pooled client must never retain a turn.
-            hooks["request"].append(lambda _request: observe(RequestDetails.http_send))
-            hooks["response"].append(lambda response: observe(RequestDetails.http_status, response.status_code))
+            _observe_sends(hooks)
     callbacks = hooks.get("response") if streaming and isinstance(hooks, dict) else None
     if isinstance(callbacks, list):
         from backend.providers.stream_http import stream_error_hook
@@ -166,6 +170,19 @@ def google_stream_options(key: str = "") -> Any:
     return types.HttpOptions(client_args={"event_hooks": {"response": [stream_error_hook(key)]}})
 
 
+def google_sync_options(options=None):
+    """Add observation to the SDK-owned sync client without replacing trust or gateway hooks."""
+    if options is None:
+        hooks = {}
+        _observe_sends(hooks)
+        return {"client_args": {"event_hooks": hooks}}
+    if options.httpx_async_client is None:
+        if options.client_args is None:
+            options.client_args = {}
+        _observe_sends(options.client_args.setdefault("event_hooks", {}))
+    return options
+
+
 def google_ssl_context(*, vertex=False):
     """Match the SDK trust selection when supplying its HTTPX transport."""
     import certifi
@@ -187,7 +204,7 @@ def google_gateway_client(key: str, options: Any, gateway: Gateway | None, *, st
     from google import genai
 
     if gateway is None and not streaming:
-        return genai.Client(api_key=key)
+        return genai.Client(api_key=key, http_options=google_sync_options(options))
     if gateway is None:
         options = google_stream_options(key)
     if options.httpx_async_client is None:
@@ -197,7 +214,7 @@ def google_gateway_client(key: str, options: Any, gateway: Gateway | None, *, st
         options.client_args["verify"] = context
         options.async_client_args = {"verify": context, "ssl": context}
     if gateway is None:
-        return genai.Client(api_key=key, http_options=options)
+        return genai.Client(api_key=key, http_options=google_sync_options(options))
     if options.httpx_async_client is not None:
         gateway.bind(options.httpx_async_client, "generate_content", key)
     else:
@@ -207,6 +224,7 @@ def google_gateway_client(key: str, options: Any, gateway: Gateway | None, *, st
             from backend.providers.stream_http import stream_error_hook
             hooks["response"].append(stream_error_hook(key, gateway.headers))
         options.client_args["event_hooks"] = hooks
+        google_sync_options(options)
     if key:
         return genai.Client(vertexai=False, api_key=key, http_options=options)
 

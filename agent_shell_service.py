@@ -29,7 +29,7 @@ from agent_shell_powershell import parse_powershell
 from backend.desktop.powershell_parser import ParserWorker
 from backend.desktop.powershell_readonly import args_are_read_only as _ps_args_are_read_only
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
-from backend.approval.review import ShellAutoReview
+from backend.approval.review import ShellAutoReview, project_review, request_evidence
 from backend.providers.errors import RuntimePlannerProviderCancelledError
 from backend.desktop.shell_policy_receipts import ShellDenial, parser_failure, receipt_text, requested_policy_denial
 from backend.diagnostics.tool_receipt import diagnostic_receipt
@@ -509,6 +509,7 @@ class AgentShellService:
         agent_name: str = "desktop-agent",
         *,
         task_context: dict[str, Any] | None = None,
+        assignment_review=None,
         unity_project_access: bool = False,
         poll_on_yield: bool = False,
         bound_project_root: str | Path | None = None,
@@ -553,8 +554,13 @@ class AgentShellService:
                     }
                 return response
             current_request = (task_context or {}).get("currentWriteRequest")
-            if task_context is not None and (self._ports.approvals.execution_mode() == "auto"
-                                             or (current_request and not classification["readOnly"])):
+            mode = self._ports.approvals.execution_mode()
+            scoped = None if classification.get("irreversible") else project_review(
+                assignment_review, task_context, mode, classification["projectRoot"])
+            if task_context is not None and (mode == "auto" or (
+                mode == "roslyn_full_auto" and current_request and not classification["readOnly"]
+                and not (scoped and scoped.covers(task_context))
+            )):
                 params = dict(params)
                 environment_overrides = self._environment_overrides(params)
                 if "env" in params:
@@ -569,15 +575,18 @@ class AgentShellService:
                     "timeoutSeconds": self._timeout_seconds(params),
                     "background": bool(params.get("background")),
                     "pty": bool(params.get("pty")),
-                    "userObjective": str(current_request.get("text") or "") if current_request else str(
-                        task_context.get("objective") or task_context.get("userObjective") or ""),
+                    **request_evidence(task_context),
                 }
+                if scoped and scoped.scope(task_context):
+                    evidence["canResumeAssignment"] = True
                 review = ShellAutoReview("unavailable", "No independent reviewer is configured.")
                 if self._auto_reviewer is not None:
                     try:
                         response = self._auto_reviewer(evidence)
                         if isinstance(response, ShellAutoReview):
                             review = response
+                            if review.decision == "resume_task" and scoped and scoped.resume(task_context):
+                                review = ShellAutoReview("allow")
                         else:
                             review = ShellAutoReview("unavailable", "The independent reviewer returned no decision.")
                     except RuntimePlannerProviderCancelledError:

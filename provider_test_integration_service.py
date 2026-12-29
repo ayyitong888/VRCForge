@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from backend.providers import errors as provider_errors
-from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, google_gateway_client, google_stream_options, openai_auth
+from backend.providers.gateway import (
+    Gateway, gateway_args, anthropic_auth, google_gateway_client, google_stream_options, google_sync_options, openai_auth,
+)
 
 import json
 from backend.providers.clients import ProviderClients, configured_client
@@ -539,7 +541,8 @@ def _default_google_client(
             config.api_key, genai_types.HttpOptions(**custom_gemini_http_options(config.base_url)), config.gateway,
             streaming=connectivity_test,
         )
-    return genai.Client(api_key=config.api_key, **({"http_options": google_stream_options(config.api_key)} if connectivity_test else {}))
+    options = google_stream_options(config.api_key) if connectivity_test else None
+    return genai.Client(api_key=config.api_key, http_options=google_sync_options(options))
 
 
 def _default_google_types() -> Any:
