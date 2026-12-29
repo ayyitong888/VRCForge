@@ -53,14 +53,14 @@ You don’t need to know which menu item drives which animation. Here’s how th
 
 ## Which version should I download?
 
-Choose **stable** for everyday avatar edits. Choose the **preview** to edit regular Unity scenes or set up spawn points, seats and interaction scripts in a VRChat world. The v2.0.0-next.1 preview is available now. The stable version of 2.0.0 has not been formally released.
+Choose **stable** for everyday avatar edits. Choose the **preview** to edit regular Unity scenes or set up spawn points, seats and interaction scripts in a VRChat world. The v2.0.0-next.2 preview is available now. The stable version of 2.0.0 has not been formally released.
 
 **On Windows x64, download one installer and the Unity plugin from the same row.** Both plugins have the same filename. Update the app and plugin together.
 
 | Version | Desktop app (pick one) | Unity plugin (required) |
 | --- | --- | --- |
 | [Stable v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [Release notes](docs/RELEASE_NOTES_1.12.2.md) | [Offline installer](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Offline_Installer_x64.exe) · [Web installer](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge.unitypackage) |
-| [Preview v2.0.0-next.1](https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-next.1) · [Release notes](docs/RELEASE_NOTES_2.0.0-next.1.md) | [Offline installer](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge_Offline_Installer_x64.exe) · [Web installer](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge.unitypackage) |
+| [Preview v2.0.0-next.2](https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-next.2) · [Release notes](docs/RELEASE_NOTES_2.0.0-next.2.md) | [Offline installer](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge_Offline_Installer_x64.exe) · [Web installer](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge.unitypackage) |
 
 The preview works with regular Unity 2022.3 and 6.0 projects without the VRChat SDK. For avatars and worlds, use [VRChat’s required Unity version](https://creators.vrchat.com/sdk/upgrade/current-unity-version/) and install the corresponding SDK in your project.
 
