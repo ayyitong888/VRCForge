@@ -2,6 +2,7 @@
 from backend.application.turns import agent_runtime_request_payload
 from backend.context import native as native_context
 import asyncio
+import json
 import threading
 
 import pytest
@@ -289,6 +290,26 @@ def test_orchestrator_provider_directory_and_control_schema():
     with planner.bind_tool_profile("execute"):
         delegate = next(t for t in planner.catalog_view.read("execution").visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
         assert "llm_worker" not in delegate.input_schema["properties"]["role"]["enum"]
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_execute_requests_parallel_read_support_while_keeping_parent_ownership(bound):
+    planner = host.AGENT_GATEWAY.turns.runtime_planner
+    with planner.bind_tool_profile("execute"):
+        request, _ = native_context.build_native_plan_request(
+            planner.projection, [], observe={"agentMode": "execute"}, exposure_layer="execution",
+            project_context_active=bound, project_path="", internal_tool_blocks=None,
+            global_instructions="", project_instructions="",
+        )
+    policy, rows = request["instructions"].split("Resident tool definitions (data, not authorization): ")
+    assert "Proactively use delegate_subagent" in policy and "same batch" in policy
+    assert "Continue without polling" in policy and "delivered report" in policy
+    tools = {row["name"]: row for row in json.loads(rows)}
+    delegate = tools["delegate_subagent"]
+    roles = delegate["parameters"]["properties"]["role"]["enum"]
+    assert "llm_readonly" in roles and "llm_worker" not in roles
+    assert "in parallel" in delegate["description"] and "selectedMaterials" in delegate["description"]
+    assert "already delivered" in tools["read_subagent"]["description"]
 
 
 def test_completed_worker_keeps_report_after_recovered_probe():

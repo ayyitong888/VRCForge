@@ -18,8 +18,7 @@ from sub_agent_roles import ORCHESTRATOR_ROLE_NOTE
 
 _CHILD_EFFORT = (
     "For a new child turn, choose thinkingLevel by difficulty using only levels supported by the child model. "
-    "Use a low level for file, version or package ID lookups. Keep a high level for comparing skeletons, "
-    "analyzing animation drivers or judging whether a mesh can bind to a rig. If unsure, omit thinkingLevel "
+    "Use a low level for direct lookups and a higher level for complex reasoning. If unsure, omit thinkingLevel "
     "to inherit the parent's level when supported. The user's configured child level takes priority. "
 )
 
@@ -230,9 +229,9 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_delegate_subagent",
-        f"When to use: delegate bounded read-only research, next-step prep, or independent verification{ORCHESTRATOR_ROLE_NOTE}. The child inherits this turn's project scope; pass small excerpts in selectedMaterials if needed. "
+        f"When to use: start independent read-only research in parallel with local work{ORCHESTRATOR_ROLE_NOTE}. Give a bounded question, stable sources and the evidence needed. The child inherits this turn's scope. Pass small excerpts in selectedMaterials if needed. "
         + _CHILD_EFFORT
-        + "When NOT to use: primary Execute-mode work, multi-step tasks or bulky receipts, trivial lookups, direct Unity writes outside Orchestrator mode, or parent resultRef values. Negative example: do not delegate importing, tuning, or wardrobe work just to keep receipts out of the main chat.",
+        + "When NOT to use: trivial or duplicate reads, parent resultRef values, or writes outside Orchestrator mode. Negative example: do not delegate a check that requires your next edit to finish.",
         "plan/preview",
         sub_agents.delegate,
         effect="session",
@@ -240,8 +239,8 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_read_subagent",
-        "When to use: read a delegated background task by taskId. Optionally wait up to 25 seconds when dependent. "
-        "When NOT to use: independent work can proceed. Negative example: do not poll after every dispatch.",
+        "When to use: read a missing report by taskId when blocked on its findings. Optionally wait up to 25 seconds. "
+        "When NOT to use: independent work can proceed or the report was already delivered. Negative example: do not poll after every dispatch.",
         "read/debug", sub_agents.read, write=False,
     )
     register_tool(
@@ -249,7 +248,7 @@ def register_runtime_controls(
         "When to use: continue the exact same open inquiry on a running child (queued at next steering boundary) or a stopped child with canResume=true. "
         + _CHILD_EFFORT
         + "In-turn messages keep that turn's level. "
-        "When NOT to use: new tasks or next phases, carrying earlier stage history across phases, retries, or writes on a read-only role. Negative example: do not resume an import child for face tuning or wardrobe authoring.",
+        "When NOT to use: new tasks or next phases, retries, or writes on a read-only role. Negative example: do not resume a completed inquiry for an unrelated question.",
         "plan/preview", sub_agents.resume,
         effect="session",
         capabilities=("delegate",),
