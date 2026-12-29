@@ -193,6 +193,25 @@ def test_planning_exposes_core_status_but_not_core_installer() -> None:
     assert routable["vrcforge_install_unity_core"].write is True
 
 
+def test_vpm_search_is_read_only_and_accepts_a_display_name_before_package_id_is_known() -> None:
+    catalog = composition.create_runtime_planner_catalog()
+    for layer in ("planning", "execution"):
+        visible = {tool.name: tool for tool in catalog.read(layer).visible_tools}
+        search = visible["unity_package_search"]
+        assert search.block == "project_environment/assets_packages"
+        assert search.write is False
+        external = {
+            tool["name"]: tool for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
+                layer, tool_blocks=["project"]
+            )
+        }["vrcforge_package_search"]
+        assert external["write"] is False
+        for schema in (search.input_schema, external["inputSchema"]):
+            assert validate_planner_tool_arguments(schema, {"query": "Gesture Manager"})["ok"]
+            assert not validate_planner_tool_arguments(schema, {})["ok"]
+            assert not validate_planner_tool_arguments(schema, {"query": "   "})["ok"]
+
+
 def test_visual_artifact_routing_does_not_misclassify_expression_trigger_as_behavior() -> None:
     appearance = CANONICAL_TOOL_BLOCKS["appearance"]["routing"]
     behavior = CANONICAL_TOOL_BLOCKS["behavior"]["routing"]

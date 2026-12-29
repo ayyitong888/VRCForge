@@ -2,7 +2,7 @@
 
 The caller supplies the exact executable, argv, cwd, environment, timeout and
 Windows creation flags.  This module owns the child and both pipe handles until
-exit; on timeout it kills the child before returning control.
+exit; on timeout or cancellation it kills the child before returning control.
 """
 
 from __future__ import annotations
@@ -99,6 +99,7 @@ def run_bounded_process(
     started: Event | None = None,
     on_line: Callable[[str, str], None] | None = None,
     on_tick: Callable[[], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> BoundedProcessResult:
     """Notify synchronously from each stream's reader. Lines over 64 KiB are omitted from notifications."""
     if not argv or not all(isinstance(item, str) and item for item in argv):
@@ -119,49 +120,44 @@ def run_bounded_process(
         started.set()
     assert process.stdout is not None and process.stderr is not None
     captured: dict[str, object] = {}
-    stdout_thread = Thread(
-        target=_drain_tail,
-        args=(process.stdout, max_output_bytes, captured, "stdout", on_line, fallback_encoding),
-        name="vrcforge-bounded-stdout",
-        daemon=True,
-    )
-    stderr_thread = Thread(
-        target=_drain_tail,
-        args=(process.stderr, max_output_bytes, captured, "stderr", on_line, fallback_encoding),
-        name="vrcforge-bounded-stderr",
-        daemon=True,
-    )
-    stdout_thread.start()
-    stderr_thread.start()
+    readers = [
+        Thread(target=_drain_tail, name=f"vrcforge-bounded-{key}", daemon=True,
+               args=(stream, max_output_bytes, captured, key, on_line, fallback_encoding))
+        for key, stream in (("stdout", process.stdout), ("stderr", process.stderr))
+    ]
+    for reader in readers:
+        reader.start()
     try:
-        if on_tick is None:
+        if on_tick is None and cancelled is None:
             returncode = process.wait(timeout=timeout_seconds)
         else:
             deadline = time.monotonic() + timeout_seconds
             while (remaining := deadline - time.monotonic()) > 0:
+                if cancelled is not None and cancelled():
+                    raise InterruptedError("Process cancelled.")
                 try:
                     returncode = process.wait(timeout=min(0.5, remaining))
                     break
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= deadline:
                         raise
-                    with suppress(Exception):
-                        on_tick()
+                    if on_tick is not None:
+                        with suppress(Exception):
+                            on_tick()
             else:
                 raise subprocess.TimeoutExpired(argv, timeout_seconds)
-    except subprocess.TimeoutExpired as exc:
+    except BaseException as exc:
         process.kill()
         process.wait()
-        stdout_thread.join()
-        stderr_thread.join()
-        raise subprocess.TimeoutExpired(
-            list(argv),
-            timeout_seconds,
-            output=captured.get("stdout", b""),
-            stderr=captured.get("stderr", b""),
-        ) from exc
-    stdout_thread.join()
-    stderr_thread.join()
+        for reader in readers:
+            reader.join()
+        if isinstance(exc, subprocess.TimeoutExpired):
+            raise subprocess.TimeoutExpired(
+                list(argv), timeout_seconds, output=captured.get("stdout", b""), stderr=captured.get("stderr", b""),
+            ) from exc
+        raise
+    for reader in readers:
+        reader.join()
     return BoundedProcessResult(
         returncode=returncode,
         stdout=_decode_output(bytes(captured.get("stdout", b"")), fallback_encoding),

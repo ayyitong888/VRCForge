@@ -40,6 +40,13 @@ def test_bounded_process_kills_owned_child_on_timeout(tmp_path: Path) -> None:
         )
 
 
+def test_bounded_process_stops_a_running_child_on_cancellation(tmp_path):
+    ready = tmp_path / "ready"
+    with pytest.raises(InterruptedError):
+        _run(tmp_path, "import pathlib,time; pathlib.Path('ready').touch(); time.sleep(30)",
+             timeout_seconds=5, cancelled=ready.exists)
+
+
 def _run(tmp_path, script, **options):
     return run_bounded_process(
         [sys.executable, "-c", script], cwd=str(tmp_path),

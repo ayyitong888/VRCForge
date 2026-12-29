@@ -6,6 +6,7 @@ Dispatch/control wrappers without a decoded target remain unknown.
 """
 from types import MappingProxyType
 from backend.unity.world_runtime_schemas import SCENE_DIAGNOSTIC_READ_SCHEMAS
+from package_input_schemas import VPM_LOOKUP_TOOLS
 
 _TOOLS_BY_PHASE = {
     '找工具': (
@@ -142,8 +143,7 @@ _TOOLS_BY_PHASE = {
         'unity_optimization_validation_delta',
         'unity_optimization_visual_regression_plan',
         'unity_optimization_vrcfury_compatibility_report',
-        'unity_package_install_plan',
-        'unity_package_manager_status',
+        *(name.replace('vrcforge_', 'unity_', 1) for name in VPM_LOOKUP_TOOLS),
         'unity_plan_face_tuning',
         'unity_plan_outfit_import',
         'unity_plan_shader_tuning',
@@ -311,8 +311,7 @@ _TOOLS_BY_PHASE = {
         'vrcforge_optimization_validation_delta',
         'vrcforge_optimization_visual_regression_plan',
         'vrcforge_optimization_vrcfury_compatibility_report',
-        'vrcforge_package_install_plan',
-        'vrcforge_package_manager_status',
+        *VPM_LOOKUP_TOOLS,
         'vrcforge_plan_face_tuning',
         'vrcforge_plan_outfit_import',
         'vrcforge_plan_shader_tuning',

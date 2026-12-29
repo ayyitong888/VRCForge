@@ -16,6 +16,8 @@ Unity lists direct project dependencies in `Packages/manifest.json`. An embedded
 
 VPM packages list their dependencies in `vpmDependencies`. If a locked package is missing from disk, execute the plan to restore its locked version. If files exist at a different version, inspect both versions and the requested target before changing either. VPM Resolver checks the project on open. Unity registry dependencies go through Unity's own resolver. [VRChat package format](https://vcc.docs.vrchat.com/vpm/packages/) · [VRChat Resolver](https://vcc.docs.vrchat.com/vpm/resolver/)
 
+If the VPM package ID is uncertain, search by display name or keywords with `vrcforge_package_search` first. Use the matching `packageId`. An empty result only describes the local repository cache.
+
 For a required VPM install, read `vrcforge_package_install_plan`. `use_installed` means keep the installed version. Execute a supported plan through the internal `vrcforge_package_install_request` or external `vrcforge_install_vpm_package` and its returned confirmation. If the current client reports an interaction it cannot perform, give the one action for that exact error and project. [VCC package management](https://vcc.docs.vrchat.com/vpm/) · [ALCOM documentation](https://vrc-get.anatawa12.com/en/alcom/)
 
 For a connection request, a matching Core response establishes contact. For an Avatar task, continue to the requested Avatar. A working SDK and an empty scene can coexist. If the model lacks a Descriptor, handle that model component within the user's approved task. [VRChat Avatar setup](https://creators.vrchat.com/avatars/creating-your-first-avatar/)

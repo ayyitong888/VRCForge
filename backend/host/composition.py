@@ -254,6 +254,7 @@ from avatar_tuning_workflow_service import (
     AvatarTuningWorkflowService,
 )
 from backend.workspace.package_progress import PackageTransfers
+from backend.workspace.package_search import search_packages
 from package_install_workflow_service import (
     PackageDetectionPorts,
     PackageDetectionService,
@@ -1608,6 +1609,11 @@ def register_agent_gateway_tools() -> None:
         gesture_manager_status_sync=unity_observation.gesture_manager_status_sync,
         optimization=OPTIMIZATION,
         package_install_workflows=PACKAGE_INSTALL_WORKFLOWS,
+        package_search=lambda params: search_packages(
+            params, managers=PACKAGE_MANAGER_DISCOVERY.locate(),
+            select_strategy=PACKAGE_INSTALL_WORKFLOWS.select_strategy,
+            cancelled=AGENT_GATEWAY.runtime_sessions.capture_provider_scope().signals.cancelled,
+        ),
         recheck_interrupted_apply_recovery=RECHECK_INTERRUPTED_APPLY_RECOVERY,
         shader_vision_protection=SHADER_VISION_PROTECTION,
         wardrobe_outfit_workflows=WARDROBE_OUTFIT_WORKFLOWS,

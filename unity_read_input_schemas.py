@@ -44,7 +44,7 @@ from checkpoint_recovery_input_schemas import (
     INTERRUPTED_APPLY_PREVIEW_INPUT_SCHEMA,
     INTERRUPTED_APPLY_RESOLVE_INPUT_SCHEMA,
 )
-from package_input_schemas import PACKAGE_INSTALL_INPUT_SCHEMA
+from package_input_schemas import PACKAGE_INSTALL_INPUT_SCHEMA, PACKAGE_SEARCH_INPUT_SCHEMA
 from local_image_reader import INPUT_SCHEMA as LOCAL_IMAGE_READ_INPUT_SCHEMA
 
 
@@ -194,6 +194,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 80},
         },
     },
+    "vrcforge_package_search": PACKAGE_SEARCH_INPUT_SCHEMA,
     "vrcforge_package_install_plan": PACKAGE_INSTALL_INPUT_SCHEMA,
     "vrcforge_package_install_request": PACKAGE_INSTALL_INPUT_SCHEMA,
     "vrcforge_inspect_chat_attachment": {

@@ -193,10 +193,12 @@ _UNITY_WORKFLOW = (
     "finish the available read-only inspection before using ask_user for that choice and before any write that depends on it. "
     "Reuse an explicit choice when the write is already authorized. When the user defers saving or you commit to leaving the scene unsaved, "
     "record deferSceneSave=true on the active TODO before continuing. Keep adjustments in memory. A pending visual review alone does not defer saving. "
-    "Read a retained result page only if it contains evidence the task still needs. For VPM, use "
-    "unity_package_install_plan with packageId, configured sources (omit repository) and preferredManager=vrc-get when "
-    "available. If authorized implementation needs a missing VRChat Curated dependency (e.g. Gesture Manager), use "
-    "unity_package_install_request directly with the same target and options in Full Permission. In other modes follow the actual approval receipt."
+    "Read a retained result page only if it contains evidence the task still needs. "
+    "If a VPM package ID is uncertain, first call unity_package_search with the display name or keywords. "
+    "Use the matching packageId. Never guess IDs or repository URLs. A cache miss only describes the local cache. "
+    "For unity_package_install_plan use the exact packageId, configured sources (omit repository) and "
+    "preferredManager=vrc-get when available. In Full Permission, an authorized missing VRChat Curated dependency "
+    "can go directly to unity_package_install_request once identified. In other modes follow the approval receipt."
 )
 RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     _UNITY_SCOPE

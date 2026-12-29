@@ -55,6 +55,7 @@ def register_avatar_workflows(
     gesture_manager_status_sync,
     optimization,
     package_install_workflows,
+    package_search,
     recheck_interrupted_apply_recovery,
     shader_vision_protection,
     wardrobe_outfit_workflows,
@@ -256,6 +257,14 @@ def register_avatar_workflows(
     registry.register_tool("vrcforge_preview_manage_fx_animator", "When to use: preview one edit or an atomic ordered batch on the exact controllerPath, or omit controllerPath to use the Avatar FX controller when available. Single ensure_layer creates only that layer; single ensure_state can create a missing layer and state. Batch mode requires an existing controllerPath and existing unambiguous layers. A single state edit returns stateChange.before/after; compare expectedSpeed for a pre-write speed check. When NOT to use: do not treat this preview as write approval or infer prior state from requested values. Negative example: a changed controller requires a new preview.", "plan/preview", lambda params: unity_animation.manage_fx_animator_sync(params, preview=True), write=False, preview_for="vrcforge_manage_fx_animator")
     registry.register_tool("vrcforge_preview_restore_backup", "Preview which files a safe backup restore would overwrite, without writing.", "plan/preview", unity_backup.preview_safe_backup_restore_sync, write=False)
     registry.register_tool("vrcforge_scan_avatar_performance", "When to use: read SDK ratings for the loaded avatar and chosen PC or mobile limits. When NOT to use: do not infer final build performance. Negative example: a missing rating is not a pass.", "read/debug", unity_backup.scan_avatar_performance_sync, write=False)
+    registry.register_tool(
+        "vrcforge_package_search",
+        "when-to-use: search cached VPM repositories by display name, package ID or description with vrc-get. "
+        "If the ID is uncertain, search before planning or requesting an install and use the matching packageId. "
+        "when-NOT-to-use: do not use this offline lookup to install packages or check installed versions. "
+        "Negative example: no cached match does not establish that a package is unavailable online.",
+        "read/debug", package_search, write=False,
+    )
     registry.register_tool("vrcforge_package_manager_status", "when-to-use: inspect VPM tools, installed packages, or an active install on this project. packageProgress reports the phase, package names, completed/total packages and observed bytes when available. when-NOT-to-use: do not start an install here or treat a download as proof of installation.", "read/debug", package_install_workflows.package_manager_status, write=False)
     registry.register_tool(
         "vrcforge_external_tool_blocks",

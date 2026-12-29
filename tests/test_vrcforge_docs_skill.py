@@ -56,6 +56,7 @@ def test_internal_load_is_agentic_without_automatic_diagnosis(docs_profile, monk
     )
     assert loop.skill_policy_block_reason("vrcforge_execute_shell") == ""
     assert loop.skill_policy_block_reason("vrcforge_shell_process") == ""
+    assert loop.skill_policy_block_reason("vrcforge_package_search") == ""
 
 
 def test_internal_docs_and_guide_are_discoverable_from_application_source(docs_profile):
@@ -108,7 +109,7 @@ def test_connection_guide_can_open_the_selected_project_and_complete_a_repair(do
     opening = next(step for step in flow["steps"] if step["id"] == "open_project")
     assert opening.get("writeTool") == "vrcforge_open_unity_project"
     assert not opening.get("requiresUserAction")
-    for tool in (opening["writeTool"], "vrcforge_read_text_file", "vrcforge_package_install_request"):
+    for tool in (opening["writeTool"], "vrcforge_read_text_file", "vrcforge_package_search", "vrcforge_package_install_request"):
         assert loop.skill_policy_block_reason(tool) == ""
     assert "successful_avatar_read" not in flow["completionRequires"]
 

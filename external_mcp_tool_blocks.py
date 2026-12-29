@@ -3,6 +3,7 @@ from __future__ import annotations
 
 
 from backend.unity.udon_contract import PREVIEWS as UDON_PREVIEWS
+from package_input_schemas import VPM_LOOKUP_TOOLS
 
 EXTERNAL_MCP_DEFAULT_TOOL_BLOCK = "core"
 
@@ -78,9 +79,8 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_search_text",
             "vrcforge_diagnose_package_install_errors",
             "vrcforge_core_upgrade_status",
-            "vrcforge_package_install_plan",
+            *VPM_LOOKUP_TOOLS,
             "vrcforge_get_lightmap_bake_status",
-            "vrcforge_package_manager_status",
             "vrcforge_inspect_editor_capabilities",
             "vrcforge_inspect_editor_ui",
             "vrcforge_inspect_unity_editor_dialogs",

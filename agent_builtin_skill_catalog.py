@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from avatar_composition_workflow_skills import AVATAR_COMPOSITION_WORKFLOW_SKILLS
+from package_input_schemas import VPM_LOOKUP_TOOLS
 from optimization_service import (
     OPTIMIZATION_GATEWAY_TOOL_NAMES,
     OPTIMIZATION_TOOL_DEFINITIONS,
@@ -242,6 +243,13 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
         "outputs": ["VRChat SDK performance rank per category plus raw statistics."],
         "sideEffects": "writes artifact JSON only",
         "tags": ["performance", "scan"],
+    },
+    "vrcforge_package_search": {
+        "title": "VPM Package Search",
+        "inputs": ["Display name, package ID, or description text."],
+        "outputs": ["Matching package IDs and versions from the configured VPM repository caches."],
+        "sideEffects": "none",
+        "tags": ["package", "vpm", "search"],
     },
     "vrcforge_package_manager_status": {
         "title": "VPM Package Manager Status",
@@ -1009,8 +1017,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
             *OPTIMIZATION_GATEWAY_TOOL_NAMES,
             *STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES,
             "vrcforge_scan_thry_avatar_performance",
-            "vrcforge_package_manager_status",
-            "vrcforge_package_install_plan",
+            *VPM_LOOKUP_TOOLS,
             "vrcforge_package_install_request",
             "vrcforge_diagnose_package_install_errors",
             "vrcforge_request_apply",
@@ -1487,18 +1494,17 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
     {
         "name": "package-maintenance",
         "title": "Package Maintenance",
-        "description": "Detect ALCOM/VCC/vpm/vrc-get, explain package/plugin install failures, plan dependency installs, and request supervised package installs.",
+        "description": "Find VPM package IDs, detect ALCOM/VCC/vpm/vrc-get, diagnose package errors, and plan or request supervised installs.",
         "category": "package",
         "permissionMode": "approval_required",
         "riskLevel": "medium",
-        "whenToUse": "install package, vpm, vrc-get, alcom, vcc, add optimizer dependency, add modular avatar, add vrcfury",
-        "inputs": ["Unity project path and VPM package id."],
-        "outputs": ["Package manager status, install strategy, approval request, diagnostics, and post-install result."],
+        "whenToUse": "search or install packages, vpm, vrc-get, alcom, vcc, add optimizer dependency, add modular avatar, add vrcfury",
+        "inputs": ["Search text, or a Unity project path and exact VPM package ID for installation."],
+        "outputs": ["Matching package IDs, package manager status, install strategy, approval request, diagnostics, and post-install result."],
         "sideEffects": "can modify the project VPM manifest and Packages after approval/checkpoint through a supported package manager",
         "backupRestore": "requires VRCForge checkpoint before approved package-manager writes",
         "allowedTools": [
-            "vrcforge_package_manager_status",
-            "vrcforge_package_install_plan",
+            *VPM_LOOKUP_TOOLS,
             "vrcforge_package_install_request",
             "vrcforge_diagnose_package_install_errors",
             "vrcforge_scan_modular_avatar",

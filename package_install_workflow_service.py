@@ -1218,7 +1218,7 @@ def _vpm_process_env(
     return env
 
 
-def _run_vpm_process(
+def run_vpm_process(
     runner: RunBoundedProcessPort,
     process_environment: Callable[[], Mapping[str, str]],
     creationflags: int,
@@ -1414,7 +1414,7 @@ class VpmPackageInstallPreparer:
         package_id: str,
     ) -> tuple[str, dict[str, Any]]:
         cwd = str(Path(cli_path).parent)
-        version = _run_vpm_process(
+        version = run_vpm_process(
             self._ports.run_probe_process,
             self._ports.process_environment,
             self._ports.creationflags,
@@ -1424,7 +1424,7 @@ class VpmPackageInstallPreparer:
         )
         if version.returncode != 0:
             raise RuntimeError("Selected VPM CLI version probe failed.")
-        info = _run_vpm_process(
+        info = run_vpm_process(
             self._ports.run_probe_process,
             self._ports.process_environment,
             self._ports.creationflags,
@@ -1738,7 +1738,7 @@ class VpmPackageInstallExecutor:
             )
             if self._ports.progress_for:
                 progress.start([f"{package_id}@{package_version}"], self._ports.progress_for(project_path))
-            proc = _run_vpm_process(
+            proc = run_vpm_process(
                 self._ports.run_install_process,
                 self._ports.process_environment,
                 self._ports.creationflags,

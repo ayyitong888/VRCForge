@@ -50,6 +50,7 @@ allowed-tools:
   - vrcforge_invoke_user_unity_tool
   - vrcforge_refresh_asset_database
   - vrcforge_package_manager_status
+  - vrcforge_package_search
   - vrcforge_package_install_plan
   - vrcforge_package_install_request
   - vrcforge_install_vpm_package

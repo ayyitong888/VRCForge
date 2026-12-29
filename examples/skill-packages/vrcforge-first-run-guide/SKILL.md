@@ -49,6 +49,7 @@ allowed-tools:
   - vrcforge_refresh_asset_database
   - vrcforge_exit_skill
   - vrcforge_package_manager_status
+  - vrcforge_package_search
   - vrcforge_package_install_plan
   - vrcforge_package_install_request
   - vrcforge_install_vpm_package
