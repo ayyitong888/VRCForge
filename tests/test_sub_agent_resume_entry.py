@@ -135,16 +135,24 @@ class NativeResumeToolModel:
         self.requests.append(request)
         messages = self._messages(request)
         wire = json.dumps(messages, ensure_ascii=False)
-        if "CHILD_RESUME_TASK_SENTINEL" in wire:
+        if "PARENT_RESUME_TOOL_SENTINEL" not in wire:
+            assert "CHILD_RESUME_TASK_SENTINEL" in wire
             receipt = {"role": "assistant", "content": "Resumed child report from saved history."}
-        elif "PARENT_RESUME_TOOL_SENTINEL" in wire and not self.resume_tool_called:
+        elif not self.resume_tool_called:
             self.resume_tool_called = True
             receipt = call("native-resume-call", "vrcforge_resume_subagent", {
                 "taskId": self.source_task_id, "thinkingLevel": "low",
                 "task": "CHILD_RESUME_TASK_SENTINEL continue the same child.",
             })
-        else:
+        elif "Resumed child report from saved history." in wire:
             receipt = {"role": "assistant", "content": "Parent received the resumed child report."}
+        else:
+            launch = next(m for m in messages if m.get("tool_call_id") == "native-resume-call")
+            observation = json.loads(launch["content"])["observations"][0]["observation"]
+            evidence, _ = json.JSONDecoder().raw_decode(observation.split("structuredEvidence=", 1)[1])
+            receipt = call("read-resumed", "vrcforge_read_subagent", {
+                "taskId": evidence["data"]["taskId"], "waitSeconds": 4,
+            })
         return PlannerModelResult(
             "", assistant_message=receipt,
             finish_reason="tool_calls" if receipt.get("tool_calls") else "stop",
@@ -188,6 +196,8 @@ def test_native_resume_uses_explicit_task_without_advertising_prior_inquiries(tm
         server.SUB_AGENT_ACTIONS.resume,
         effect="session",
     )
+    gateway.register_tool("vrcforge_read_subagent", "Read the resumed task.", "read/debug",
+                          server.SUB_AGENT_ACTIONS.read, write=False)
     old_gateway = server.AGENT_GATEWAY
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
@@ -222,6 +232,10 @@ def test_native_resume_uses_explicit_task_without_advertising_prior_inquiries(tm
         assert parent_result["sessionId"] == "parent-session"
         assert parent_result["planMode"] is plan_mode
         assert parent_result["plan"]["nextStep"] == "done"
+        assert parent_result["plan"]["reply"] == "Parent received the resumed child report."
+        launch, finding = parent_result["plan"]["task"]["actions"]
+        assert launch["completionReadActionId"] == finding["actionId"]
+        assert finding["childReceipt"] == {"taskId": resumed_task["id"], "status": "completed"}
         assert resumed_task["parentClientTurnId"] == "parent-resume-turn"
         report = service.read_background_task(resumed_task["id"], session_id="parent-session", project_path=str(tmp_path))
         assert report["status"] == "completed" and "Resumed child report" in report["summary"]

@@ -267,6 +267,8 @@ def native_incomplete_reply_reason(
     missing_goal_receipt=False, visual_feedback=(), standalone_answer=False, has_steps=False, unfinished_todos=(),
 ) -> str:
     """Return the outstanding requirement for a premature native final."""
+    if ensure_dict(assessment.get("completionGate")).get("reason") == "child_result_missing":
+        return "child_result_missing"
     if not native_binding or plan.get("outputTruncation"):
         return ""
     if any(plan.get(key) for key in ("shellNeeded", "writeNeeded", "skillNeeded")):

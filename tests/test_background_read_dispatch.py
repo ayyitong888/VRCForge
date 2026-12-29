@@ -106,6 +106,11 @@ def test_main_progresses_during_read_and_consumes_one_result(tmp_path, ending):
         assert result["plan"]["nextStep"] == ("cancelled" if ending.startswith("stop") else "done"), result["plan"]
         if not ending.startswith("stop"):
             assert "DISTINCT_CHILD_FINDING" in reports[-1]
+            actions = result["plan"]["task"]["actions"]
+            finding, = [row for row in actions if row["tool"] == "vrcforge_read_subagent"]
+            assert actions[0]["completionReadActionId"] == finding["actionId"]
+            assert finding["childReceipt"] == {"taskId": task_id(), "status": "completed"}
+            assert finding["actionId"] in reports[-1]
             if ending == "notify":
                 assert "no new user authorization" in reports[-1]
             assert len(model.requests) == (4 if ending == "read" else 3)

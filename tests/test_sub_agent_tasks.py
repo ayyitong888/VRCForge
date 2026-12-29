@@ -247,6 +247,10 @@ def test_background_read_requires_explicit_keepalive_for_resume(tmp_path):
 
     one_shot = completed(False)
     assert one_shot["canResume"] is False
+    report = registry.read_background_task(
+        one_shot["id"], session_id="parent-session", project_path=str(tmp_path / "project"),
+    )
+    assert report["status"] == "completed" and not report["summary"]
     assert registry.resume_task(one_shot["id"], task="Continue a one-shot task.")["ok"] is False
     assert completed(True)["canResume"] is True
 

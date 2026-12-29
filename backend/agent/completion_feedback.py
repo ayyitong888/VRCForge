@@ -142,6 +142,42 @@ def unresolved_observation(action, requirements, matched):
     return False
 
 
+def running_plan(gated, running, child_pending, snapshot):
+    """Only foreground operations own a blocking wait."""
+    if all(action.get("runtimeStatus") == "polling" for action in running):
+        action = running[0]
+        outcome = action.get("outcome") or {}
+        job_id = outcome.get("jobId")
+        route = outcome.get("nextAction")
+        target = job_id or action.get("_conversationFollowup")
+        if isinstance(route, Mapping) and isinstance(route.get("arguments"), Mapping):
+            routed_id = route["arguments"].get("jobId") or route["arguments"].get("job_id")
+            if not job_id or routed_id == job_id:
+                target = route
+        if target:
+            return {
+                **gated,
+                "businessStatus": {"code": "tool_poll_required", "message": "正在等待原作业的最终结果。",
+                                   "pollTarget": target},
+                "continueLoop": False, "nextStep": "paused", "reason": "tool_poll_required",
+                "completionGate": {"status": "pending", "reason": "tool_poll_required", "pollTarget": target},
+                "task": {**snapshot, "status": "paused"},
+            }
+    reason = "sub_agent_pending" if child_pending else "action_not_terminal"
+    return {
+        **gated,
+        "continueLoop": False,
+        "nextStep": "waiting_for_tool",
+        "reason": reason,
+        "businessStatus": {
+            "code": reason,
+            **({} if child_pending else {"message": "Waiting for the tool result."}),
+        },
+        "completionGate": {"status": "running", "reason": reason},
+        "task": snapshot,
+    }
+
+
 def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_writes, visual_feedback,
                unfinished_todos=()):
     """Send missing selectors back as data. They confer no permission to execute."""
@@ -157,6 +193,13 @@ def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_w
     if conflicting_writes:
         guidance["outstandingWrites"] = conflicting_writes
         issues = conflicting_writes
+    elif reason == "child_result_missing":
+        guidance["child"] = assessment["completionGate"]["child"]
+        guidance["instruction"] += (
+            " A dispatch or status check does not establish findings. Cite the delivered report actionId or "
+            "independent proof. Continue other work first. If still dependent, use read_subagent with a bounded "
+            "wait for the existing task. Report incomplete coverage honestly."
+        )
     elif reason == "unfinished_task_todos":
         guidance["instruction"] += (
             " Resume the original objective with the user's decisions. Continue the remaining authorized work. "

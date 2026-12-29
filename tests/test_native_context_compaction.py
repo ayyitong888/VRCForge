@@ -356,6 +356,26 @@ def test_bound_session_receives_queue_only_relay_once_per_delivery_after_restart
                                        input_id=first["clientTurnId"]) is None
 
 
+def test_compaction_keeps_fresh_child_receipts_as_data_until_the_parent_can_read_them():
+    state, planner, model, turn = fixture(Compactor())
+    turn.queue_steers([{"inputId": "subagent-result:old", "message": "Earlier delivery"}])
+    turn.settle()
+    state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Checked."})
+    deliveries = [
+        {"inputId": "subagent-result:" + key, "message": json.dumps({"actionId": key, "summary": "Finding"})}
+        for key in ("report-a", "report-b")
+    ]
+    turn.queue_steers(deliveries)
+    turn.settle()
+    plan(planner, turn)
+
+    assert turn.compaction["applied"] is True
+    reports = [m for m in model.requests[-1]["messages"] if "Finding" in str(m["content"])]
+    assert [m["content"] for m in reports] == [RuntimeInputSource.RUNTIME.model_text(r["message"]) for r in deliveries]
+    assert all(m["role"] == "system" for m in reports)
+    assert "Earlier delivery" not in json.dumps(model.requests[-1]["messages"])
+
+
 def test_child_materials_are_read_as_quoted_data_on_both_planner_paths():
     _state, planner, model, turn = fixture(prior=False, limit=100_000)
     observe = {"turn": {"childSelectedMaterials": [{"name": "selected package evidence"}]}}

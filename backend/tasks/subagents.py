@@ -167,11 +167,15 @@ class SubAgentTaskReads:
                 return {"ok": False, "error": "Background task was not found."}
             result = task.result if isinstance(task.result, dict) else {}
             planner_evidence = result.get("plannerEvidence")
+            # The display summary may describe only the worker's lifecycle.
+            summary = task.summary
+            if task.status == "completed":
+                summary = result.get("summaryText") or result.get("finalReport") or ""
             return {
                 "ok": True,
                 "taskId": task.id,
                 "status": task.status,
-                "summary": redact_persistence_text(task.summary)[:1000],
+                "summary": redact_persistence_text(str(summary))[:1000],
                 "plannerEvidence": copy.deepcopy(planner_evidence) if isinstance(planner_evidence, dict) else {},
                 "error": redact_persistence_text(task.error)[:500],
                 "errorCode": task.error_code,
@@ -319,7 +323,13 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
                       and not plan.get("scopeDenied") and not gate and claim_satisfied
                       and (not failure or settled_worker))
     if report.strip() and (ordinary_final or reported_reads):
-        return {"ok": True, "status": "completed", "finalReport": report, "summaryText": report[:1000]}
+        result = {"ok": True, "status": "completed", "finalReport": report, "summaryText": report[:1000]}
+        if not claim_satisfied:
+            result["evidenceCoverage"] = {
+                "sourceIncomplete": True,
+                "reason": "completion_claim_unsatisfied",
+            }
+        return result
 
     error = str(issue_description(notice) or notice.get("message") or gate.get("why") or failure.get("error")
                 or ("The child submitted a report without confirming completion." if report.strip() else "")

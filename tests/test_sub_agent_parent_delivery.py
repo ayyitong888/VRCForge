@@ -16,7 +16,7 @@ from sub_agent_collaboration_service import (
     SubAgentCollaborationService,
     SubAgentExecutionPorts,
 )
-from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
+from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles, run_readonly_llm_agent
 from tests.test_native_runtime_gateway import call, setup_gateway
 from backend.tasks.subagents import child_terminal_result
 
@@ -52,6 +52,35 @@ def test_unsatisfied_child_completion_claim_returns_report_for_parent_review():
     reported_read = child_terminal_result(raw, plan, "failed", execution_worker=False)
     assert reported_read["status"] == "completed"
     assert reported_read["finalReport"] == report
+    assert reported_read["evidenceCoverage"] == {
+        "sourceIncomplete": True,
+        "reason": "completion_claim_unsatisfied",
+    }
+
+    class RuntimeGateway:
+        def run_sub_agent_llm(self, **_kwargs):
+            return {**reported_read, "stepCount": len(raw["steps"]), "rawResult": raw}
+
+    projected = run_readonly_llm_agent(
+        RuntimeGateway(), {"task": "Review the child report", "childSessionId": "coverage-child", "tools": []},
+        threading.Event(),
+    )
+    assert projected["status"] == "completed"
+    assert projected["finalReport"] == report
+    assert projected["plannerEvidence"]["evidenceCoverage"] == reported_read["evidenceCoverage"]
+
+    complete = child_terminal_result(
+        raw, {**plan, "completionClaim": {"satisfied": True}}, "completed", execution_worker=False,
+    )
+    assert complete["status"] == "completed"
+    assert complete["finalReport"] == report
+    assert "evidenceCoverage" not in complete
+
+    empty = child_terminal_result(raw, {**plan, "reply": ""}, "failed", execution_worker=False)
+    assert empty["ok"] is False
+    assert empty["status"] == "failed"
+    assert empty["finalReport"] == ""
+    assert "evidenceCoverage" not in empty
 
 
 class ParentChildFixtureModel:
@@ -381,7 +410,8 @@ def test_fastapi_stop_cancels_background_child_and_preserves_history(tmp_path, m
         call("delegated-read", "vrcforge_delegate_subagent", {
             "role": "llm_readonly", "task": "Inspect the fixture.",
         }),
-        {"role": "assistant", "content": "A distinct parent turn finished."},
+        call("parent-read", "vrcforge_read_text_file", {"path": "independent.txt"}),
+        {"role": "assistant", "content": "The independent local read finished."},
         {"role": "assistant", "content": "A distinct later turn finished after Stop."},
     ])
     child_started = threading.Event()
@@ -428,9 +458,11 @@ def test_fastapi_stop_cancels_background_child_and_preserves_history(tmp_path, m
     )
     try:
         parent = gateway.turns.run_turn({
-            "sessionId": "parent", "clientTurnId": "original", "message": "Delegate a read.",
+            "sessionId": "parent", "clientTurnId": "original",
+            "message": "Start an optional investigation and report the independent local read.",
         })
         assert parent["plan"]["nextStep"] == "done"
+        assert parent["steps"][-1]["tool"] == "vrcforge_read_text_file"
         assert child_started.wait(5)
         task_id, = [task["id"] for task in registry.list_tasks()["tasks"]]
         worker_thread = registry._threads[task_id]
