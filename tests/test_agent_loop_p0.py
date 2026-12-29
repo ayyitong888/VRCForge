@@ -2368,7 +2368,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         planner_prompts: list[str] = []
         created_params: list[dict] = []
         delegate_arguments = {
-            "role": "project_index_review",
+            "role": "llm_worker",
             "task": "find relevant prefabs",
             "displayName": "Manuka",
         }
@@ -2436,6 +2436,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "model": "fixture",
                     "session_id": "sub-agent-owner-session",
                     "client_turn_id": "sub-agent-owner-turn",
+                    "agentMode": "orchestrator",
                 }
             )
             self.assertEqual(initial["plan"]["nextStep"], "waiting_for_tool")
@@ -2450,7 +2451,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                         "ok": True,
                         "summaryText": "found three relevant prefabs",
                         "plannerEvidence": {
-                            "role": "project_index_review",
+                            "role": "llm_worker",
                             "prefabCandidateCount": 3,
                             "summary": "candidate-marker-73",
                         },

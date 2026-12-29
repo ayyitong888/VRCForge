@@ -3,36 +3,98 @@ from __future__ import annotations
 
 import json
 
-from agent_task_loop import SUB_AGENT_TASK_TOOLS
+from agent_tool_result_contract import normalize_agent_tool_result
 from backend.common.values import ensure_dict, summarize_text
 
 
+SUB_AGENT_TASK_TOOLS = frozenset({"vrcforge_delegate_subagent", "vrcforge_resume_subagent"})
+READ = "vrcforge_read_subagent"
 _TERMINAL_CHILD_STATUSES = frozenset({"completed", "failed", "paused", "interrupted"})
 _PENDING_CHILD_DELIVERY = frozenset({"pending", "dispatching"})
 PENDING_READ = frozenset({"queued", "running", "cancelling"})
 
 
-def track(pending, tool, payload):
-    if tool not in SUB_AGENT_TASK_TOOLS and tool != "vrcforge_read_subagent":
+def observe(actions, record, payload, arguments):
+    """A successful control operation is distinct from the finding it requested."""
+    tool = record["tool"]
+    if tool not in SUB_AGENT_TASK_TOOLS and tool != READ:
         return
-    receipt = ensure_dict(payload.get("result"))
-    if not (task_id := receipt.get("taskId")):
+    payload = ensure_dict(payload)
+    receipt = ensure_dict(payload.get("result")) or payload
+    task_id = receipt.get("taskId") or ensure_dict(receipt.get("task")).get("id")
+    if tool in SUB_AGENT_TASK_TOOLS:
+        if record["status"] == "completed":
+            record["childReceipt"] = {"taskId": task_id, "status": "dispatched"}
         return
-    if tool in SUB_AGENT_TASK_TOOLS and receipt.get("background"):
+    status = receipt.get("status")
+    expected = ensure_dict(arguments).get("taskId")
+    if not task_id or task_id != expected or receipt.get("ok") is not True:
+        status = "unavailable"
+    elif status == "completed":
+        coverage = ensure_dict(ensure_dict(receipt.get("plannerEvidence")).get("evidenceCoverage"))
+        if coverage.get("sourceIncomplete") or not str(receipt.get("summary") or "").strip():
+            status = "partial"
+    record["childReceipt"] = {"taskId": expected, "status": status}
+    if status in PENDING_READ or not expected:
+        return
+    for prior in actions.values():
+        if (prior.get("tool") in SUB_AGENT_TASK_TOOLS
+                and ensure_dict(prior.get("childReceipt")).get("taskId") == expected):
+            previous = actions.get(prior.get("completionReadActionId"), {})
+            if previous.get("childReceipt", {}).get("status") != "completed":
+                prior["completionReadActionId"] = record["actionId"]
+
+
+def missing_evidence(actions, claim, confirmed):
+    """Reject cited control receipts, without waiting for unrelated investigations."""
+    claim = ensure_dict(claim)
+    if claim.get("satisfied") is False:
+        return None
+    controls = [row for row in actions if row.get("childReceipt") and not confirmed(row)]
+    if not controls:
+        return None
+    cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids") or []
+    invalid = next((row for row in controls if row["actionId"] in cited), None)
+    if invalid is None and any(
+        confirmed(row) and not row["tool"].startswith("vrcforge_progress_")
+        and (not cited or row["actionId"] in cited) for row in actions
+    ):
+        return None
+    control = invalid or controls[-1]
+    return {**control["childReceipt"], "actionId": control["actionId"],
+            "completionReadActionId": control.get("completionReadActionId")}
+
+
+def pending_reads(actions):
+    return {row["childReceipt"]["taskId"] for row in actions
+            if row.get("tool") in SUB_AGENT_TASK_TOOLS and row.get("childReceipt", {}).get("taskId")
+            and not row.get("completionReadActionId")}
+
+
+def track(pending, action):
+    receipt = action.get("childReceipt")
+    if not receipt or not (task_id := receipt.get("taskId")):
+        return
+    if receipt["status"] == "dispatched":
         pending.add(task_id)
-    elif tool == "vrcforge_read_subagent" and receipt.get("status") not in PENDING_READ:
+    elif receipt["status"] not in PENDING_READ:
         pending.discard(task_id)
 
 
-def drain(pending, read, session_id, project_root):
+def drain(pending, task_loop, read, session_id, project_root):
     """Surface only this turn's completed inquiries as runtime data, once."""
     for task_id in sorted(pending):
         report = read(task_id, session_id=session_id, project_path=project_root)
         if report.get("status") in PENDING_READ:
             continue
+        action = task_loop.record_action(
+            kind="skill", tool=READ, arguments={"taskId": task_id}, raw_result=report,
+            outcome=normalize_agent_tool_result(report, fallback_summary="Background inquiry", write=False),
+        )
         pending.remove(task_id)
         yield {"inputId": "subagent-result:" + task_id,
-               "message": json.dumps(report, ensure_ascii=False, separators=(",", ":"))}
+               "message": json.dumps({**report, "actionId": action["actionId"]},
+                                     ensure_ascii=False, separators=(",", ":"))}
 
 
 def restore_child(action, session_id, get_task, runs):

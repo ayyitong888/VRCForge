@@ -200,14 +200,13 @@ _UNITY_WORKFLOW = (
     "preferredManager=vrc-get when available. In Full Permission, an authorized missing VRChat Curated dependency "
     "can go directly to unity_package_install_request once identified. In other modes follow the approval receipt."
 )
-RUNTIME_SCOPE_UNITY_INSTRUCTION = (
-    _UNITY_SCOPE
-    + "Prefer doing the work yourself with your own tools: keep primary edits, approvals, and user checks in the main chat. "
-    "Multi-step work or bulky receipts is not a reason to spawn a sub-agent—each spawn starts cold and loses context. "
-    "Delegate only bounded read-only work where you need only the conclusions (next-step prep, parallel docs/source lookup, or independent checks). "
-    "Never hand sequential production phases to a sub-agent; resume one only for the exact same open read-only inquiry. "
-    + _UNITY_WORKFLOW
+_PARALLEL_READS = (
+    "Proactively use delegate_subagent when available for independent read-only inquiries that can inform later decisions. "
+    "Choose stable sources. Ask for findings, supporting evidence and gaps. Dispatch alongside your next independent "
+    "local action in the same batch. Keep critical work, edits, approvals and user checks local. "
+    "Continue without polling or duplicating work. Wait only when progress depends on a missing result. "
 )
+RUNTIME_SCOPE_UNITY_INSTRUCTION = _UNITY_SCOPE + _PARALLEL_READS + _UNITY_WORKFLOW
 _ORCHESTRATOR_UNITY_SCOPE = (
     _UNITY_SCOPE
     + "When available, actively use delegate_subagent for distinct independent outcomes in multi-step Unity work. "
@@ -230,8 +229,8 @@ RUNTIME_UNITY_CORE_SETUP_INSTRUCTION = (
 )
 RUNTIME_SCOPE_GENERAL_INSTRUCTION = (
     "This is a general-purpose local Agent turn with no Unity project bound. "
-    "Handle work directly by default; delegate only bounded read-only research or an independent second opinion, not ordinary multi-step work. "
-    "Use bounded read-only list/read/find/search tools for filesystem evidence and Shell for commands, scripts, or processes. "
+    + _PARALLEL_READS
+    + "Use bounded read-only list/read/find/search tools for filesystem evidence and Shell for commands, scripts, or processes. "
     "A directory listing locates evidence; read relevant contents to explain a mechanism. "
     "Host project setup tools can inspect local templates, plan creation, and create, register or select a project here. "
     "Live Unity Editor and avatar operations require a bound project conversation."
@@ -274,7 +273,7 @@ RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION = (
 )
 RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
     "Completion contract: after tools, use action=reply with completion_claim.satisfied=true only for verified requested outcomes. "
-    "Do not use action=reply merely because a tool returned a start/dispatch receipt if the requested outcome is still pending. "
+    "A launch or pending status proves no outcome. For delegated reads cite the delivered report actionId and respect coverage gaps. "
     f"Follow this reply format. {REPLY_FORMAT_DESCRIPTION} "
     "Cite the completed actionIds that establish the requested outcomes in completion_claim.evidence_action_ids. "
     "For questionTask, recover remaining outcomes from the objective, related prior answers and latest user direction. "

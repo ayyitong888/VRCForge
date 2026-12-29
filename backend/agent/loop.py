@@ -993,12 +993,12 @@ def run_turn_body(
             "runtimeTaskId": continuation_context.get("taskId"),
         }
 
-    pending_reads: set[str] = set()
+    pending_reads = task_loop.pending_child_reads()
 
     def drain_inputs(*, take_siblings: bool) -> list[dict[str, Any]]:
         items = self.steering._drain_runtime_steers(session_id, turn_id, client_turn_id)
-        if take_siblings and self.read_background_task:
-            items.extend(child_results.drain(pending_reads, self.read_background_task, session_id, project_root))
+        if take_siblings and pending_reads and self.read_background_task:
+            items.extend(child_results.drain(pending_reads, task_loop, self.read_background_task, session_id, project_root))
         if take_siblings and (answer_owner or returning_parent):
             items.extend(self.questions.claim_related_answers(
                 answer_owner or "", parent=returning_parent, session_id=session_id, project_root=project_root,
@@ -1383,7 +1383,7 @@ def run_turn_body(
                     break
             # Pick up inputs that arrived during the tool batch before sampling again.
             clock.mark("ready.budget")
-            if step_index > 0 or answer_owner or returning_parent:
+            if step_index > 0 or answer_owner or returning_parent or pending_reads:
                 steer_inputs = drain_inputs(take_siblings=not native_turn.has_queued_calls)
                 if steer_inputs:
                     record_consumed_steers(steer_inputs)
@@ -2447,7 +2447,6 @@ def run_turn_body(
                         self.cancellation.cancel_runtime_subagents(**stop.identity)
                     last_plan = runtime_stop.cancelled_runtime_plan()
                     break
-                child_results.track(pending_reads, step_tool, step_payload)
                 if dispatched.unconfirmed:
                     last_plan = settlement.observation_unconfirmed(plan, "tool_observation_unavailable", tool_wait_target)
                     break
@@ -2576,6 +2575,7 @@ def run_turn_body(
                         if ordinary_native_read and task_record_tool == step_tool else None
                     ),
                 )
+                child_results.track(pending_reads, task_action)
                 if not task_record_tool.startswith("vrcforge_progress_") and action_outcome.get("status") != "not_executed":
                     substantive_progress = True
                 step_payload["outcome"] = task_action["outcome"]
@@ -2846,10 +2846,10 @@ def run_turn_body(
             if (
                 str(plan.get("planner") or "").strip().casefold() != "llm"
                 and plan.get("continueLoop") is not True
-                and task_action.get("status") == "completed"
+                and task_action.get("actionId") in (completed_ids := task_loop.completed_action_ids())
             ):
                 plan["completionSatisfied"] = True
-                plan["completionActionIds"] = task_loop.completed_action_ids()
+                plan["completionActionIds"] = completed_ids
 
             step_approval = str(
                 step_payload.get("approval_id") or step_payload.get("approvalId") or ""

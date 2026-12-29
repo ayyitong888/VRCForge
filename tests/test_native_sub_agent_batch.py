@@ -303,7 +303,19 @@ def test_native_execute_keeps_main_write_approved_while_read_runs(tmp_path, monk
     batch["tool_calls"].extend(call("main-write", "fixture_write", {
         "projectRoot": str(project), "value": "approval required",
     })["tool_calls"])
-    gateway, model, writes = _write_gateway_for_mode(tmp_path, [batch, finish])
+    def finish_after_approval(request):
+        messages = request["messages"]
+        report, = [m["content"] for m in messages
+                   if m["role"] == "system" and "Background package finding." in m["content"]]
+        finding = json.loads(json.loads(report.partition(": ")[2])["text"])
+        written = next(m for m in messages if m.get("tool_call_id") == "main-write")
+        write_id = json.loads(written["content"])["observations"][0]["actionId"]
+        return call("final", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "Inspected and applied.",
+            "completion_claim": {"satisfied": True, "evidence_action_ids": [finding["actionId"], write_id]},
+        })
+
+    gateway, model, writes = _write_gateway_for_mode(tmp_path, [batch, finish_after_approval])
     _set_mode(gateway, "approval")
     if failed_binding:
         binding_error = "VRCForge MCP Core is installed but not ready in the selected Unity project; its runtime descriptor is missing."
@@ -387,6 +399,11 @@ def test_native_execute_keeps_main_write_approved_while_read_runs(tmp_path, monk
         assert applied["status"] == "done"
         resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
         assert resumed["plan"]["nextStep"] == "done"
+        actions = resumed["plan"]["task"]["actions"]
+        finding, = [row for row in actions if row["tool"] == "vrcforge_read_subagent"]
+        launch = next(row for row in actions if row["tool"] == "vrcforge_delegate_subagent")
+        assert launch["completionReadActionId"] == finding["actionId"]
+        assert finding["childReceipt"] == {"taskId": task["id"], "status": "completed"}
         assert len(model.requests) == 2 and len(writes) == 1
     finally:
         release.set()

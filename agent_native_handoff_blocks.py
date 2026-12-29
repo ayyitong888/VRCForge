@@ -206,8 +206,16 @@ def project_handoff_blocks(
         return measure(json.dumps({"role": "user", "content": headers[message_id] + text}, ensure_ascii=False))
 
     costs = {message_id: user_cost(message_id, text) for message_id, text in originals}
+    # Inputs delivered after the last decision have not reached the model yet.
+    # Retain them in order as quoted runtime data, outside the task objectives.
+    incoming = set()
+    for index in range(len(messages) - 1, active, -1):
+        if messages[index]["role"] == "assistant":
+            break
+        if messages[index].get("runtimeInputSource") == RuntimeInputSource.RUNTIME:
+            incoming.add(index)
     used = sum(costs.values()) + sum(
-        measure(json.dumps(messages[index], ensure_ascii=False)) for index in policy_indices | task_indices
+        measure(json.dumps(messages[index], ensure_ascii=False)) for index in policy_indices | task_indices | incoming
     )
     if last_reply is not None:
         used += measure(json.dumps({"role": "assistant", "content": last_reply[1]}, ensure_ascii=False))
@@ -273,6 +281,8 @@ def project_handoff_blocks(
                               "handoffOmittedCallId": anchor})
         for index in range(pending_from, transaction_end):
             retain(index, messages[index])
+    for index in sorted(incoming):
+        retain(index, messages[index])
 
     return {
         "messages": projected,

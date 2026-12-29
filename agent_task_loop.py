@@ -45,7 +45,8 @@ from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
 from backend.agent.write_receipts import mapping_views as _mapping_views, observe_write, restored_failure
-from backend.agent import completion_feedback, import_receipts, menu_receipts, scene_save_receipts, unconfirmed
+from backend.agent import child_results, completion_feedback, import_receipts, menu_receipts, scene_save_receipts, unconfirmed
+from backend.agent.child_results import SUB_AGENT_TASK_TOOLS
 from backend.agent.shell_receipts import (
     finished_shell_failure, observe_process, pending_shell_approvals, record_process_exit, shell_not_executed,
 )
@@ -59,7 +60,6 @@ from request_usage_reconciliation import PROVIDER_TOKEN_FIELDS, usage_snapshot_s
 
 
 TASK_LOOP_SCHEMA = "vrcforge.agent_task_loop.v2"
-SUB_AGENT_TASK_TOOLS = frozenset({"vrcforge_delegate_subagent", "vrcforge_resume_subagent"})
 CONVERSATION_HANDOFF_TOOLS = frozenset({
     "vrcforge_create_conversation", "vrcforge_send_message", "vrcforge_followup_task",
 })
@@ -741,6 +741,8 @@ def _bounded_action(value: Mapping[str, Any]) -> dict[str, Any] | None:
         result["supersededBy"] = superseded_by
     if value.get("completionReadActionId"):
         result["completionReadActionId"] = _bounded_text(value["completionReadActionId"], 80)
+    if isinstance(value.get("childReceipt"), Mapping):
+        result["childReceipt"] = _bounded_contract_fact(value["childReceipt"])
     if value.get("continuedBy"):
         result["continuedBy"] = _bounded_text(value["continuedBy"], 80)
     if value.get("preProvider") is True:
@@ -2314,6 +2316,7 @@ class AgentTaskLoop:
                     and normcase(normpath(receipt["projectPath"])) == normcase(normpath(str(arguments.get("projectPath") or "")))
                     and (receipt.get("installedAt") or "") == (arguments.get("installedAt") or "")):
                 self._record_core_readiness(record, receipt)
+        child_results.observe(self._actions, record, raw_result, arguments)
         menu_receipts.record_invocation(record)
         if import_job or tool in {import_receipts.IMPORT, import_receipts.REFRESH}:
             views = () if import_job else _mapping_views(raw_result)
@@ -2521,6 +2524,9 @@ class AgentTaskLoop:
             "skillContext": dict(self._skill_context) or {"status": "inactive"},
         }
 
+    def pending_child_reads(self):
+        return child_results.pending_reads(self._actions.values())
+
     def completed_action_ids(self) -> list[str]:
         return [
             str(action.get("actionId") or "")
@@ -2532,6 +2538,8 @@ class AgentTaskLoop:
     def _action_completion_confirmed(action: Mapping[str, Any]) -> bool:
         if _status(action.get("status")) != "completed":
             return False
+        if receipt := action.get("childReceipt"):
+            return receipt["status"] == "completed"
         if action.get("kind") == "write":
             outcome = action.get("outcome") or {}
             if action.get("tool") == menu_receipts.TOOL and outcome.get("resultVerification") == "pending":
@@ -2549,8 +2557,13 @@ class AgentTaskLoop:
             return any(action["tool"] == requirement["tool"] and self._action_completion_confirmed(action)
                        and all((action["outcome"].get("coreReadyBinding") or {}).get(k) == v
                                for k, v in expected.items()) for action in candidates)
+        def verified(action):
+            if action.get("childReceipt") and action["tool"] in SUB_AGENT_TASK_TOOLS:
+                action = self._actions.get(action.get("completionReadActionId"), {})
+            return self._action_completion_confirmed(action)
+
         return any(
-            self._action_completion_confirmed(action)
+            verified(action)
             and (
                 (
                     str(requirement.get("kind") or "") == "action"
@@ -2719,7 +2732,7 @@ class AgentTaskLoop:
             status = "running"
         elif "failed" in statuses:
             status = "failed"
-        elif statuses == {"completed"} and not self.has_unmet_requirements():
+        elif statuses == {"completed"} and self.completed_action_ids() and not self.has_unmet_requirements():
             status = "completed"
         else:
             status = "planning"
@@ -3028,46 +3041,20 @@ class AgentTaskLoop:
                     return replacement
 
         if running:
-            if all(action.get("runtimeStatus") == "polling" for action in running):
-                action = running[0]
-                outcome = action.get("outcome") or {}
-                job_id = outcome.get("jobId")
-                route = outcome.get("nextAction")
-                target = job_id or action.get("_conversationFollowup")
-                if isinstance(route, Mapping) and isinstance(route.get("arguments"), Mapping):
-                    routed_id = route["arguments"].get("jobId") or route["arguments"].get("job_id")
-                    if not job_id or routed_id == job_id:
-                        target = route
-                if target:
-                    return {
-                        **gated,
-                        "businessStatus": {"code": "tool_poll_required", "message": "正在等待原作业的最终结果。",
-                                           "pollTarget": target},
-                        "continueLoop": False, "nextStep": "paused", "reason": "tool_poll_required",
-                        "completionGate": {"status": "pending", "reason": "tool_poll_required", "pollTarget": target},
-                        "task": self.snapshot("paused"),
-                    }
-            reason = "sub_agent_pending" if child_pending else "action_not_terminal"
-            return {
-                **gated,
-                "continueLoop": False,
-                "nextStep": "waiting_for_tool",
-                "reason": reason,
-                "businessStatus": {
-                    "code": reason,
-                    **({} if child_pending else {"message": "Waiting for the tool result."}),
-                },
-                "completionGate": {"status": "running", "reason": reason},
-                "task": self.snapshot(),
-            }
+            return completion_feedback.running_plan(gated, running, child_pending, self.snapshot())
 
         if reported_write:
             return {**gated, "nextStep": "paused", "continueLoop": False,
                     "completionGate": {"status": reported_write["status"], "reason": "unresolved_write"},
                     "task": self.snapshot("paused")}
 
-        gated["nextStep"] = "done"
         claim = gated.get("completionClaim") or gated.get("completion_claim")
+        if missing := child_results.missing_evidence(actions, claim, self._action_completion_confirmed):
+            gated.pop("completion_claim", None)
+            return {**gated, "nextStep": "paused", "continueLoop": False, "task": self.snapshot("paused"),
+                    "reply": "", "summary": "", "publicMessages": [], "completionClaim": {"satisfied": False},
+                    "completionGate": {"status": "pending", "reason": "child_result_missing", "child": missing}}
+        gated["nextStep"] = "done"
         reports_failure = isinstance(claim, Mapping) and claim.get("satisfied") is False
         only_failed_evidence = (
             any(action.get("status") == "failed" for action in actions)
