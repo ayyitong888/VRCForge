@@ -13,6 +13,39 @@ from test_curve_fx_authoring_runtime_contract import method
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_single_preview_sends_exact_approved_arguments(monkeypatch):
+    from backend.host import composition as server
+    from backend.unity.visibility_batch import build_toggle_scene_object_core_request
+
+    sent = []
+    monkeypatch.setattr(backup, "load_dashboard_settings", lambda *_: object())
+    monkeypatch.setattr(server.DASHBOARD_LOGS, "emit_log", lambda *_: None)
+    monkeypatch.setattr(outfits, "invoke_unity_mcp", lambda _, tool, args: sent.append(args))
+    monkeypatch.setattr(outfits.backend_values, "extract_tool_result_payload", lambda _: {"ok": True})
+    for preview in (True, False):
+        args = {"objectPath": "Avatar/Hat", "active": False, "editModePreview": preview}
+        backup.toggle_scene_object_sync(args)
+        assert sent[-1] == build_toggle_scene_object_core_request(args)
+
+
+def test_rejected_preview_does_not_create_a_write_in_the_next_turn():
+    from agent_task_loop import AgentTaskLoop
+    from backend.approval.transactions import _reconcile_failure_outcome
+
+    facts = {"status": "not_executed", "mutationStarted": False, "committed": False,
+             "persistenceState": "not_started", "checkpointRecoveryRequired": False,
+             "temporaryCleanupRequired": False, "safeToRetry": False}
+    result = {"ok": False, "status": "failed", "error": "Request refused before dispatch."}
+    outcome = _reconcile_failure_outcome(result, facts, fallback_summary="Rejected")
+    task = AgentTaskLoop("Inspect", _actions={"a": {
+        "actionId": "a", "kind": "write", "status": "failed", "tool": "change", "outcome": outcome,
+    }})
+    assert not task.pending_obligations()
+    assert outcome["safeToRetry"] is False and outcome["persistenceState"] == "not_started"
+    task.require_action(kind="write", tool="change", action_id="a")
+    assert task.pending_obligations()
+
+
 def test_public_toggle_preserves_verified_core_receipt(monkeypatch):
     from backend.host import composition as server
     payload = {'objectPath': 'Avatar/Hat', 'active': True, 'saved': True,
@@ -26,7 +59,7 @@ def test_public_toggle_preserves_verified_core_receipt(monkeypatch):
     assert result['verified'] is True
     assert result['readback'] == payload['readback']
     assert result['result'] == payload
-    assert calls[0][2:] == (True, False)
+    assert calls[0][1] == {"objectPath": "Avatar/Hat", "active": True, "saveAssets": False}
 
 
 def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
@@ -40,7 +73,7 @@ def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
     assert result['ok'] is True
     assert result['saveAssets'] is False
     assert result['result']['pending'] is True
-    assert calls[0][2:] == (False, False)
+    assert calls[0][1] == {"objectPath": "Avatar/Hat", "active": False, "saveAssets": False}
     handler = server.AGENT_GATEWAY._write_handlers['vrcforge_toggle_scene_object']
     assert handler.pre_write_checkpoint_required is False
     assert handler.unity_undo_tool == 'vrc_toggle_scene_object'
@@ -62,7 +95,7 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
 
     monkeypatch.setattr(backup, "load_dashboard_settings", lambda *_: object())
     monkeypatch.setattr(outfits, "toggle_scene_object_direct", lambda *args: (
-        unity_calls.append(args) or {"objectPath": args[1], "active": args[2], "saved": False,
+        unity_calls.append(args) or {**args[1], "saved": False,
                                      "inMemoryReadback": True, "readbackVerified": True, "sceneSaved": False}
     ))
     gateway.approval_transactions.checkpoint_prepare_handler = lambda *_: (
@@ -93,7 +126,7 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
     assert ephemeral["result"]["saved"] is False
     assert ephemeral["result"]["readbackVerified"] is True
     assert checkpoint_calls == []
-    assert unity_calls[-1][3] is False
+    assert unity_calls[-1][1]["saveAssets"] is False
 
     legacy = apply(True)
     assert legacy["result"]["active"] is False
@@ -101,7 +134,7 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
     assert legacy["result"]["sceneSaved"] is False
     assert legacy["approval"]["checkpointSkipReason"] == "unity_undo"
     assert checkpoint_calls == []
-    assert unity_calls[-1][3] is True
+    assert unity_calls[-1][1]["saveAssets"] is True
 
 
 def test_toggle_schema_and_descriptions_reach_internal_and_external_agents():

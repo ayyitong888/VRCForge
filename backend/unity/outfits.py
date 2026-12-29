@@ -27,7 +27,9 @@ _OUTFIT_ARCHIVE_STREAMS = outfit_package_inspector_domain.ArchiveInspectionStrea
 def toggle_clothing_sync(request: ClothingToggleRequest) -> dict[str, Any]:
     try:
         settings = load_dashboard_settings(request)
-        result = toggle_scene_object_direct(settings, request.object_path, request.active)
+        result = toggle_scene_object_direct(settings, {
+            "objectPath": request.object_path, "active": request.active, "saveAssets": False,
+        })
         payload = ensure_dict_payload(result, "clothing toggle")
         emit_log(
             "success",
@@ -63,38 +65,8 @@ def scan_avatar_controls_direct(settings: Settings, avatar_path: str | None) -> 
     return payload
 
 
-def toggle_scene_object_direct(settings: Settings, object_path: str, active: bool, save_assets: bool = False) -> Any:
-    return backend_values.extract_tool_result_payload(
-        invoke_unity_mcp(
-            settings,
-            "vrc_toggle_scene_object",
-            {
-                "objectPath": object_path,
-                "active": active,
-                "saveAssets": save_assets,
-            },
-        )
-    )
-
-
-def toggle_scene_objects_batch_direct(
-    settings: Settings,
-    items: list[dict[str, Any]],
-    *,
-    save_assets: bool = False,
-    edit_mode_preview: bool = True,
-) -> Any:
-    return backend_values.extract_tool_result_payload(
-        invoke_unity_mcp(
-            settings,
-            "vrc_toggle_scene_object",
-            {
-                "items": items,
-                "saveAssets": save_assets,
-                "editModePreview": edit_mode_preview,
-            },
-        )
-    )
+def toggle_scene_object_direct(settings: Settings, request: dict[str, Any]) -> Any:
+    return backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_toggle_scene_object", request))
 
 
 def scan_avatar_parameters_direct(

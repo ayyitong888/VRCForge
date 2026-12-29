@@ -99,10 +99,11 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
                           gateway.continuations.create_runtime_question, effect="session")
 
     active = local
-    def toggle(_settings, object_path, new_active, save_assets):
+    def toggle(_settings, request):
         nonlocal active
-        assert save_assets is False
-        before, active = active, new_active
+        assert request["saveAssets"] is False
+        object_path = request["objectPath"]
+        before, active = active, request["active"]
         return {"ok": True, "readbackVerified": True, "committed": True, "gameObjectPath": object_path,
                 "sceneSaved": False, "inMemoryReadback": True, "oldActive": before, "newActive": active}
 

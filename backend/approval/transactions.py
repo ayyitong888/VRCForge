@@ -1174,6 +1174,11 @@ def _reconcile_failure_outcome(
     else:
         final_status = wf_status
     completion_outcome["status"] = final_status
+    if final_status in {"not_executed", "denied"} and _confirmed_no_write_failure(write_failure):
+        for key in ("mutationStarted", "committed", "checkpointRecoveryRequired", "temporaryCleanupRequired",
+                    "persistenceState", "safeToRetry"):
+            if key in write_failure:
+                completion_outcome[key] = write_failure[key]
     if (final_status == "partial" and isinstance(failure_result, Mapping)
             and failure_result.get("status") == "cancelled" and failure_result.get("finalPlayMode") is False
             and failure_result.get("jobId")):

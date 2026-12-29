@@ -122,8 +122,8 @@ def test_batch_visibility_handlers_plans_and_checkpoints(tmp_path: Path, monkeyp
     monkeypatch.setattr(unity_backup, "load_dashboard_settings", lambda *_: object())
     monkeypatch.setattr(
         unity_outfits,
-        "toggle_scene_objects_batch_direct",
-        lambda _s, items, **kw: {"batch": True, "itemCount": len(items), **kw},
+        "toggle_scene_object_direct",
+        lambda _s, request: {"batch": True, "itemCount": len(request["items"])},
     )
     monkeypatch.setattr(unity_backup.DASHBOARD_LOGS, "emit_log", lambda *_: None)
     toggle_res = unity_backup.toggle_scene_object_sync(toggle_args)

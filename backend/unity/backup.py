@@ -117,45 +117,20 @@ def toggle_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
     from backend.unity.visibility_batch import build_toggle_scene_object_core_request
 
     params = params or {}
-    if params.get("items") is not None:
-        try:
-            request = build_toggle_scene_object_core_request(params)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        settings = load_dashboard_settings(build_agent_connection_request(params))
-        payload = unity_outfits.toggle_scene_objects_batch_direct(
-            settings,
-            request["items"],
-            save_assets=request["saveAssets"],
-            edit_mode_preview=request["editModePreview"],
-        )
-        DASHBOARD_LOGS.emit_log(
-            "info",
-            "wardrobe",
-            "Scene objects batch-toggled.",
-            {"itemCount": len(request["items"]), "saveAssets": request["saveAssets"], "editModePreview": request["editModePreview"]},
-        )
-        return {
-            **ensure_dict_payload(payload, "scene object toggle"),
-            "ok": True,
-            "batch": True,
-            "saveAssets": request["saveAssets"],
-            "editModePreview": request["editModePreview"],
-            "result": payload,
-        }
-    object_path = str(params.get("object_path") or params.get("objectPath") or "")
-    if not object_path:
-        return {"ok": False, "error": "objectPath is required."}
-    if "active" not in params:
-        return {"ok": False, "error": "active (true/false) is required."}
-    save_assets = params.get("save_assets", params.get("saveAssets", False))
-    if type(save_assets) is not bool:
-        return {"ok": False, "error": "saveAssets (true/false) must be an explicit boolean."}
-    active = bool(params.get("active"))
+    try:
+        request = build_toggle_scene_object_core_request(params)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = unity_outfits.toggle_scene_object_direct(settings, object_path, active, save_assets)
-    DASHBOARD_LOGS.emit_log("info", "wardrobe", "Scene object toggled.", {"objectPath": object_path, "active": active, "saveAssets": save_assets})
-    return {**ensure_dict_payload(payload, "scene object toggle"), "ok": True, "objectPath": object_path, "active": active, "saveAssets": save_assets, "result": payload}
+    payload = unity_outfits.toggle_scene_object_direct(settings, request)
+    fields = dict(request)
+    if "items" in fields:
+        count = len(fields.pop("items"))
+        DASHBOARD_LOGS.emit_log("info", "wardrobe", "Scene objects batch-toggled.", {"itemCount": count, **fields})
+        fields["batch"] = True
+    else:
+        DASHBOARD_LOGS.emit_log("info", "wardrobe", "Scene object toggled.", fields)
+    return {**ensure_dict_payload(payload, "scene object toggle"), "ok": True, **fields, "result": payload}
 
 
 def build_inspect_modular_avatar_component_request(params: dict[str, Any]) -> dict[str, Any]:
