@@ -78,24 +78,30 @@ function boundedTimelineText(value: unknown, limit: number): string | undefined 
   return bounded || undefined;
 }
 
-export function normalizeTimelineWebSearch(value: unknown): NonNullable<ChatTimelineEvent["payload"]["webSearch"]> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+export function timelineWebSearchFields(payload: Record<string, unknown>): Pick<ChatTimelineEvent["payload"], "webSearch" | "webSearchTrusted"> {
+  const trusted = payload.webSearchTrusted === "provider_receipt_v1";
+  const legacy = payload.tool === "vrcforge_web_search" && payload.webSearchTrusted === undefined && !payload.callEventId;
+  const value = payload.webSearch;
+  if ((!trusted && !legacy) || !value || typeof value !== "object" || Array.isArray(value)) return {};
   const source = value as Record<string, unknown>;
-  if (typeof source.provider !== "string" || !Array.isArray(source.sources)) return undefined;
-  const sources = source.sources.flatMap(item => {
+  if (typeof source.provider !== "string" || !source.provider || !Array.isArray(source.sources)) return {};
+  const sources = source.sources.slice(0, 20).flatMap(item => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const record = item as Record<string, unknown>;
-    if (typeof record.url !== "string") return [];
+    if (typeof record.title !== "string" || typeof record.url !== "string" || record.url.length > 2048) return [];
     try {
       const url = new URL(record.url);
       if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return [];
     } catch { return []; }
-    return [{ title: typeof record.title === "string" ? record.title.slice(0, 300) : "", url: record.url }];
+    return [{ title: record.title.slice(0, 300), url: record.url }];
   });
   return {
-    provider: source.provider.slice(0, 80),
-    ...(typeof source.count === "number" && Number.isSafeInteger(source.count) && source.count >= 0 ? { count: source.count } : {}),
-    sources,
+    ...(trusted ? { webSearchTrusted: "provider_receipt_v1" } : {}),
+    webSearch: {
+      provider: source.provider.slice(0, 80),
+      ...(typeof source.count === "number" && Number.isSafeInteger(source.count) && source.count >= 0 && source.count <= 1_000_000 ? { count: source.count } : {}),
+      sources,
+    },
   };
 }
 
@@ -227,8 +233,6 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
     ? rawPayload.summary
     : boundedTimelineText(rawPayload.summary, 1000);
   const captures = kind === "tool_result" ? normalizeTimelineCaptures(rawPayload.captures) : [];
-  const webSearch = kind === "tool_result" && rawPayload.tool === "vrcforge_web_search"
-    ? normalizeTimelineWebSearch(rawPayload.webSearch) : undefined;
   const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(rawPayload.pagination) : undefined;
   return {
     id,
@@ -250,7 +254,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
       } } : {}),
       ...(pagination ? { pagination } : {}),
       ...(captures.length ? { captures } : {}),
-      ...(webSearch ? { webSearch } : {}),
+      ...(kind === "tool_result" ? timelineWebSearchFields(rawPayload) : {}),
       ...(subagentStatus && SUBAGENT_STATUSES.has(subagentStatus as "created" | "started" | "completed" | "failed")
         ? { subagentStatus: subagentStatus as "created" | "started" | "completed" | "failed" }
         : {}),

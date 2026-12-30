@@ -77,7 +77,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_scan_thry_avatar_performance": ("projectPath?:string", "avatarPath?:string"),
     "vrcforge_read_avatar_descriptor": ("projectPath?:string", "avatarPath?:string"),
     "vrcforge_scan_avatar_items": ("projectPath?:string", "avatarPath?:string"),
-    "vrcforge_vision_audit_multi": ("captureReceipt:string", "verificationQuestion?:string"),
+    "vrcforge_vision_audit_multi": ("captureReceipt:string", "reviewMode?:string", "verificationQuestion?:string"),
     "vrcforge_create_gameobject": (
         "projectPath?:string",
         "name:string",

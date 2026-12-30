@@ -600,7 +600,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         self._session_locks: dict[str, threading.RLock] = {}
         self._active_tool_steps: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._active_turns: dict[tuple[str, str], str] = {}
-        self._active_turn_routing: dict[tuple[str, str], tuple[str, dict[str, str], dict[str, str]]] = {}
+        self._active_turn_routing: dict[tuple[str, str], tuple[str, str, dict[str, str], dict[str, str]]] = {}
         self._waiting_turns: dict[tuple[str, str], tuple[str, threading.Event]] = {}
         self._subagent_parent_turns: dict[tuple[str, str], tuple[str, str, str]] = {}
         self._finalizing_turns: set[tuple[str, str]] = set()
@@ -2587,6 +2587,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         session_id: str,
         turn_id: str,
         client_turn_id: str,
+        chat_id: str = "",
         exclusive: bool = True,
         plan_mode: bool = False,
         agent_mode: str | None = None,
@@ -2616,7 +2617,8 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
             reason = self._consume_reserved_cancel(session_id, turn_id, client_turn_id)
             mode = agent_mode or ("plan" if plan_mode else "execute")
             self._active_turn_routing[key] = (
-                mode, _steer_route(sub_agent_route) if mode != "plan" else {}, _steer_route(planner_route),
+                mode, str(chat_id or "").strip()[:180],
+                _steer_route(sub_agent_route) if mode != "plan" else {}, _steer_route(planner_route),
             )
             parent = self._subagent_parent_turns.get(key)
             if parent is not None:
@@ -2827,6 +2829,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         self,
         *,
         session_id: str,
+        chat_id: str = "",
         target_client_turn_id: str,
         input_id: str,
         message: str,
@@ -2840,6 +2843,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         authenticated_answer: str = "",
     ) -> dict[str, Any]:
         session_id = str(session_id or "").strip()[:180]
+        chat_id = str(chat_id or "").strip()[:180]
         target_client_turn_id = str(target_client_turn_id or "").strip()[:240]
         input_id = str(input_id or "").strip()[:180]
         message = str(message or "").strip()[:4000]
@@ -2852,11 +2856,13 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                 session_id=session_id, turn_id=turn_id, client_turn_id=target_client_turn_id,
             ):
                 return {"accepted": False, "mode": "followup", "reason": "turn_not_active"}
+            owner_mode, owner_chat_id, owner_route, owner_planner = self._active_turn_routing[key]
+            if owner_chat_id != chat_id:
+                return {"accepted": False, "mode": "followup", "reason": "chat_mismatch"}
             mailbox = self._steer_mailboxes.setdefault(key, [])
             seen_ids = self._steer_seen_ids.setdefault(key, set())
             if input_id in seen_ids:
                 return {"accepted": True, "mode": "steer", "status": "accepted", "reason": "duplicate_input", "deduped": True, "queuedCount": len(mailbox)}
-            owner_mode, owner_route, owner_planner = self._active_turn_routing[key]
             if plan_mode is not None and plan_mode != (owner_mode == "plan"):
                 return {"accepted": False, "mode": "followup", "reason": "plan_mode_mismatch"}
             requested_planner = _steer_route(planner_route)

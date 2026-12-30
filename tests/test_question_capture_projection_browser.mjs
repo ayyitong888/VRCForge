@@ -70,12 +70,17 @@ const childReview = { ...current, reviewedCaptures: [
 assert.deepEqual(capturePreviewsForQuestion(childReview, []), [{
   resourceUri: childUri, label: "child front", clientTurnId: "sub_task_1", sessionId: "sub-session-task-1",
 }], "reviewed child captures retain their source session and task owner");
-const grouped = { ...current, reviewedCaptures: [comparison.reviewedCaptures[1]], visualReview: { groups: [
-  { label: "Entrance", captures: [comparison.reviewedCaptures[0], { ...comparison.reviewedCaptures[1], label: "duplicate" }] },
-  { label: "Courtyard", captures: [childReview.reviewedCaptures[0], { resourceUri: otherUri, clientTurnId: "foreign" }] },
-] } };
-assert.deepEqual(capturePreviewsForQuestion(grouped).map(({ label }) => label), ["after", "before", "child front"],
-  "the current selection leads the grouped gallery, with no repeated or foreign captures");
+const resource = new URL(uri);
+resource.searchParams.set("projectStore", "b".repeat(32));
+resource.searchParams.sort();
+const withUri = resourceUri => capturePreviewsForQuestion({ ...current, reviewedCaptures: [
+  { resourceUri, label: "front", clientTurnId: "owner" },
+] });
+assert.equal(withUri(resource.href)[0].resourceUri, resource.href, "query ordering does not alter the signed resource reference");
+for (const invalid of [uri + "&context=runtime%3Asession-a", uri + "&extra=x", uri + "#bad",
+    uri.replace("revision=1", "revision=0"), uri.replace("store=", "store=wrong"), uri.replace("://", "://user@")]) {
+  assert.deepEqual(withUri(invalid), [], "invalid image credentials or parameters are never displayed");
+}
 assert.deepEqual(capturePreviewsForQuestion({ ...current, reviewedCaptures: [
   { ...childReview.reviewedCaptures[0], sessionId: current.sessionId },
 ] }, []), [], "capture session must match the runtime session encoded in its URI");

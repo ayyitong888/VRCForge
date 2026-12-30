@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from backend.agent.visual_audit_review import temporary_hidden
 from backend.common.values import ensure_dict, ensure_list
 from backend.context.tool_images import MESSAGE_MARKER
 from backend.tasks.todo_wardrobe_evidence import rows
@@ -38,45 +39,159 @@ def record_seen(steps, media):
 
 
 def diagnostic(value):
-    return any(source.get(key) for source in (value, ensure_dict(value.get("capture")))
-               for key in ("temporaryHiddenRenderers", "hideRendererPaths", "temporaryHidden", "diagnosticOnly", "knownIssues"))
+    return temporary_hidden(value) or any(source.get(key) for source in (value, ensure_dict(value.get("capture")))
+                                          for key in ("diagnosticOnly", "knownIssues"))
 
 
-def samples(step, start):
-    """The Core verifies timing, paired Animator states and coverage before projecting candidates."""
-    result = step["result"]
-    if (not start or result.get("schema") != "vrcforge.runtime_observation.v1"
-            or result.get("verified") is not True or result.get("status") != "completed"
-            or result.get("runStatus") != "completed" or result.get("coverageComplete") is not True
-            or diagnostic(result) or result.get("undersampled")
-            or any(not result.get(k) or result[k] != start.get(k) for k in IDENTITY)
-            or result.get("scenePath") != start.get("scenePath")):
-        return
-    task = next((row for row in rows(result, "taskReceipts") if row.get("jobId") == result.get("jobId")
-                 and row.get("taskIndex") == result.get("taskIndex") and row.get("status") == "completed"), None)
-    if not task:
-        return
-    restored = {item.get("parameterName") for item in rows(result, "restoration")
-                if item.get("restored") is True and item.get("initialValue") is not None
-                and item["initialValue"] == item.get("actualValue")}
-    clipping = ensure_dict(result.get("outfitClipping"))
-    seen = set(ensure_list(step.get("modelSeenCaptureIds")))
-    previews = {id(view): preview for view, preview in avatar_view_previews(result)
-                if preview["preview"]["captureId"] in seen}
-    for sample in rows(result, "frames"):
-        index = sample.get("sampleIndex")
-        if (index not in ensure_list(clipping.get("confirm_settled_target_first"))
-                or index in ensure_list(clipping.get("diagnostic_only"))
-                or sample.get("stateIndex") not in ensure_list(task.get("stateIndices"))
-                or sample.get("stability") != "no_transition_observed_stability_unconfirmed" or diagnostic(sample)):
-            continue
-        parameters = list(rows(sample, "parameters"))
-        if not parameters or any(p.get("parameterName") not in restored or p.get("matches") is not True
-                                 or p.get("expected") is None or p["expected"] != p.get("actual") for p in parameters):
-            continue
-        views = [(view, previews[id(view)]) for view in (sample, *rows(sample, "additionalViews"))
-                 if id(view) in previews and view.get("sourceViewIndex") in ensure_list(task.get("viewIndices"))
-                 and not diagnostic(view) and (not view.get("viewRegion") or view.get("projectionVerified") is True)
-                 and (view.get("viewRegion") != "lower" or view.get("includesFeet") is True)]
-        # Known mesh findings apply to this state even if its image did not fit the model budget.
-        yield sample, views
+def observation_evidence(steps):
+    """Keep measured findings separate from task, mesh, and image coverage."""
+    starts = {ensure_dict(step.get("result")).get("jobId"): step for step in steps
+              if step.get("tool") == START and ensure_dict(step.get("result")).get("jobId")}
+    reads = [step for step in steps if step.get("tool") == READ
+             and ensure_dict(step.get("result")).get("schema") == "vrcforge.runtime_observation.v1"]
+    runs = {}
+    for step in reads:
+        result = ensure_dict(step.get("result"))
+        run_id = result.get("observationRunId") or result.get("jobId")
+        if run_id in starts:
+            runs.setdefault(run_id, []).append(step)
+    output = []
+    for run_id, run_steps in runs.items():
+        start = ensure_dict(starts[run_id].get("result"))
+        start_identity = tuple(start.get(key) for key in IDENTITY)
+        run_tasks = {ensure_dict(step.get("result")).get("taskIndex"): step for step in run_steps}
+        groups = {}
+        for step in run_steps:
+            result = ensure_dict(step.get("result"))
+            task_index = result.get("taskIndex")
+            identity = tuple(result.get(key) for key in IDENTITY)
+            identity_verified = (all(identity) and identity == start_identity
+                                 and result.get("scenePath") == start.get("scenePath"))
+            receipts = [row for row in ensure_list(result.get("taskReceipts")) if isinstance(row, dict)]
+            task_receipt = next((row for row in receipts if row.get("taskIndex") == task_index
+                                 and row.get("jobId") == result.get("jobId")), {})
+            task_states = ensure_list(task_receipt.get("stateIndices"))
+            task_views = set(ensure_list(task_receipt.get("viewIndices")))
+            clipping = ensure_dict(result.get("outfitClipping"))
+            settled = set(ensure_list(clipping.get("confirm_settled_target_first")))
+            diagnostic_samples = set(ensure_list(clipping.get("diagnostic_only")))
+            restored = {row.get("parameterName") for row in rows(result, "restoration")
+                        if row.get("restored") is True and row.get("initialValue") is not None
+                        and row.get("initialValue") == row.get("actualValue")}
+            previews = {id(view): ensure_dict(preview.get("preview")).get("captureId")
+                        for view, preview in avatar_view_previews(result)}
+            seen = {value for value in ensure_list(step.get("modelSeenCaptureIds")) if isinstance(value, str)}
+            for frame in rows(result, "frames"):
+                state_index = frame.get("stateIndex")
+                params = list(rows(frame, "parameters"))
+                if type(state_index) is not int or not params:
+                    continue
+                parameter_state = tuple(sorted((p.get("parameterName"), p.get("expected"), p.get("actual"))
+                                               for p in params))
+                key = (identity, result.get("scenePath"), parameter_state, state_index)
+                group = groups.setdefault(key, {
+                    "observationRunId": run_id, "avatarPath": result.get("avatarPath"),
+                    "stateIndex": state_index, "parameters": [dict(p) for p in params],
+                    "captureIds": set(), "modelSeenCaptureIds": set(), "diagnosticCaptureIds": set(),
+                    "temporaryHiddenCaptureIds": set(),
+                    "confirmedFindings": {}, "unreadTaskIndices": set(), "uncoveredRegions": set(),
+                    "taskIndices": set(), "validTaskIndices": set(), "expectedTaskIndices": set(),
+                    "coverageComplete": True, "startedAt": (start.get("startedAt")
+                        or starts[run_id].get("harnessObservedAt") or starts[run_id].get("visualObservedAt")
+                        or starts[run_id].get("observedAt")), "identityVerified": identity_verified,
+                })
+                group["coverageComplete"] &= result.get("coverageComplete") is True
+                if type(task_index) is int:
+                    group["taskIndices"].add(task_index)
+                group["expectedTaskIndices"].update(row["taskIndex"] for row in receipts
+                    if state_index in ensure_list(row.get("stateIndices")) and type(row.get("taskIndex")) is int)
+                sample_index = frame.get("sampleIndex")
+                # Visibility and restoration affect clearance, not a protrusion measured in this state.
+                measurement_valid = (
+                    identity_verified and task_receipt.get("status") == "completed" and state_index in task_states
+                    and result.get("verified") is True and sample_index not in diagnostic_samples
+                    and all(p.get("matches") is True and p.get("expected") is not None
+                            and p.get("expected") == p.get("actual") for p in params)
+                )
+                sample_valid = (
+                    measurement_valid and sample_index in settled
+                    and result.get("status") == "completed" and result.get("runStatus") == "completed"
+                    and frame.get("stability") == "no_transition_observed_stability_unconfirmed"
+                    and not diagnostic(result) and not diagnostic(frame)
+                    and all(p.get("parameterName") in restored for p in params)
+                )
+                views = (frame, *rows(frame, "additionalViews"))
+                valid_view_indices = set()
+                for view in views:
+                    capture_id = previews.get(id(view))
+                    if not capture_id:
+                        continue
+                    group["captureIds"].add(capture_id)
+                    source_index = view.get("sourceViewIndex")
+                    projected = (source_index in task_views and
+                                 (not view.get("viewRegion") or view.get("projectionVerified") is True))
+                    feet = view.get("viewRegion") != "lower" or view.get("includesFeet") is True
+                    if capture_id in seen:
+                        group["modelSeenCaptureIds"].add(capture_id)
+                    if temporary_hidden(result) or temporary_hidden(frame) or temporary_hidden(view):
+                        group["temporaryHiddenCaptureIds"].add(capture_id)
+                    if not sample_valid or diagnostic(view) or not projected or not feet:
+                        group["diagnosticCaptureIds"].add(capture_id)
+                    else:
+                        valid_view_indices.add(source_index)
+                if sample_valid:
+                    task_complete = (result.get("undersampled") is not True and task_views
+                                     and task_views.issubset(valid_view_indices))
+                    if task_complete:
+                        group["validTaskIndices"].add(task_index)
+                    else:
+                        group["uncoveredRegions"].add(f"task:{task_index}:state:{state_index}:views")
+                elif sample_index not in diagnostic_samples:
+                    group["coverageComplete"] = False
+                    group["uncoveredRegions"].add(f"task:{task_index}:state:{state_index}")
+                if not measurement_valid:
+                    continue
+                regions = list(rows(frame, "regions"))
+                if not regions:
+                    group["uncoveredRegions"].add(f"state:{state_index}")
+                for region_index, region in enumerate(regions):
+                    measurement = ensure_dict(region.get("measurement"))
+                    mesh = ensure_dict(measurement.get("meshCoverage"))
+                    region_name = str(region.get("region") or frame.get("viewRegion")
+                                      or f"sample:{sample_index}:region:{region_index}")
+                    if not mesh or mesh.get("complete") is not True or mesh.get("unmeasuredPairs"):
+                        group["uncoveredRegions"].add(region_name)
+                    for pair in rows(mesh, "pairs"):
+                        count = pair.get("confirmedProtrudingCount")
+                        if type(count) is not int or count <= 0:
+                            continue
+                        finding_key = (region_name, pair.get("innerPath"), pair.get("outerPath"))
+                        finding = group["confirmedFindings"].setdefault(finding_key, {
+                            "region": region_name, "innerPath": pair.get("innerPath"),
+                            "outerPath": pair.get("outerPath"), "confirmedProtrudingCount": count,
+                            "taskIndices": set(), "sampleIndices": set(),
+                        })
+                        finding["confirmedProtrudingCount"] = max(finding["confirmedProtrudingCount"], count)
+                        finding["taskIndices"].add(task_index)
+                        if type(sample_index) is int:
+                            finding["sampleIndices"].add(sample_index)
+        for group in groups.values():
+            group["unreadTaskIndices"].update(group["expectedTaskIndices"] - set(run_tasks))
+            read_without_state = group["expectedTaskIndices"] & set(run_tasks) - group["taskIndices"]
+            group["uncoveredRegions"].update(f"task:{index}:state:{group['stateIndex']}" for index in read_without_state)
+            if not group["expectedTaskIndices"].issubset(group["validTaskIndices"]):
+                group["coverageComplete"] = False
+            group["coverageComplete"] &= group["identityVerified"] and not group["unreadTaskIndices"] \
+                and not group["uncoveredRegions"]
+            group["captureIds"] = sorted(group["captureIds"])
+            group["modelSeenCaptureIds"] = sorted(group["modelSeenCaptureIds"])
+            group["diagnosticCaptureIds"] = sorted(group["diagnosticCaptureIds"])
+            group["temporaryHiddenCaptureIds"] = sorted(group["temporaryHiddenCaptureIds"])
+            group["unreadTaskIndices"] = sorted(group["unreadTaskIndices"])
+            group["uncoveredRegions"] = sorted(group["uncoveredRegions"])
+            group["confirmedFindings"] = [{**finding, "taskIndices": sorted(finding["taskIndices"]),
+                "sampleIndices": sorted(finding["sampleIndices"])} for finding in group["confirmedFindings"].values()]
+            for key in ("taskIndices", "validTaskIndices", "expectedTaskIndices"):
+                group.pop(key)
+            output.append(group)
+    return output

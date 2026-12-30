@@ -45,7 +45,7 @@ from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
 from backend.agent.write_receipts import mapping_views as _mapping_views, observe_write, restored_failure
-from backend.agent import child_results, completion_feedback, import_receipts, menu_receipts, scene_save_receipts, unconfirmed
+from backend.agent import child_results, completion_feedback, import_receipts, menu_receipts, scene_save_receipts, unconfirmed, visual_audit_review
 from backend.agent.child_results import SUB_AGENT_TASK_TOOLS
 from backend.agent.shell_receipts import (
     finished_shell_failure, observe_process, pending_shell_approvals, record_process_exit, shell_not_executed,
@@ -453,7 +453,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         ),
     })
     for key in (
-        *OPERATION_PROGRESS_FIELDS,
+        *OPERATION_PROGRESS_FIELDS, *visual_audit_review.FIELDS,
         "what", "why", "next",
         "coreActionBinding",
         "importProgress",
@@ -955,22 +955,6 @@ def apply_declared_verification(
     requirements = _VERIFICATION_PROFILES.get(profile, ())
     if not requirements:
         return bounded
-    if profile == "multi_angle_visual" and _field_value(raw_result, "overallStatus") == "inconclusive":
-        visual = _field_value(raw_result, "visualVerification")
-        summary = (_bounded_text(visual.get("summary"), 600) if isinstance(visual, Mapping) else "")
-        summary = summary or "The requested visual detail could not be confirmed from the managed images."
-        next_step = "Get a closer or unobstructed view of the target, or compare the same part with its baseline."
-        return {
-            **bounded,
-            "status": "failed",
-            "summary": summary,
-            "what": "The visual evidence is inconclusive.",
-            "why": summary,
-            "next": {"action": "follow_instruction", "instruction": next_step},
-            "error": {"type": "verification", "code": "visual_evidence_inconclusive",
-                      "retryable": False, "nextActions": [next_step]},
-            "verification": {"state": "failed", "checks": [{"kind": "targetAssessable", "state": "unknown"}]},
-        }
 
     if profile in scene_save_receipts.PROFILES:
         if edit := scene_save_receipts.memory_readback(_mapping_views(raw_result), write_project):
@@ -989,6 +973,8 @@ def apply_declared_verification(
         checks.append({"kind": field_name, "state": state})
         if state == "failed":
             failed.append(field_name)
+    if profile == "multi_angle_visual":
+        return _bounded_outcome(visual_audit_review.project(_mapping_views(raw_result), bounded, checks))
     if failed:
         # A failed read-only check is model feedback, not a request for a human.
         # Persisted-write uncertainty retains its protected recovery boundary.
@@ -1001,30 +987,14 @@ def apply_declared_verification(
                 "error": {"type": "verification", "code": "verification_failed", "retryable": False},
                 "verification": {"state": "failed", "checks": checks},
             }
-        corrective = profile == "multi_angle_visual"
+        reason = "Required evidence is missing or differs from the expected value for " + ", ".join(failed) + "."
         return {
-            **({
-                **bounded,
-                "error": {
-                    "type": "verification", "code": "verification_failed",
-                    "retryable": True,
-                    "nextActions": ["Inspect the failed checks, correct the cause, and verify again."],
-                },
-            } if corrective else {}),
-            "status": "failed" if corrective else "awaiting_approval",
-            **({} if corrective else {"reason": "Required evidence is missing or differs from the expected value for " + ", ".join(failed) + "."}),
-            "what": "The required verification did not pass.",
-            "why": "Required evidence is missing or differs from the expected value for " + ", ".join(failed) + ".",
+            "status": "awaiting_approval", "reason": reason,
+            "what": "The required verification did not pass.", "why": reason,
             "next": {"action": "follow_instruction", "instruction":
                      "Inspect the failed checks and their recorded evidence before running verification again."},
-            "summary": (
-                ("The visual audit did not pass its required checks: "
-                 if profile == "multi_angle_visual" else
-                 "The Unity write returned, but its required persisted readback did not pass: ")
-                + ", ".join(failed)
-                + "."
-            ),
-            "verification": {"state": "failed" if corrective else "needs_user_action", "checks": checks},
+            "summary": "The Unity write returned, but its required persisted readback did not pass: " + ", ".join(failed) + ".",
+            "verification": {"state": "needs_user_action", "checks": checks},
         }
     bounded["verification"] = {"state": "passed", "checks": checks}
     return bounded

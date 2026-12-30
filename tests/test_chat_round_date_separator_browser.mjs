@@ -84,9 +84,10 @@ function Fixture() {
         pendingReplyQuestionId={pendingReplyQuestionId}
         onDismissQuestion={(id) => { setDismissedQuestionIds(new Set([id])); setReviewQuestionReveal(null); }}
         onReopenQuestion={(questionId) => { setDismissedQuestionIds(new Set()); setReviewQuestionReveal({ questionId }); }}
-        onAnswerQuestion={(id, option, value) => {
+        onAnswerQuestion={(id, choice, value) => {
+          const option = choice.selectedOptionId ?? choice.answerAction;
           window.answerCalls = [...(window.answerCalls || []), { id, option, value }];
-          const answered = { ...questions.find((question) => question.questionId === id), status: "answered", selectedOptionId: option };
+          const answered = { ...questions.find((question) => question.questionId === id), status: "answered", ...choice };
           setQuestions([answered]);
           setConversation((items) => [...items, questionAnswerItem(answered, value)]);
         }}

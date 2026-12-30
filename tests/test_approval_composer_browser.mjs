@@ -91,11 +91,12 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
         onReopenQuestion={(questionId) => setReviewQuestionReveal({questionId})}
         pendingReplyQuestionId={pendingReplyQuestionId} onReplyInChat={setPendingReplyQuestionId}
         onDismissQuestion={() => setReviewQuestionReveal(null)}
-        onAnswerQuestion={(id, option, value) => {
+        onAnswerQuestion={(id, choice, value) => {
+          const option = choice.selectedOptionId ?? choice.answerAction;
           window.answeredOption = option;
           const question = questions.find(q => q.questionId === id);
           if (question.blocking) setHistory(items => [...items, questionAnswerItem({
-            ...question, answeredAt: new Date().toISOString(), selectedOptionId: option,
+            ...question, answeredAt: new Date().toISOString(), ...choice,
           }, value)]);
           setQuestions([]);
         }}

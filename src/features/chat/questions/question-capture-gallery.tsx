@@ -1,3 +1,4 @@
+import type { QuestionReviewFacts } from "../../../lib/api/types";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChatCaptureThumbnail, ChatResourceImageContext } from "../media/chat-resource-image";
@@ -5,7 +6,8 @@ import { ChatImagePreview, type ChatImageSource } from "../media/chat-image-prev
 import type { ChatResourceImageScope } from "../media/load-chat-resource-image";
 import type { QuestionCapturePreview } from "./capture-previews";
 
-export function QuestionCaptureGallery({ captures, context, unavailableCaptureIds = [], historyQuestionId, featured = false }: {
+export function QuestionCaptureGallery({ captures, context, unavailableCaptureIds = [], historyQuestionId, featured = false, reviewFacts }: {
+  reviewFacts?: QuestionReviewFacts;
   captures: QuestionCapturePreview[];
   context?: ChatResourceImageScope | null;
   unavailableCaptureIds?: string[];
@@ -30,7 +32,7 @@ export function QuestionCaptureGallery({ captures, context, unavailableCaptureId
               onOpen={setPreview} />
           </ChatResourceImageContext.Provider>
         </div>
-        {captures.length > 1 ? <div className="flex gap-2 overflow-x-auto pb-1" aria-label={t("questionCard.visualReview.additionalCaptures")}>
+        {captures.length > 1 ? <div className="flex gap-2 overflow-x-auto pb-1" aria-label={t("questionCard.visualCheckpoint.additionalCaptures")}>
           {captures.slice(1).map(capture => <div key={capture.resourceUri} className="w-24 shrink-0 overflow-hidden rounded-md border border-border bg-muted/20">
             <ChatResourceImageContext.Provider value={context ? {
               ...context,
@@ -54,6 +56,22 @@ export function QuestionCaptureGallery({ captures, context, unavailableCaptureId
           </ChatResourceImageContext.Provider>
         </div>
         ))}
+      </div> : null}
+      {reviewFacts?.status ? <div className="mt-2 space-y-1 text-xs text-amber-700 dark:text-amber-400" role="status" data-review-facts>
+        {reviewFacts.status === "clipping" && <p>{t("questionCard.visualCheckpoint.clipping")}</p>}
+        {reviewFacts.temporaryHidden && <p>{t("questionCard.visualCheckpoint.hidden")}</p>}
+        {reviewFacts.changedSinceCapture && <p>{t("questionCard.visualCheckpoint.stale")}</p>}
+        {reviewFacts.predatesFeedback && <p>{t("questionCard.visualCheckpoint.predatesFeedback")}</p>}
+        {reviewFacts.diagnostic && <p>{t("questionCard.visualCheckpoint.diagnostic")}</p>}
+        {reviewFacts.incomplete && <p>{t("questionCard.visualCheckpoint.incomplete")}</p>}
+        {reviewFacts.observations?.map((state, index) => <div key={index}>
+          {state.confirmedFindings.map((finding, i) => <p key={i}>
+            {state.avatarPath} · {finding.region} · {t("questionCard.visualCheckpoint.protrusions", { count: finding.confirmedProtrudingCount })}
+          </p>)}
+          {state.unreadTaskIndices.length > 0 && <p>{t("questionCard.visualCheckpoint.unread", { tasks: state.unreadTaskIndices.join(", ") })}</p>}
+          {state.uncoveredRegions.length > 0 && <p>{t("questionCard.visualCheckpoint.uncovered", { regions: state.uncoveredRegions.join(", ") })}</p>}
+        </div>)}
+        <p>{t("questionCard.visualCheckpoint.preference")}</p>
       </div> : null}
       {unavailable.length ? <p className="mt-1 text-xs text-muted-foreground" role="status" data-question-capture-unavailable>
         {t("chat.imageUnavailable")}: {unavailable.join(", ")}

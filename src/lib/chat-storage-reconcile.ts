@@ -168,22 +168,29 @@ function mergeChatAppends(
     if (Object.prototype.hasOwnProperty.call(source, key)) mergedMetadata[key] = source[key as keyof ChatThread];
   }
   const existingIds = new Set<string>();
+  const all = new Map<string, ChatThread["items"][number]>();
   let remoteItemsChanged = right.items.length > base.items.length;
   for (const [index, original] of base.items.entries()) {
     const localItem = left.items[index];
     const remoteItem = right.items[index];
     if (localItem?.id !== original.id || remoteItem?.id !== original.id) return null;
-    // If both sides already share the same update, keep the server copy.
-    // Unmatched local edits still require the original conflict review.
-    if (!chatStorageValuesEqual(localItem, original) && !chatStorageValuesEqual(localItem, remoteItem)) return null;
-    remoteItemsChanged ||= !chatStorageValuesEqual(remoteItem, original);
+    const localItemChanged = !chatStorageValuesEqual(localItem, original);
+    const remoteItemChanged = !chatStorageValuesEqual(remoteItem, original);
+    if (localItemChanged && !chatStorageValuesEqual(localItem, remoteItem)) {
+      // An independent append may carry a reply to the original text. Only queue
+      // progress can cross that boundary without asking which text to retain.
+      const merged = !remoteItemChanged && right.items.length === base.items.length
+        ? localItem : mergeQueueUpdate(original, localItem, remoteItem);
+      if (!merged) return null;
+      all.set(original.id, merged);
+    }
+    remoteItemsChanged ||= remoteItemChanged;
     existingIds.add(original.id);
   }
   // Metadata alone cannot explain an otherwise opaque remote version change.
   if (!remoteItemsChanged) return null;
-  const all = new Map<string, ChatThread["items"][number]>();
   const edges = new Map<string, Set<string>>();
-  const incoming = new Map<string, number>();
+  const incoming = new Map([...all.keys()].map(id => [id, 0]));
   for (const chat of [remote, local]) {
     const seen = new Set<string>();
     let previous: string | undefined;
@@ -225,6 +232,36 @@ function mergeChatAppends(
   if (!times.every((value) => Number.isFinite(Date.parse(value)))) return null;
   const updatedAt = times.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
   return { ...mergedMetadata, items, revision: Math.max(...revisions) + 1, ...(updatedAt ? { updatedAt } : {}) } as ChatThread;
+}
+
+function mergeQueueUpdate(
+  baseline: ChatThread["items"][number],
+  local: ChatThread["items"][number],
+  remote: ChatThread["items"][number],
+): ChatThread["items"][number] | null {
+  if (baseline.type !== "user" || local.type !== "user" || remote.type !== "user"
+    || baseline.clientTurnId !== local.clientTurnId || baseline.clientTurnId !== remote.clientTurnId) return null;
+  const split = ({ queuedFrom, composerQueued, queueStatus, queueEnvelope, ...content }: typeof baseline) =>
+    ({ content, queue: { queuedFrom, composerQueued, queueStatus, queueEnvelope } });
+  const base = split(baseline);
+  const left = split(local);
+  const right = split(remote);
+  const localQueue = !chatStorageValuesEqual(left.queue, base.queue);
+  const remoteQueue = !chatStorageValuesEqual(right.queue, base.queue);
+  if (!localQueue && !remoteQueue) return null;
+  const localEdit = !chatStorageValuesEqual(left.content, base.content);
+  const remoteEdit = !chatStorageValuesEqual(right.content, base.content);
+  if (localEdit && remoteEdit && !chatStorageValuesEqual(left.content, right.content)) return null;
+  let queue = localQueue ? left.queue : right.queue;
+  if (localQueue && remoteQueue && !chatStorageValuesEqual(left.queue, right.queue)) {
+    // A consumption receipt clears the entire queue envelope. A delayed admission
+    // acknowledgement for the same input must not put it back in the queue.
+    const consumed = [left.queue, right.queue].find(q => q.queuedFrom === false
+      && !q.composerQueued && !q.queueStatus && !q.queueEnvelope);
+    if (!consumed) return null;
+    queue = consumed;
+  }
+  return { ...(localEdit ? left.content : right.content), ...queue };
 }
 
 /**

@@ -71,9 +71,7 @@ export function useRuntimeNotifications(
       const title = normalizeRuntimeNotificationText(chatLookupRef.current?.(item.sessionId)?.title, 120)
         || normalizeRuntimeNotificationText(run.messageSummary, 120) || statusTitle;
       const preview = normalizeRuntimeNotificationText(run.notificationPreview, 420);
-      const saveWarning = item.status === "completed" && run.completionReason === "accepted_with_save_warning";
-      const body = saveWarning ? t("workspace.notificationCompletedSaveWarningBody")
-        : !preview ? t(`workspace.notification${kind}Body`)
+      const body = !preview ? t(`workspace.notification${kind}Body`)
         : kind === "Completed" || title === statusTitle ? preview : `${statusTitle} · ${preview}`;
       void deliverAttention.current(endpoint, item, title, body, () => current).catch((cause) => {
         // Failed native submissions remain retryable and visible.

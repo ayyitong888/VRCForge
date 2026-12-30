@@ -343,8 +343,6 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
         confirmed_ids = [item for item in consumed[:256] if isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,240}", item)]
         if confirmed_ids:
             result["consumedSteerInputIds"] = confirmed_ids
-    if isinstance(plan.get("visualReview"), Mapping):
-        result["plan"]["visualReview"] = plan["visualReview"]
     public_messages = plan.get("publicMessages")
     if isinstance(public_messages, list):
         result["plan"]["publicMessages"] = [

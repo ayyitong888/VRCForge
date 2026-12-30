@@ -1,3 +1,4 @@
+import type { AnswerFromCard } from "../../features/chat/turns/answer-question";
 import { approvalIdFromResponse } from "../../lib/runtime-parsing";
 import { HelpCircle } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -59,7 +60,7 @@ function useChatPresentation({
   readOnlyHistory?: boolean;
   subAgentTasks?: SubAgentTask[];
   editingItemId: string;
-  onAnswerQuestion: (questionId: string, optionId: string, value: string) => void | Promise<void>;
+  onAnswerQuestion: AnswerFromCard;
   onDismissQuestion: (questionId: string) => void;
   onQuestionSpeechDismissed?: (questionId: string) => void;
   onReopenQuestion?: (questionId: string) => void;
@@ -109,14 +110,15 @@ function useChatPresentation({
   ), registryLifecycle, itemProjections), historyQuestions, runtimeSessionId), [conversation, editingItemId, registryLifecycle, itemProjections, historyQuestions, runtimeSessionId]);
   const { items: conversationItems, rounds: processRounds } = useMemo(() => projectProcessRounds(steeringProjection.items.map((item) => {
     if (item.type !== "question_answer") return item;
-    if (item.question !== undefined && item.selectedOptionId !== undefined) return item;
+    if (item.question !== undefined && item.answerAction !== undefined) return item;
     const receipt = agentQuestions.find((candidate) => candidate.questionId === item.questionId);
     if (!receipt) return item;
-    const selectedOptionId = item.selectedOptionId ?? (item.revision !== undefined
-      && receipt.questionFeedbackRevision === item.revision ? receipt.selectedOptionId : undefined);
+    const sameRevision = item.revision !== undefined && (receipt.questionFeedbackRevision ?? 0) === item.revision;
+    const selectedOptionId = item.selectedOptionId ?? (sameRevision ? receipt.selectedOptionId : undefined);
+    const answerAction = item.answerAction ?? (sameRevision ? receipt.answerAction : undefined);
     const question = item.question ?? receipt.question;
-    return question !== item.question || selectedOptionId !== item.selectedOptionId
-      ? { ...item, question, selectedOptionId }
+    return question !== item.question || selectedOptionId !== item.selectedOptionId || answerAction !== item.answerAction
+      ? { ...item, question, selectedOptionId, answerAction }
       : item;
   }), runtimeSessionId, new Set([
     ...agentQuestions.flatMap(question => [question.originClientTurnId || "", question.originTurnId || ""]),

@@ -406,6 +406,7 @@ export async function requestAgentRunCancel(
 export async function recordAgentRunQueued(
   endpoint: string,
   payload: {
+    chatId: string;
     sessionId?: string;
     laneId?: string;
     clientTurnId: string;
@@ -935,7 +936,7 @@ export async function createAgentQuestion(
 export async function answerAgentQuestion(
   endpoint: string,
   questionId: string,
-  payload: { answer?: string; value?: string; optionId?: string; selectedOptionId?: string; displayedCaptureUris?: string[]; attachments?: AgentMessageAttachment[]; sessionId?: string; projectRoot?: string },
+  payload: { answerAction: AgentQuestion["answerAction"]; answer?: string; selectedOptionId?: string; displayedCaptureUris?: string[]; attachments?: AgentMessageAttachment[]; sessionId?: string; projectRoot?: string },
 ): Promise<{ ok: boolean; question: AgentQuestion; runtimeContinuation?: AgentRuntimeContinuation }> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("answer_agent_question", {

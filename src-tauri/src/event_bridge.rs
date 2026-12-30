@@ -546,6 +546,12 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
         }
     }
     if kind == "tool_result" {
+        if let Some((search, trusted)) = source.and_then(sanitize_web_search) {
+            payload.insert("webSearch".into(), search);
+            if trusted {
+                payload.insert("webSearchTrusted".into(), "provider_receipt_v1".into());
+            }
+        }
         if let Some(page) = source.and_then(|item| item.get("pagination")) {
             if let Some(has_more) = page.get("hasMore").and_then(|value| value.as_bool()) {
                 let mut projected = serde_json::json!({"hasMore": has_more});
@@ -577,6 +583,40 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
         "kind": kind,
         "payload": payload,
     }))
+}
+
+fn sanitize_web_search(
+    payload: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(serde_json::Value, bool)> {
+    let trusted = payload.get("webSearchTrusted").and_then(|v| v.as_str()) == Some("provider_receipt_v1");
+    let legacy = payload.get("tool").and_then(|v| v.as_str()) == Some("vrcforge_web_search")
+        && !payload.contains_key("webSearchTrusted") && !payload.contains_key("callEventId");
+    if !trusted && !legacy {
+        return None;
+    }
+    let search = payload.get("webSearch")?;
+    let provider = search.get("provider")?.as_str()?;
+    if provider.is_empty() || provider.len() > 80 {
+        return None;
+    }
+    let sources: Vec<_> = search.get("sources")?.as_array()?.iter().take(20).filter_map(|row| {
+        let title: String = row.get("title")?.as_str()?.chars().take(300).collect();
+        let raw = row.get("url")?.as_str()?;
+        if raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return None;
+        }
+        let url = tauri::Url::parse(raw).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none()
+            || !url.username().is_empty() || url.password().is_some() {
+            return None;
+        }
+        Some(serde_json::json!({ "title": title, "url": raw }))
+    }).collect();
+    let mut projected = serde_json::json!({ "provider": provider, "sources": sources });
+    if let Some(count @ 0..=1_000_000) = search.get("count").and_then(|value| value.as_u64()) {
+        projected["count"] = count.into();
+    }
+    Some((projected, trusted))
 }
 
 fn sanitize_capture_preview(capture: &serde_json::Value) -> Option<serde_json::Value> {
@@ -2151,6 +2191,74 @@ mod tests {
         assert_eq!(terminal["plan"]["completionGate"], serde_json::json!({
             "status": "blocked", "reason": "question_pending"
         }));
+    }
+
+    #[test]
+    fn trusted_web_search_is_bounded_and_only_forwarded_on_delta_and_terminal() {
+        let source = serde_json::json!({"title":"Example", "url":"https://example.com/a"});
+        let event = serde_json::json!({
+            "id":"search-result", "sequence":1, "timestamp":"2026-12-30T00:00:00Z", "kind":"tool_result",
+            "payload":{"tool":"renamed_provider_search", "webSearchTrusted":"provider_receipt_v1",
+                "webSearch":{"provider":"OpenAI", "count":2, "sources":[source,
+                    {"title":"bad", "url":"javascript:alert(1)"},
+                    {"title":"auth", "url":"https://user:pass@example.com/"},
+                    {"title":"invalid port", "url":"https://example.com:xyz/"},
+                    {"title":"oversized", "url":format!("https://example.com/{}", "a".repeat(2048))}]}}
+        });
+        let delta = sanitize_backend_event(serde_json::json!({"type":"agentRuntimeDelta", "payload":{"timelineEvent":event}})).unwrap();
+        let projected = &delta["timelineEvent"]["payload"];
+        assert_eq!(projected["webSearchTrusted"], "provider_receipt_v1");
+        assert_eq!(projected["webSearch"]["provider"], "OpenAI");
+        assert_eq!(projected["webSearch"]["count"], 2);
+        assert_eq!(projected["webSearch"]["sources"].as_array().unwrap().len(), 1);
+
+        let ordinary = serde_json::json!({
+            "id":"ordinary-result", "sequence":2, "timestamp":"2026-12-30T00:00:01Z", "kind":"tool_result",
+            "payload":{"tool":"other_tool",
+                "webSearch":{"provider":"fake", "count":2, "sources":[source]}}
+        });
+        let legacy = serde_json::json!({
+            "id":"legacy-search", "sequence":3, "timestamp":"2026-12-30T00:00:02Z", "kind":"tool_result",
+            "payload":{"tool":"vrcforge_web_search", "webSearch":{"provider":"OpenAI", "sources":[source]}}
+        });
+        let local_search = serde_json::json!({
+            "id":"local-search", "sequence":4, "timestamp":"2026-12-30T00:00:03Z", "kind":"tool_result",
+            "payload":{"tool":"vrcforge_web_search", "callEventId":"local-call",
+                "webSearch":{"provider":"fake", "sources":[source]}}
+        });
+        let terminal = sanitize_backend_event(serde_json::json!({"type":"agentRuntimeTurn", "payload":{
+            "schema":"vrcforge.runtime_turn_event.v1", "continuationSource":"foreground_completed",
+            "sessionId":"s", "turnId":"t", "timeline":[event, ordinary, legacy, local_search]
+        }})).unwrap();
+        let timeline = terminal["payload"]["timeline"].as_array().unwrap();
+        assert_eq!(timeline[0]["payload"]["webSearchTrusted"], "provider_receipt_v1");
+        assert!(timeline[1]["payload"].get("webSearch").is_none());
+        assert!(timeline[1]["payload"].get("webSearchTrusted").is_none());
+        assert_eq!(timeline[2]["payload"]["webSearch"]["provider"], "OpenAI");
+        assert!(timeline[2]["payload"].get("webSearchTrusted").is_none());
+        assert!(timeline[3]["payload"].get("webSearch").is_none());
+
+        let fake_marker = serde_json::json!({
+            "id":"fake-result", "sequence":3, "timestamp":"2026-12-30T00:00:02Z", "kind":"tool_result",
+            "payload":{"tool":"vrcforge_web_search", "webSearchTrusted":true,
+                "webSearch":{"provider":"fake", "count":2, "sources":[source]}}
+        });
+        let fake = sanitize_runtime_timeline_event(&fake_marker).unwrap();
+        assert!(fake["payload"].get("webSearch").is_none());
+
+        let mut oversized = event.clone();
+        oversized["payload"]["webSearch"] = serde_json::json!({
+            "provider": "Test", "count": 1_000_001, "raw": "private",
+            "sources": vec![serde_json::json!({
+                "title": "文".repeat(301), "url": "https://example.com", "extra": "private"
+            }); 21],
+        });
+        let bounded = sanitize_runtime_timeline_event(&oversized).unwrap();
+        let search = &bounded["payload"]["webSearch"];
+        assert_eq!(search["sources"].as_array().unwrap().len(), 20);
+        assert_eq!(search["sources"][0]["title"].as_str().unwrap().chars().count(), 300);
+        assert!(search.get("count").is_none() && !search.to_string().contains("private"));
+
     }
 
     #[test]

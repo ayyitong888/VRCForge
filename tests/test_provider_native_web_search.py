@@ -9,12 +9,13 @@ import pytest
 
 from agent_runtime_session_state import AgentRuntimeSessionState
 from backend.agent.planner import RuntimePlannerService
+from backend.agent.observe import timeline_event as host_timeline_event
 from backend.context.native import build_native_plan_request
 from backend.diagnostics.request_details import bind_visible_timeline, chat_scope
 from backend.host import composition as host
 from backend.providers.configuration_service import ProviderApiConfig
 from backend.providers.turn_model import ProviderWorkers
-from backend.providers.web_search import native_search_tool, publish_search_result
+from backend.providers.web_search import _WEB_SEARCH_RECEIPT, native_search_tool, publish_search_result
 from provider_request_ledger import ProviderRequestLedger
 from provider_runtime_adapters import DeepSeekResponsesAdapter
 from responses_native_protocol import build_responses_input
@@ -78,8 +79,17 @@ def test_worker_sends_only_authorized_search_and_publishes_public_sources(tmp_pa
         http_client=httpx.Client(transport=httpx.MockTransport(wire))))
     workers = ProviderWorkers(host.PROVIDER_TEXT_PROBE, host.PROVIDER_MODEL_CATALOG)
     config = ProviderApiConfig("deepseek", "fixture", "https://offline.invalid", "deepseek-flash", api_type="auto")
+    def capture_visible(kind, **data):
+        event = host_timeline_event(
+            kind, turn_id="t", sequence=len(visible), label=data.get("label", ""), summary=data.get("summary", ""),
+            status=data.get("status", ""), tool=data.get("tool", ""), phase=data.get("phase", ""),
+            subagent_status=data.get("subagent_status", ""), action_id=data.get("action_id", ""),
+            message_id=data.get("message_id", ""), author_role=data.get("author_role", ""),
+            call_trace=data.get("call_trace"), capture_result=None, pagination=None,
+        )
+        visible.append((kind, event["payload"]))
     with chat_scope({"chatId": "test"}):
-        bind_visible_timeline(lambda kind, **data: visible.append((kind, data)))
+        bind_visible_timeline(capture_visible)
         response = workers.request(
             request["instructions"], config=config, context={"sessionId": "s", "turnId": "t", "clientTurnId": "c"},
             request_index=1, signals=NS(cancelled=lambda: False, steer_pending=lambda: False),
@@ -98,7 +108,7 @@ def test_worker_sends_only_authorized_search_and_publishes_public_sources(tmp_pa
         assert rows == []
         return
     assert len(rows) == 1 and rows[0]["tool"] == "vrcforge_web_search"
-    assert rows[0]["call_trace"]["webSearch"] == {"provider": "DeepSeek", "count": 2, "sources": [SOURCE]}
+    assert rows[0]["webSearch"] == {"provider": "DeepSeek", "count": 2, "sources": [SOURCE]}
     assert "private" not in json.dumps(rows)
     assert response.usage["server_tool_use"]["tool_search"] == 2
     assert response.assistant_message["provider_protocol"] == "responses"
@@ -205,7 +215,8 @@ def test_visible_results_only_use_verified_fields_and_deduplicate_sources():
         rows = []
         publish_search_result(lambda kind, **data: rows.append(data), "Test", receipt, {})
         assert rows == [{"tool": "vrcforge_web_search", "status": "completed",
-                         "call_trace": {"webSearch": {"provider": "Test", "count": 1, "sources": [SOURCE]}}}]
+                         "call_trace": {"webSearch": {"provider": "Test", "count": 1, "sources": [SOURCE]},
+                                        "webSearchTrusted": _WEB_SEARCH_RECEIPT}}]
 
 
 def test_live_terminal_and_reopened_chat_keep_only_public_search_fields():

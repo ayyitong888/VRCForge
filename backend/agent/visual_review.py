@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 from agent_command_safety import normalize_filesystem_path
-from agent_general_no_progress import reviewed_visual_observations, visual_review_objection, visual_review_observations
-from agent_runtime_turn_identity import root_client_turn_id
-from agent_task_loop import SUB_AGENT_TASK_TOOLS
-from backend.agent import wardrobe_coverage
-from backend.agent.runtime_review import diagnostic, record_seen
+from agent_general_no_progress import reviewed_visual_observations, visual_review_observations
+from backend.agent.runtime_review import START, diagnostic, observation_evidence, record_seen
+from backend.tasks.todo_gates import CAPTURE_TOOLS
 from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from chat_resource_image import public_capture_previews
 
@@ -36,10 +34,20 @@ def _history(ledger, session_id, project_root, chat_id, child_turn_sessions):
     return history
 
 
+def _changed(step):
+    if step.get("kind") != "write" or step.get("tool") in CAPTURE_TOOLS or step.get("tool") == START:
+        return False
+    result = ensure_dict(step.get("result"))
+    committed = result.get("committed", ensure_dict(step.get("outcome")).get("committed",
+                           result.get("commitState") == "committed"))
+    return (result.get("persistent") is not False and result.get("preview") is not True
+            and (committed is True or result.get("mutationApplied") is True or result.get("restored") is True))
+
+
 def current(question, ledger, child_turn_sessions):
     chat_id = ensure_dict(question.get("runtimeTaskSeed")).get("parentChatId")
     history = _history(ledger, question["sessionId"], question["projectRoot"], chat_id, child_turn_sessions)
-    return not any(step["observedAt"] > question["createdAt"] and wardrobe_coverage.invalidates_views(step)
+    return not any(step["observedAt"] > question["createdAt"] and _changed(step)
                    for step in history)
 
 
@@ -90,100 +98,86 @@ def resolve(arguments, session_id, project_root, steps, client_turn_id, chat_id,
     return selected, shown, images
 
 
+def _review_facts(ordered, shown, images, issue):
+    """A real image remains viewable even if its evidence no longer establishes the current result."""
+    facts = {}
+    uris = {image["resourceUri"] for image in images["reviewedCaptures"]}
+    runtime_ids = {row["captureId"] for row in shown if row.get("runtimeObservation") and row.get("resourceUri")}
+    for flag in ("temporaryHidden", "incomplete"):
+        if any(row.get(flag) for row in shown):
+            facts[flag] = True
+    if issue and any(image.get("resourceUri") in uris for image in issue.get("reviewedCaptures", ())):
+        facts["predatesFeedback"] = True
+    last_write = max((i for i, step in enumerate(ordered) if _changed(step)), default=-1)
+    for index, step in enumerate(ordered):
+        result = ensure_dict(step.get("result"))
+        if not uris or not any(p["preview"]["resourceUri"] in uris for p in public_capture_previews(result)):
+            continue
+        if index < last_write:
+            facts["changedSinceCapture"] = True
+        if result.get("poseStable") is False or diagnostic(result):
+            facts["diagnostic"] = True
+    if runtime_ids:
+        groups = [group for group in observation_evidence(ordered)
+                  if runtime_ids.intersection(group["captureIds"])]
+        runs = {group["observationRunId"] for group in groups}
+        if len(runs) == 1:
+            images["observationRunId"] = next(iter(runs))
+        if last_write > 0 and any(step.get("tool") == START and ensure_dict(step.get("result")).get("jobId") in runs
+                                  for step in ordered[:last_write]):
+            facts["changedSinceCapture"] = True
+        answered = parse_iso_datetime(issue.get("answeredAt")) if issue else None
+        seen = set()
+        for group in groups:
+            seen.update(group["modelSeenCaptureIds"])
+            if runtime_ids.intersection(group["temporaryHiddenCaptureIds"]):
+                facts["temporaryHidden"] = True
+            if runtime_ids.intersection(group["diagnosticCaptureIds"]):
+                facts["diagnostic"] = True
+            if answered:
+                stamp = parse_iso_datetime(group.get("startedAt"))
+                if not stamp or stamp <= answered:
+                    facts["predatesFeedback"] = True
+        if len(runs) != 1 or runtime_ids - seen or any(not group["coverageComplete"] for group in groups):
+            facts["incomplete"] = True
+        facts["observations"] = [{key: group[key] for key in (
+            "observationRunId", "avatarPath", "stateIndex", "coverageComplete",
+            "confirmedFindings", "unreadTaskIndices", "uncoveredRegions",
+        )} for group in groups]
+    if any(row.get("clipping") for row in shown) or any(
+            group["confirmedFindings"] for group in facts.get("observations", ())):
+        facts["status"] = "clipping"
+    elif any(facts.get(key) for key in ("incomplete", "diagnostic", "temporaryHidden", "changedSinceCapture", "predatesFeedback")):
+        facts["status"] = "inconclusive"
+    return facts
+
+
 def prepare(arguments, session_id, project_root, steps, feedback, client_turn_id, chat_id, ledger, child_turn_sessions):
     history = _history(ledger, session_id, project_root, chat_id, child_turn_sessions)
     selected, shown, images = resolve(arguments, session_id, project_root, steps, client_turn_id, chat_id,
                                       ledger, child_turn_sessions, history=history)
     ordered = _ordered_steps(steps, session_id, client_turn_id, history)
-    runtime = (any(row.get("runtimeObservation") for row in selected + shown) or "modelReview" in arguments
-               or (not shown and any(step.get("tool") == "vrcforge_get_runtime_observation"
-                                     and ensure_dict(step.get("result")).get("observationRunId") for step in steps)))
-    runtime_frames = {} if runtime else None
-    if evidence := wardrobe_coverage.reviewed_visual_evidence(ordered, selected, shown, runtime_frames=runtime_frames):
-        images["visualReview"] = evidence
-    if rechecks := arguments.get("rechecksQuestionId"):
-        issue = next((item for item in feedback if item.get("questionId") == rechecks), None)
-    else:
-        issue = visual_review_objection(arguments, feedback, shown)
-    if issue:
-        arguments["rechecksQuestionId"] = issue["questionId"]
+    rechecks = arguments.get("rechecksQuestionId")
+    issue = next((item for item in feedback if item.get("questionId") == rechecks), None) if rechecks else None
     target = str(arguments.get("visualEvidenceTarget") or "").strip()
-    if not runtime and not any(row.get("targetPath") == target and row.get("previewAvailable") for row in shown):
-        target = (issue or {}).get("visualEvidenceTarget", "")
-    if any(row.get("temporaryHidden") for row in shown):
-        images["reviewError"] = "A temporarily hidden renderer makes this a diagnostic image."
-    uris = {image["resourceUri"] for image in images["reviewedCaptures"]}
-    scene_uris = {row.get("resourceUri") for row in shown if row.get("sceneObservation")}
-    if not runtime and scene_uris:
+    targets = {row["targetPath"] for row in shown if row.get("targetPath") and row.get("previewAvailable")}
+    if target and targets and targets != {target}:
+        images["ownershipError"] = "The cited capture target does not match the reviewed object."
+    if not target and len(targets) == 1:
+        target = next(iter(targets))
+    if rechecks and issue and target != (issue.get("visualEvidenceTarget") or ""):
+        images["ownershipError"] = "The cited issue belongs to a different target."
+    if images["reviewedCaptures"] or images.get("unavailableCaptureIds"):
         images["requiresCaptureDisplay"] = True
-        for step in reversed(ordered):
-            if wardrobe_coverage.invalidates_views(step):
-                break
-            if step.get("tool") != "vrcforge_capture_views":
-                continue
-            result = ensure_dict(step.get("result"))
-            if result.get("poseStable") is False or diagnostic(result):
-                continue
-            scene_uris.difference_update(frame["preview"]["resourceUri"] for frame in public_capture_previews(result))
-            if not scene_uris:
-                break
-        if scene_uris:
-            images["reviewError"] = "Use settled, non-diagnostic views captured after the latest project change."
-    if runtime:
-        bindings = {runtime_frames.get(uri) for uri in uris}
-        runs = {(run, stamp) for run, stamp, _, _ in bindings - {None}}
-        binding = next(iter(runs)) if len(runs) == 1 else None
-        started = parse_iso_datetime(binding[1]) if binding else None
-        answered = parse_iso_datetime(issue.get("answeredAt")) if issue else None
-        if any(protruding for _, _, _, protruding in bindings - {None}):
-            images["reviewError"] = "A measured region of the requested state reports protrusion. Use a decision."
-        elif (not target or not arguments.get("reviewedTodoIds") or not arguments.get("reviewedCaptureIds")
-                or not binding or None in bindings or images.get("unavailableCaptureIds")
-                or any(row.get("targetPath") != target for row in shown)
-                or (answered and (not started or started <= answered))):
-            images["reviewError"] = ("Use current model-viewed, restored, stable observations of one target and run "
-                                     "with measured mesh coverage, explicit frame IDs and the reviewed TODOs.")
-        elif not all(measured for _, _, measured, _ in bindings):
-            images["reviewError"] = "The requested state lacks complete mesh coverage of the target layers."
-        elif arguments.get("modelReview") != "settled_normal_clear":
-            images["reviewError"] = "Review the actual pose and normal visibility. Report remaining issues as a decision."
-        elif issue and (target != issue.get("visualEvidenceTarget", target)
-                        or any(image.get("resourceUri") in uris for image in issue.get("reviewedCaptures", ()))
-                        or (issue.get("reviewedTodoIds") and not set(arguments["reviewedTodoIds"]).issubset(issue["reviewedTodoIds"]))):
-            images["reviewError"] = "The recheck must show fresh evidence for the disputed target and TODOs."
-        elif rechecks and not issue:
-            images["reviewError"] = "The cited visual issue is no longer open."
-        else:
-            images["observationRunId"] = binding[0]
-            selected = [row for row in selected if not row.get("runtimeObservation")] + shown
+    if facts := _review_facts(ordered, shown, images, issue):
+        images["reviewFacts"] = facts
+    if any(row.get("runtimeObservation") for row in shown):
+        selected = [row for row in selected if not row.get("runtimeObservation")] + shown
     arguments["_validatedVisualEvidence"] = {
         "reviewedActionIds": list(dict.fromkeys(row["actionId"] for row in selected)),
         "reviewedVisualActionIds": list(dict.fromkeys(row["actionId"] for row in selected + shown
-                                                      if row.get("previewAvailable") or row.get("auditQuestion"))),
+                                                      if row.get("previewAvailable") or row.get("verifiedAudit"))),
         "reviewedVisualReceiptIds": list(dict.fromkeys(row["receiptId"] for row in shown)),
         **images,
         **({"visualEvidenceTarget": target} if target else {}),
     }
-
-
-def delivery_evidence(steps, session_id, project_root, client_turn_id, chat_id, ledger, child_turn_sessions):
-    history = _history(ledger, session_id, project_root, chat_id, child_turn_sessions)
-    ordered = _ordered_steps(steps, session_id, client_turn_id, history)
-    root = root_client_turn_id(client_turn_id or "")
-    turns = {client_turn_id}
-    children = {}
-    for step in ordered:
-        turn = step["clientTurnId"]
-        if root and turn and root_client_turn_id(turn) == root:
-            turns.add(turn)
-        if step.get("tool") in SUB_AGENT_TASK_TOOLS:
-            if task := ensure_dict(step.get("result")).get("taskId"):
-                children.setdefault(turn, set()).add(task)
-    pending = list(turns)
-    while pending:
-        for child in children.get(pending.pop(), ()):
-            if child not in turns:
-                turns.add(child)
-                pending.append(child)
-    # Every committed write can invalidate an earlier observation, regardless of its author.
-    return wardrobe_coverage.visual_review(wardrobe_coverage.build(ordered, delivery_turns=turns))

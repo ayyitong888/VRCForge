@@ -222,7 +222,6 @@
     "notificationBlockedBody": "任务需要你的处理，请打开对话查看。",
     "notificationCompletedTitle": "本轮已完成",
     "notificationCompletedBody": "本轮任务已结束，请打开对话查看结果。",
-    "notificationCompletedSaveWarningBody": "本轮已完成，但有资产保存尚未核实。",
     "notificationFailedTitle": "本轮失败",
     "notificationFailedBody": "本轮未能完成，请打开对话查看原因。",
     "notificationStoppedTitle": "任务已停止",
@@ -2701,14 +2700,18 @@
         "uncertain": "不确定",
         "later": "稍后处理"
       },
-      "notePlaceholder": "可补充验收说明…"
-    },
-    "visualReview": {
-        "pendingGroups": "待检查：{{groups}}",
-        "groupsLabel": "实拍分组",
-        "additionalCaptures": "其他实拍",
-        "requestReview": "立即检查",
-        "reviewRequested": "已提交"
+      "notePlaceholder": "可补充验收说明…",
+      "clipping": "已测出穿模。",
+      "hidden": "拍摄时临时隐藏了部分物体。",
+      "predatesFeedback": "这组截图未能证明反馈后的修改效果。",
+      "stale": "截图后有新改动，图片可能已过期。",
+      "diagnostic": "图片仅供诊断。",
+      "incomplete": "观测覆盖不完整，无法确认整个状态。",
+      "protrusions": "穿出顶点数 {{count}}",
+      "unread": "未读取的子任务编号 {{tasks}}",
+      "uncovered": "未测区域 {{regions}}",
+      "preference": "此处通过只记录外观偏好，技术验收仍待完成。",
+      "additionalCaptures": "其他实拍"
     },
     "label": "智能体提问",
     "title": "问题",

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
+import jsonPatch from 'fast-json-patch';
 
 // Real useChatSessions browser regression. The loopback server owns only this
 // fixture; no installed profile, credentials, provider, or external traffic.
@@ -53,6 +54,8 @@ let remoteChat = structuredClone(localChat);
 let remoteVersion = 'a'.repeat(64);
 let remoteChanged = false;
 const persistedCopies = new Map();
+const saves = [];
+const sourceAt = digest => ({storeId:'chat.app', scope:'app', exists:true, digest, status:'ok'});
 const shapeOf = chat => Object.fromEntries(Object.keys(chat).filter(key => key !== 'items').map(key => [key, true]));
 const digestOf = () => 'c'.repeat(64);
 const server = createServer(async (req, res) => {
@@ -62,6 +65,23 @@ const server = createServer(async (req, res) => {
       let raw = '';
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
+      if (body.chatPatch && body.chatId === remoteChat.id) {
+        const patch = body.chatPatch;
+        saves.push(body);
+        if (body.sourceRevisions[0].digest !== remoteVersion || patch.baseDigest !== remoteVersion) {
+          res.statusCode = 409;
+          res.end(JSON.stringify({detail:{code:"chat_store_snapshot_changed"}}));
+          return;
+        }
+        const items = new Map(remoteChat.items.map(item => [item.id, item]));
+        const meta = jsonPatch.applyPatch(remoteChat, patch.metadataPatch, true, false).newDocument;
+        remoteChat = {...meta, items: patch.itemOrder.map(id => patch.newItems[id] ??
+          jsonPatch.applyPatch(items.get(id), patch.itemPatches[id] || [], true, false).newDocument)};
+        remoteVersion = String(Number(remoteVersion) + 1).padStart(64, "0");
+        res.end(JSON.stringify({ok:true, sourceRevisions:[sourceAt(remoteVersion)],
+          chatDigests:{chat:remoteVersion}, chatMetadataShapes:{chat:shapeOf(remoteChat)}}));
+        return;
+      }
       if (!body.chat) {
         res.statusCode = 500;
         res.end(JSON.stringify({detail:'fixture expects a full new recovery copy'}));
@@ -75,7 +95,7 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const chatId = url.searchParams.get('chatId');
     const chat = chatId ? (chatId === 'chat' ? (remoteChanged ? remoteChat : localChat) : persistedCopies.get(chatId)) : null;
-    const source = {storeId:'chat.app',scope:'app',exists:true,digest:remoteVersion,status:'ok'};
+    const source = sourceAt(remoteVersion);
     if (url.searchParams.get('catalog') === '1') {
       const entries = [remoteChanged ? remoteChat : localChat, ...persistedCopies.values()].map(({items, ...metadata}) =>
         ({...metadata,sourceProjectPath:'',sourceStoreId:'chat.app'}));
@@ -83,7 +103,8 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (!chat) { res.statusCode=404; res.end(JSON.stringify({detail:'fixture chat not found'})); return; }
-    res.end(JSON.stringify({ok:true,chats:[chat],itemOrder:chat.items.map(item=>item.id),count:1,sources:[source],sourceRevision:source,hasOlder:false,nextBefore:null,
+    const owner = url.searchParams.get("owner") === "1" ? {...chat, items:chat.items.slice(-12)} : chat;
+    res.end(JSON.stringify({ok:true,chats:[owner],itemOrder:chat.items.map(item=>item.id),count:1,sources:[source],sourceRevision:source,hasOlder:false,nextBefore:null,
       chatDigests:{[chat.id]:chat.id==='chat'?remoteVersion:digestOf()},chatMetadataShapes:{[chat.id]:shapeOf(chat)}}));
     return;
   }
@@ -133,6 +154,67 @@ try {
   assert.ok(versions.find(chat => chat.id !== 'chat')?.title.startsWith('local dirty'),
     'local revision reads back as a separate persisted chat');
   console.log('PASS conflict resolution preserves both local and remote versions on server readback');
+  await page.close();
+
+  // Two real hook instances share one chat store. Only the final 12 of the
+  // original 42 rows are loaded in the writable owner.
+  persistedCopies.clear();
+  persistedCopies.set("peer", {...localChat, id:"peer", sessionId:"peer-session"});
+  remoteVersion = "671".padStart(64, "0");
+  remoteChat = {...localChat, revision:671, items:Array.from({length:42}, (_, n) => ({
+    id:"u" + n, type:"user", clientTurnId:"turn-" + n, text: n === 41 ? "通过" : "row " + n,
+    ...(n === 41 ? {composerQueued:true, queueStatus:"queued", queuedFrom:true} : {}),
+  }))};
+  async function openWindow() {
+    const tab = await browser.newPage();
+    tab.setDefaultTimeout(6000);
+    await tab.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
+    await tab.goto(origin);
+    await tab.waitForFunction(() => window.testApi?.sessions?.chatStorageReady);
+    await tab.evaluate(() => window.testApi.sessions.loadChatOwner("chat"));
+    assert.equal(await tab.evaluate(() => window.testApi.sessions.getChatById("chat").items.length), 12);
+    return tab;
+  }
+  const edit = (tab, fields) => tab.evaluate(async update => {
+    const sessions = window.testApi.sessions;
+    sessions.updateChat("chat", row => ({...row, revision:row.revision+1,
+      items:row.items.map(item => item.id === "u41" ? {...item, ...update} : item)}));
+    try { await sessions.persistChatsNow("chat"); return true; }
+    catch { return false; }
+  }, fields);
+  const left = await openWindow();
+  const right = await openWindow();
+  const readVersion = remoteVersion;
+  assert.equal(await edit(right, {composerQueued:false, queueStatus:"steering"}), true);
+  const movedVersion = remoteVersion;
+  // Opening another chat updates the shared catalog, never this chat's read token.
+  await left.evaluate(() => window.testApi.sessions.loadChatOwner("peer"));
+  const localSave = await edit(left, {text:"通过，保留此选项"});
+  assert.equal(saves[1].sourceRevisions[0].digest, readVersion);
+  assert.equal(saves[1].chatPatch.baseDigest, readVersion);
+  assert.equal(localSave, true);
+  assert.equal(saves.length, 3);
+  assert.equal(saves[2].sourceRevisions[0].digest, movedVersion);
+  assert.equal(saves[2].chatPatch.baseDigest, movedVersion);
+  assert.deepEqual(saves[2].chatPatch.itemPatches.u41.map(change=>change.path), ["/text"]);
+  assert.equal(remoteChat.items.length, 42);
+  assert.equal(remoteChat.items.at(-1).queueStatus, "steering");
+  assert.equal(remoteChat.items.at(-1).text, "通过，保留此选项");
+  assert.equal(await left.evaluate(() => window.testApi.sessions.chatPersistenceBlocked), false);
+  await right.close();
+
+  const other = await openWindow();
+  assert.equal(await edit(left, {text:"窗口 A 的修改"}), true);
+  assert.equal(await edit(other, {text:"窗口 B 的修改"}), false);
+  await other.waitForFunction(() => window.testApi.sessions.chatPersistenceBlocked);
+  assert.equal(remoteChat.items.at(-1).text, "窗口 A 的修改");
+  assert.equal(await other.evaluate(() => window.testApi.sessions.getChatById("chat").items.at(-1).text), "窗口 B 的修改");
+  assert.equal(await other.evaluate(() => window.testApi.sessions.resolveChatStorageConflict()), true);
+  const copy = [...persistedCopies.values()].find(row => row.id !== "peer");
+  assert.equal(copy.items.length, 42);
+  assert.equal(copy.items.at(-1).text, "窗口 B 的修改");
+  assert.equal(remoteChat.items.at(-1).text, "窗口 A 的修改");
+  console.log("PASS revision 671, 42/12 rows, owner CAS, 409 queue rebase and two-window text recovery");
 } finally {
   await browser?.close();
   server.closeAllConnections();

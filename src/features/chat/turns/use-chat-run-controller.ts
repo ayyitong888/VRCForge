@@ -171,6 +171,7 @@ export function useChatRunController({
   const queueRef = useRef<QueuedTurn[]>([]);
   const lanesRef = useRef(new Map<string, ForegroundLane>());
   const steerIntentRef = useRef(new Map<string, QueuedTurn>());
+  const steeringQueuedIdsRef = useRef(new Set<string>());
   const backgroundTurnAbortRefs = useRef(new Map<string, AbortController>());
   const titleGenerationAttemptedRef = useRef(new Set<string>());
   const rehydratedRef = useRef(false);
@@ -499,6 +500,7 @@ export function useChatRunController({
       if (head.queueStatus === "waiting_for_resources" || head.queueStatus === "delivery_unverified" || !head.queueId) {
         let requestError: unknown;
         const result = await recordAgentRunQueued(endpoint, {
+          chatId: head.chatId || chatId,
           sessionId: head.sessionId,
           laneId: head.queueLaneId || head.chatId,
           clientTurnId: head.id,
@@ -754,7 +756,8 @@ export function useChatRunController({
     });
     const lane = foregroundLane(visibleOwnerChatId);
     trace("submit_received", { pendingDispatches: lane.pendingDispatches, requestedDeliveryMode: options.deliveryMode || "steer" });
-    if ((lane.sending || continuedTurn || nextQueueTurn(visibleOwnerChatId)) && !turn.queueId) {
+    if ((lane.sending || continuedTurn || nextQueueTurn(visibleOwnerChatId))
+      && (!turn.queueId || options.deliveryMode === "steer")) {
       const reservation = lane.arbitration.reserve(turn.id, queueRef.current.length);
       if (!reservation) {
         trace("reservation_rejected");
@@ -853,6 +856,7 @@ export function useChatRunController({
           attempted = true;
           try {
             const result = await recordAgentRunQueued(queueEndpoint, {
+              chatId: ownerChatId,
               sessionId: queuedTurn.sessionId,
               laneId: queuedTurn.queueLaneId,
               clientTurnId: turn.id,
@@ -900,6 +904,17 @@ export function useChatRunController({
        }, lane.sending || lane.stopping || Boolean(nextQueueTurn(visibleOwnerChatId)));
       const arbitration = await reservation.decision;
        if (arbitration === "steered") {
+          if (existing) {
+            queueRef.current = queueRef.current.filter((item) => item.id !== turn.id || item.chatId !== ownerChatId);
+            setQueued([...queueRef.current]);
+            updateChat(ownerChatId, (current) => ({
+              ...touchChat(current),
+              items: current.items.map((item) => item.type === "user" && item.clientTurnId === turn.id && item.composerQueued
+                ? { ...item, composerQueued: undefined, queueStatus: "steering",
+                    queueEnvelope: { ...item.queueEnvelope, queueId: undefined, sequence: undefined } }
+                : item),
+            }));
+          }
           const persistStartedAt = performance.now();
           trace("persist_started");
           void persistChatsNow?.().then(() => {
@@ -918,14 +933,16 @@ export function useChatRunController({
        }
        const durableTurn: QueuedTurn = {
          ...queuedTurn,
-         queueId: queueResult?.queueId,
-         queueSequence: queueResult?.sequence,
+         queueId: queueResult?.queueId ?? turn.queueId,
+         queueSequence: queueResult?.sequence ?? turn.queueSequence,
          ...(!admitted && !stoppingOwner()
            ? rejectedEnqueue(queueResult, dispatchError, targetClientTurnId ? "steer" : "enqueue")
            : { queueStatus: stoppingOwner() || queueResult?.status === "paused" ? "paused" as const : "queued" as const }),
         };
        steerIntentRef.current.delete(turn.id);
-       queueRef.current.push(durableTurn);
+       const existingQueuedIndex = queueRef.current.findIndex((candidate) => candidate.id === turn.id && candidate.chatId === ownerChatId);
+       if (existingQueuedIndex >= 0) queueRef.current[existingQueuedIndex] = durableTurn;
+       else queueRef.current.push(durableTurn);
        queueRef.current.sort((a, b) => (a.queueSequence ?? Number.MAX_SAFE_INTEGER) - (b.queueSequence ?? Number.MAX_SAFE_INTEGER));
        updateChat(ownerChatId, (current) => ({
          ...touchChat(current),
@@ -940,7 +957,8 @@ export function useChatRunController({
       // The active run may have reached its finally block while the queue
       // request was in flight. In that race, take ownership of this queued
       // turn immediately if this chat no longer has a foreground runner.
-       if (admitted && !lane.stopping && !lane.sending && nextQueueTurn(visibleOwnerChatId) === durableTurn) {
+       if (admitted && !(options.deliveryMode === "steer" && queueResult?.mode !== "steer")
+         && !lane.stopping && !lane.sending && nextQueueTurn(visibleOwnerChatId) === durableTurn) {
          dequeueTurn(durableTurn);
         setQueued([...queueRef.current]);
         lane.arbitration.runnerStarted();
@@ -1054,6 +1072,7 @@ export function useChatRunController({
         ...turn.relayAttribution,
         unityCaptureRequested: turn.unityCaptureRequested,
         agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+        plannerRoute: plannerRouteForTurn(turn),
         subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
         planMode: turn.planMode === true,
         attachments: storedAttachments,
@@ -1095,6 +1114,7 @@ export function useChatRunController({
     const rpcStartedAt = performance.now();
     let enqueueError: unknown;
     const result = await recordAgentRunQueued(endpoint, {
+      chatId: ownerChatId,
       sessionId: queuedTurn.sessionId,
       laneId: queuedTurn.queueLaneId,
       clientTurnId: queuedTurn.id,
@@ -1244,22 +1264,28 @@ export function useChatRunController({
       && (!ownerChatId || candidate.chatId === ownerChatId));
     if (!current || current.staleBranch) return "failed";
     const chatId = current.chatId || current.queueLaneId;
-    const owner = getChatById(chatId || "");
-    const saved = owner?.items.find(item => item.type === "user" && item.clientTurnId === turnId);
-    const relayItem = saved?.type === "user" && relayAttribution(saved) ? saved
-      : isAgentRelayInput(current.id) ? { ...current.relayAttribution, id: `user-${current.id}`,
-        type: "user" as const, text: current.text, clientTurnId: current.id } : undefined;
-    if (!await removeQueuedTurn(turnId, ownerChatId, "steer")) return "failed";
-    return submitTurn({
-      ...current,
-      ...(relayItem ? { ...replayInputIdentity(relayItem, "retry"), text: displayedUserMessageText(relayItem) }
-        : { id: createClientTurnId(current.id) }),
-      attachments: resolveAttachmentPayloadReferences(current.attachments, owner?.attachmentPayloads),
-      queueId: undefined,
-      queueSequence: undefined,
-      queueStatus: undefined,
-      queuedFrom: false,
-    }, { deliveryMode: "steer" });
+    const actionKey = `${chatId || ""}\n${turnId}`;
+    if (!chatId || steeringQueuedIdsRef.current.has(actionKey)) return "failed";
+    steeringQueuedIdsRef.current.add(actionKey);
+    try {
+      const owner = getChatById(chatId);
+      const saved = owner?.items.find(item => item.type === "user" && item.clientTurnId === turnId);
+      if (!owner || !followsChatSession(owner, current.sessionId) || saved?.type !== "user"
+        || (saved.queueEnvelope?.sessionId && saved.queueEnvelope.sessionId !== current.sessionId)) return "failed";
+      const attachments = resolveAttachmentPayloadReferences(current.attachments, owner.attachmentPayloads);
+      // A cross-chat agent relay is replayed with its attribution and authorization boundary.
+      // Normal user inputs stay on the original durable row until the current turn accepts them.
+      if (relayAttribution(saved)) {
+        if (!await removeQueuedTurn(turnId, ownerChatId, "steer")) return "failed";
+        return submitTurn({
+          ...current, ...replayInputIdentity(saved, "retry"), text: displayedUserMessageText(saved), attachments,
+          queueId: undefined, queueSequence: undefined, queueStatus: undefined, queuedFrom: false,
+        }, { deliveryMode: "steer" });
+      }
+      return await submitTurn({ ...current, attachments, queuedFrom: false }, { deliveryMode: "steer" });
+    } finally {
+      steeringQueuedIdsRef.current.delete(actionKey);
+    }
   }
 
   async function runTurnNow(chatId: string, turn: QueuedTurn, options?: RunSingleTurnOptions) {
@@ -1817,9 +1843,4 @@ export function useChatRunController({
     applyRuntimeDelta,
     applyFollowupReceipt,
   };
-}
-
-function createClientTurnId(previousId: string): string {
-  const generated = globalThis.crypto?.randomUUID?.();
-  return generated || `${previousId}-edit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }

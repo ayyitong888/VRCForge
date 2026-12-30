@@ -83,7 +83,7 @@ QUESTION_LANGUAGE_INSTRUCTION = (
     "Leave API names, internal IDs, diagnostic details and the agent's verification plan out of the question. "
     "Use short, specific choices such as 'Use the green texture' and 'Keep the current texture' instead of a bare 'Yes' or 'No'. Include an unsure choice when relevant. "
     "For visual_checkpoint, ask one short question about the pictures. Omit the handoff summary. Use explicit pass and fail resolutions. "
-    "A submitted reply closes that question. Only pass grants visual acceptance; follow up only when there is a new decision to make. "
+    "A reply closes the question. A pass with known defects, stale or incomplete evidence records preference only. Follow up only for a new decision. "
 )
 QUESTION_INPUT_SCHEMA = {
     "type": "object", "required": ["question"], "additionalProperties": True,
@@ -100,11 +100,6 @@ QUESTION_INPUT_SCHEMA = {
                                "description": "For a visual_checkpoint, cite the actual observation action IDs being shown, when available."},
         "reviewedCaptureIds": {"type": "array", "maxItems": 32, "items": {"type": "string"},
                               "description": "Exact capture IDs to show, including an earlier comparison frame or a specific view from a repeated or multi-view capture."},
-        "modelReview": {"type": "string", "enum": ["settled_normal_clear", "needs_adjustment"],
-                        "description": "For runtime observation acceptance, only after inspecting the actual images and mesh, "
-                                       "confirm a settled target, normal visibility and no known issues with settled_normal_clear. "
-                                       "Cite reviewedCaptureIds as jobId:fileIndex from one observation run, visualEvidenceTarget "
-                                       "as the avatar path and reviewedTodoIds. Use a decision instead if adjustment is needed."},
         "reviewedTodoIds": {"type": "array", "maxItems": 16, "uniqueItems": True,
                             "items": {"type": "string", "minLength": 1, "maxLength": 120},
                             "description": "For a visual_checkpoint, identify the current conversation's TODO items whose result the user is being asked to review."},
@@ -118,7 +113,7 @@ QUESTION_INPUT_SCHEMA = {
             "items": {"anyOf": [
                 {"type": "string", "minLength": 1, "maxLength": 160},
                 {"type": "object", "required": ["label"], "properties": {
-                    "id": {"type": "string", "maxLength": 120},
+                    "id": {"type": "string", "maxLength": 120, "description": "Unique option ID. Do not use the reserved IDs custom or skip."},
                     "label": {"type": "string", "minLength": 1, "maxLength": 160, "description": "A short answer in everyday language, such as completed, could not find the button, or unsure; no implementation jargon."},
                     "description": {"type": "string", "maxLength": 500, "description": "If needed, explain the consequence of this choice in the user's language; omit diagnostic details."},
                     "value": {"type": "string", "maxLength": 500},
@@ -542,7 +537,7 @@ class AgentQuestionPersistence:
                 history_seed.update({key: merged_seed[key] for key in (
                     "requestedArguments", "managedVisualCaptureActionIds",
                 ) if key in merged_seed})
-            if merged.get("selectedOptionId") == "skip" and isinstance(conversation := merged_seed.get("_nativeConversation"), Mapping):
+            if visual_feedback.answer_action(merged) == "skip" and isinstance(conversation := merged_seed.get("_nativeConversation"), Mapping):
                 merged["runtimeNativeSkipBinding"] = conversation.get("binding")
             merged["runtimeTaskSeed"] = history_seed
         questions[question_id] = merged
@@ -615,6 +610,7 @@ class AgentQuestionService:
         raw_options = _as_list(values.get("options") or values.get("choices")) or (
             visual_feedback.DEFAULT_REVIEW_CHOICES if kind == "visual_checkpoint" else ())
         options: list[dict[str, str]] = []
+        option_ids = set()
         for index, option in enumerate(raw_options):
             if isinstance(option, str):
                 label = _question_text(option, "option.label", 160)
@@ -634,8 +630,11 @@ class AgentQuestionService:
                 continue
             if label:
                 normalized_option = {"id": option_id, "label": label, "value": value, "description": description}
-                if resolution and kind == "visual_checkpoint":
-                    normalized_option["resolution"] = resolution
+                if not option_id or option_id.casefold() in {"skip", "custom"} or option_id in option_ids:
+                    raise AgentQuestionServiceError("Question option IDs must be nonempty, unique and not reserved.")
+                option_ids.add(option_id)
+                if kind == "visual_checkpoint":
+                    normalized_option["resolution"] = resolution or visual_feedback.option_resolution(normalized_option)
                 options.append(normalized_option)
         if len(options) == 1:
             raise AgentQuestionServiceError("Question choices require at least two options.", status_code=400)
@@ -645,7 +644,6 @@ class AgentQuestionService:
         goal_review = kind == "visual_checkpoint" and isinstance(runtime_seed, Mapping) and runtime_seed.get("acceptanceGoalId")
         blocking = values.get("blocking") is not False or bool(goal_delivery_id or goal_review)
         if tool_loop_pause:
-            option_ids = {option["id"] for option in options}
             if (kind != "decision" or not blocking or goal_delivery_id
                     or len(options) != 2 or option_ids != {"continue", "stop"}):
                 raise AgentQuestionServiceError(
@@ -665,6 +663,8 @@ class AgentQuestionService:
             "owner": self._summarize(values.get("owner") or "agent", 80),
             "goalDeliveryId": goal_delivery_id,
         }
+        if raw_options is visual_feedback.DEFAULT_REVIEW_CHOICES:
+            event["usesDefaultOptions"] = True
         reviewed_todos = values.get("reviewedTodoIds", [])
         if (not isinstance(reviewed_todos, list) or len(reviewed_todos) > 16
                 or any(not isinstance(todo, str) or not todo.strip() or len(todo.strip()) > 120 for todo in reviewed_todos)
@@ -679,15 +679,14 @@ class AgentQuestionService:
             event["userActionSummary"] = action_summary
         event["blocking"] = blocking
         if kind == "visual_checkpoint" and isinstance(review := values.get("_validatedVisualEvidence"), Mapping):
-            if review.get("reviewError"):
-                raise AgentQuestionServiceError(f"Invalid visual evidence: {review['reviewError']}", status_code=400)
-            if review.get("observationRunId"):
-                event["observationRunId"] = review["observationRunId"]
-            if review.get("observationRunId") or review.get("requiresCaptureDisplay"):
+            if review.get("ownershipError"):
+                raise AgentQuestionServiceError(str(review["ownershipError"]))
+            event.update({key: review[key] for key in (
+                "visualEvidenceTarget", "reviewedActionIds", "reviewedVisualActionIds", "reviewedVisualReceiptIds",
+                "reviewedCaptures", "unavailableCaptureIds", "observationRunId", "requiresCaptureDisplay", "reviewFacts",
+            ) if key in review})
+            if event.get("observationRunId") or event.get("unavailableCaptureIds"):
                 event["requiresCaptureDisplay"] = True
-            event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "reviewedVisualActionIds",
-                                                       "reviewedVisualReceiptIds", "reviewedCaptures", "unavailableCaptureIds", "visualReview")
-                          if key in review})
         if isinstance(runtime_seed, Mapping) and runtime_seed:
             event["runtimeTaskSeed"] = dict(runtime_seed)
             event["runtimeSessionId"] = str(values.get("_runtimeSessionId") or values.get("sessionId") or "").strip()
@@ -698,18 +697,7 @@ class AgentQuestionService:
         with _locked(self._persistence.shared_state_lock):
             rechecks = _question_text(values.get("rechecksQuestionId"), "rechecksQuestionId", 180)
             if rechecks:
-                previous = self._project(include_answered=True).get(rechecks)
-                if (kind != "visual_checkpoint" or not session_id or previous is None
-                        or previous.get("sessionId") != session_id
-                        or bool(previous.get("projectRoot")) != bool(project_root)
-                        or self._scope.normalize_path(str(previous.get("projectRoot") or ""))
-                        != self._scope.normalize_path(project_root)
-                        or previous.get("kind") != "visual_checkpoint"
-                        or previous.get("status") != "answered" or previous.get("resolution") == "pass"):
-                    raise AgentQuestionServiceError(
-                        "rechecksQuestionId must identify an unaccepted visual checkpoint in this session and project.",
-                        status_code=400,
-                    )
+                self._require_open_recheck(event, rechecks)
                 event["rechecksQuestionId"] = rechecks
             runtime_ask = event.get("originTurnId") and isinstance(runtime_seed, Mapping) and runtime_seed.get("requestedTool") == "vrcforge_ask_user"
             if source_tool == "call_user" or runtime_ask:
@@ -726,7 +714,7 @@ class AgentQuestionService:
                         and existing.get("reviewedTodoIds", []) == event.get("reviewedTodoIds", [])
                         and existing.get("visualEvidenceTarget") == event.get("visualEvidenceTarget")
                         and all(existing.get(key, []) == event.get(key, []) for key in (
-                            "reviewedActionIds", "reviewedCaptures", "reviewedVisualReceiptIds", "visualReview"))
+                            "reviewedActionIds", "reviewedCaptures", "reviewedVisualReceiptIds", "unavailableCaptureIds", "reviewFacts"))
                         and str(existing.get("sessionId") or "") == session_id
                         and self._scope.normalize_path(str(existing.get("projectRoot") or ""))
                         == self._scope.normalize_path(project_root)
@@ -758,6 +746,14 @@ class AgentQuestionService:
                 }
             )
         return payload
+
+    def _require_open_recheck(self, question, rechecks):
+        issues = self.unresolved_visual_feedback(session_id=question["sessionId"], project_root=question["projectRoot"])
+        issue = next((row for row in issues if row["questionId"] == rechecks), None)
+        if not visual_feedback.recheck_matches(question, issue):
+            raise AgentQuestionServiceError(
+                "rechecksQuestionId must identify an open visual issue for this session, project, target and TODO scope."
+            )
 
     def answer(
         self, question_id: str, params: Mapping[str, object] | None = None, *, foreground_app: bool = False,
@@ -798,55 +794,33 @@ class AgentQuestionService:
                 answered = existing
                 payload: dict[str, object] = {"ok": True, "question": self._redact(existing), "idempotent": True}
             else:
-                selected_option_id = _question_text(
-                    values.get("selectedOptionId") or values.get("optionId"),
-                    "selectedOptionId",
-                    120,
-                )
+                if rechecks := existing.get("rechecksQuestionId"):
+                    self._require_open_recheck(existing, rechecks)
+                option_id = _question_text(values.get("selectedOptionId") or values.get("optionId"), "selectedOptionId", 120)
+                action = str(values.get("answerAction") or "").strip()
+                kind = existing.get("kind")
+                try:
+                    answer_action, option = visual_feedback.selected_choice(_as_list(existing.get("options")), option_id, action)
+                    if kind == "visual_checkpoint":
+                        resolution = visual_feedback.answer_resolution(
+                            option, answer_action, str(values.get("resolution") or "").strip().lower(), explicit_action=bool(action))
+                except ValueError as error:
+                    raise AgentQuestionServiceError(str(error)) from error
+                selected_option_id = option_id if option else ""
+                skip_without_dispatch = answer_action == "skip"
                 answer_text = _question_text(values.get("answer") or values.get("value"), "answer", 2000)
+                if not answer_text and option:
+                    answer_text = _question_text(option.get("value") or option.get("label"), "answer", 2000)
                 if settle_only and not answer_text:
                     answer_text = explicit_resolution
-                if not answer_text and selected_option_id:
-                    for option in _as_list(existing.get("options")):
-                        if not isinstance(option, Mapping) or str(option.get("id") or "") != selected_option_id:
-                            continue
-                        answer_text = _question_text(option.get("value") or option.get("label"), "answer", 2000)
-                        break
-                if not answer_text and not feedback_attachments and selected_option_id != "skip":
-                    raise AgentQuestionServiceError("An answer is required.", status_code=400)
-                kind = str(existing.get("kind") or "decision").strip().lower()
-                resolution = str(values.get("resolution") or "").strip().lower()
-                selected_option = next(
-                    (option for option in _as_list(existing.get("options"))
-                     if isinstance(option, Mapping) and str(option.get("id") or "") == selected_option_id),
-                    None,
-                ) if selected_option_id else None
+                if not answer_text and not feedback_attachments and not skip_without_dispatch:
+                    raise AgentQuestionServiceError("An answer is required.")
                 if tool_loop_pause and (selected_option_id not in {"continue", "stop"} or feedback_attachments):
                     raise AgentQuestionServiceError(
                         "Choose Continue or Stop for this runtime tool-loop Question.", status_code=400,
                     )
                 tool_loop_stop = tool_loop_pause and selected_option_id == "stop"
-                skip_without_dispatch = selected_option_id == "skip"
-                # The App submits custom replies and skips as answer-source IDs;
-                # only a declared choice ID must belong to the Question options.
-                if selected_option_id not in {"", "custom", "skip"} and selected_option is None:
-                    raise AgentQuestionServiceError("Selected Question option does not belong to this Question.", status_code=400)
                 if kind == "visual_checkpoint":
-                    if resolution and resolution not in visual_feedback.VISUAL_RESOLUTIONS:
-                        raise AgentQuestionServiceError("Unsupported visual checkpoint resolution.", status_code=400)
-                    if selected_option_id == "skip" and resolution:
-                        raise AgentQuestionServiceError("Skipping a Question cannot record a visual resolution.", status_code=400)
-                    option_resolution = "" if selected_option_id == "skip" else visual_feedback.option_resolution(selected_option, answer_text)
-                    if not resolution:
-                        resolution = option_resolution
-                    elif selected_option is not None:
-                        declared_resolution = str(selected_option.get("resolution") or "").strip().lower()
-                        if declared_resolution and declared_resolution != resolution:
-                            raise AgentQuestionServiceError("Selected Question option does not match the visual resolution.", status_code=400)
-                        if option_resolution and option_resolution != resolution:
-                            raise AgentQuestionServiceError("Selected Question option does not match the visual resolution.", status_code=400)
-                        if not declared_resolution and not option_resolution:
-                            raise AgentQuestionServiceError("Selected Question option has no declared visual resolution.", status_code=400)
                     if resolution == "pass" and existing.get("requiresCaptureDisplay"):
                         error = visual_feedback.acceptance_error(existing, values.get("displayedCaptureUris"),
                                                                  current.values(), self._scope.normalize_path, self._runtime_resolution)
@@ -865,7 +839,7 @@ class AgentQuestionService:
                     "status": "answered",
                     "questionId": resolved_id,
                     "answer": str(self._scope.redact_goal_persistence(answer_text) or ""),
-                    "selectedOptionId": selected_option_id,
+                    "answerAction": answer_action, "selectedOptionId": selected_option_id,
                     "attachments": feedback_attachments,
                     "projectRoot": str(values.get("projectRoot") or existing.get("projectRoot") or ""),
                     "sessionId": str(values.get("sessionId") or existing.get("sessionId") or ""),
@@ -887,15 +861,15 @@ class AgentQuestionService:
                 if answered is None:
                     raise OSError("Question storage did not preserve the answer.")
                 payload = {"ok": True, "question": self._redact(answered)}
-        if (answered.get("kind") == "visual_checkpoint" and answered.get("selectedOptionId") != "skip"
-                and self._runtime_resolution is not None):
+        if (answered.get("kind") == "visual_checkpoint" and visual_feedback.answer_action(answered) != "skip"
+                and self._runtime_resolution is not None and not visual_feedback.preference_only(answered)):
             receipt = (self._runtime_resolution.accept_visual if answered.get("resolution") == "pass"
                        else self._runtime_resolution.pending_visual)
             if receipt is not None:
                 receipt(deepcopy(answered))
         # A persisted answer can precede an interrupted Goal projection. Its
         # resolver is idempotent, so retries must finish that durable handoff.
-        if goal_delivery_id and answered.get("selectedOptionId") == "skip":
+        if goal_delivery_id and visual_feedback.answer_action(answered) == "skip":
             if self._goal_resolution.skip is not None:
                 payload["goalDelivery"] = self._goal_resolution.skip(resolved_id)
         elif goal_delivery_id:
@@ -1072,7 +1046,7 @@ class AgentQuestionService:
     def _resolve_queued_question(self, question: Mapping[str, object]) -> bool:
         if self._runtime_resolution is None:
             return False
-        if question.get("selectedOptionId") == "skip":
+        if visual_feedback.answer_action(question) == "skip":
             # Older builds could persist Skip as queued before they crashed.
             with _locked(self._persistence.shared_state_lock):
                 self._settle_skipped_runtime_question(question)
@@ -1146,8 +1120,9 @@ class AgentQuestionService:
         for row in records:
             if row and row.get("goalDeliveryId") == delivery_id:
                 item = {key: row.get(key) for key in ("questionId", "goalDeliveryId", "sessionId", "projectRoot",
-                                                       "createdAt", "status", "blocking", "selectedOptionId")}
-                if row.get("status") == "answered" and row.get("selectedOptionId") != "skip":
+                                                       "createdAt", "status", "blocking", "selectedOptionId", "answerAction")}
+                item["answerAction"] = visual_feedback.answer_action(row)
+                if row.get("status") == "answered" and item["answerAction"] != "skip":
                     item["continuationPrompt"] = self._continuation_prompt(row)
                 snapshots.append(item)
         return tuple(snapshots)
@@ -1253,7 +1228,7 @@ class AgentQuestionService:
         receipts = []
         for question in self._project(include_answered=True).values():
             if (question.get("sessionId") != session_id or question.get("status") != "answered"
-                    or question.get("selectedOptionId") != "skip"):
+                    or visual_feedback.answer_action(question) != "skip"):
                 continue
             seed = question.get("runtimeTaskSeed")
             if not isinstance(seed, Mapping):
@@ -1322,7 +1297,7 @@ class AgentQuestionService:
                 question.get("sessionId") != session_id
                 or self._scope.normalize_path(str(question.get("projectRoot") or "")) != project
                 or question.get("status") != "answered"
-                or question.get("selectedOptionId") == "skip"
+                or visual_feedback.answer_action(question) == "skip"
                 or question.get("kind") == "visual_checkpoint"
             ):
                 continue
@@ -1347,6 +1322,7 @@ class AgentQuestionService:
             **{key: issue[key] for key in ("questionId", "originTurnId", "visualEvidenceTarget", "reviewedActionIds",
                                             "reviewedVisualReceiptIds", "reviewedCaptures", "reviewedTodoIds") if key in issue},
             "resolution": issue.get("resolution") or "feedback",
+            **({"reviewFacts": issue["reviewFacts"]} if issue.get("reviewFacts") else {}),
             **({"question": self._sanitize_answer_for_model(str(issue["question"]))} if issue.get("question") else {}),
             "answer": self._sanitize_answer_for_model(str(issue.get("answer") or "")),
         } for issue in issues[-6:]]
@@ -1369,8 +1345,11 @@ class AgentQuestionService:
         guidance = "Resume the unfinished work under the existing constraints and do not repeat completed steps."
         if values.get("kind") == "visual_checkpoint":
             resolution = str(values.get("resolution") or "")
-            if resolution != "pass":
-                disposition = "skip" if selected_option_id == "skip" else resolution or "feedback without a verdict"
+            if visual_feedback.preference_only(values):
+                guidance = ("The user approved the displayed appearance only. Existing defects, missing coverage "
+                            "and unresolved technical checks still apply. Review the evidence before claiming completion.")
+            elif resolution != "pass":
+                disposition = "skip" if visual_feedback.answer_action(values) == "skip" else resolution or "feedback without a verdict"
                 guidance = f"Visual checkpoint response is {disposition}. It does not approve the preview. "
                 if disposition in {"later", "uncertain", "skip"}:
                     guidance += "The result remains unassessed, not rejected. Honor the user's answer and continue only independent authorized work. Do not repeat the question."
@@ -1407,6 +1386,12 @@ class AgentQuestionService:
             if "reviewedCaptures" in images:
                 source = {**source, "unavailableCaptureIds": [], **images}
         public = deepcopy({key: item for key, item in source.items() if key not in _PRIVATE_QUESTION_FIELDS})
+        if source.get("kind") == "visual_checkpoint":
+            for option in _as_list(public.get("options")):
+                if isinstance(option, dict):
+                    option["resolution"] = visual_feedback.option_resolution(option)
+        if source.get("status") == "answered":
+            public["answerAction"] = visual_feedback.answer_action(source)
         redacted = self._persistence.redact(public)
         result = dict(redacted) if isinstance(redacted, Mapping) else {}
         seed = source.get("runtimeTaskSeed")

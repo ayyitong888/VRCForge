@@ -509,9 +509,10 @@ def register_vision_audit(register_tool, audit_managed_avatar_multi_screenshot_f
         "vrcforge_vision_audit_multi",
         (
             "Audit one frozen fixed-angle avatar capture produced by the approved VRCForge capture tool. "
-            "When to use: when that tool returned a captureReceipt and the task needs complete multi-angle visual coverage. "
-            "For a specific visual concern, supply verificationQuestion with the disputed part and condition. "
-            "A local question can return inconclusive when the capture is broad or the part is obstructed. "
+            "When to use: use reviewMode=whole_group (default) when every frozen angle must independently pass; "
+            "a verificationQuestion may still name the issue each angle must answer. "
+            "Use reviewMode=targeted_question with verificationQuestion only when the task asks one localized question; "
+            "that answer reports uncovered angles and never sets whole-group visualVerified. "
             "When NOT to use: do not provide local paths, reuse an old receipt, capture screenshots, or audit a partial image set. "
             "Negative example: do not call this tool with imagePaths from the user's filesystem."
         ),

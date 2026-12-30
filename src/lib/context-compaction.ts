@@ -86,17 +86,13 @@ export function contextUsageMatchesModel(
   if (!usage) {
     return false;
   }
-  const expectedProvider = provider.trim().toLowerCase();
-  const expectedModel = normalizeModelId(model);
-  const measuredProvider = String(usage.provider || "").trim().toLowerCase();
-  const measuredModel = normalizeModelId(String(usage.model || ""));
+  const expectedProvider = normalizeContextProvider(provider);
+  const measuredProvider = normalizeContextProvider(String(usage.provider || ""));
   return Boolean(
     expectedProvider
-      && expectedModel
       && measuredProvider
-      && measuredModel
       && expectedProvider === measuredProvider
-      && expectedModel === measuredModel,
+      && modelIdsMatch(model, String(usage.model || "")),
   );
 }
 
@@ -363,20 +359,7 @@ export function projectRuntimeCompactionItems(
 }
 
 export function normalizeContextProvider(provider: string): string {
-  const key = provider.trim().toLowerCase();
-  if (key.includes("gemini") || key.includes("google") || key.includes("vertex")) {
-    return "gemini";
-  }
-  if (key.includes("anthropic") || key.includes("claude")) {
-    return "anthropic";
-  }
-  if (key.includes("deepseek")) {
-    return "deepseek";
-  }
-  if (key.includes("openai")) {
-    return "openai";
-  }
-  return key || "unknown";
+  return provider.trim().toLowerCase();
 }
 
 export function resolveContextLimit(
@@ -737,13 +720,9 @@ function reductionTokens(previous?: PreviousCompactionWindow): number | undefine
   return before === undefined || after === undefined ? undefined : Math.max(0, before - after);
 }
 
-function normalizeModelId(model: string): string {
-  const value = model.trim().toLowerCase();
-  const modelsPathIndex = value.lastIndexOf("/models/");
-  if (modelsPathIndex >= 0) {
-    return value.slice(modelsPathIndex + "/models/".length);
-  }
-  return value.replace(/^models\//, "");
+export function modelIdsMatch(left: string, right: string): boolean {
+  const id = left.trim();
+  return Boolean(id && id === right.trim());
 }
 
 export function advertisedContextWindow(model?: ContextModelInfo): number | undefined {

@@ -1,11 +1,12 @@
 import { answerAgentQuestion, type AgentQuestion } from "../../../lib/api";
+import type { QuestionAnswerChoice } from "../../../lib/api/types";
 import type { ChatAttachment, ConversationItem } from "../../../lib/chat-types";
 import { questionAnswerItem } from "../../../lib/question-answer";
 import { serializeChatAttachments } from "../../../lib/conversation-utils";
 
 type AnswerOwner = { id: string; sessionId?: string; projectPath?: string };
 type AnswerReceipt = Awaited<ReturnType<typeof answerAgentQuestion>>;
-type AnswerOperation = (questionId: string, optionId: string, value: string, attachments?: ChatAttachment[], displayedCaptureUris?: string[]) => Promise<boolean>;
+export type AnswerFromCard = (questionId: string, choice: QuestionAnswerChoice, value: string, displayedCaptureUris?: string[]) => void | Promise<void>;
 
 export function createQuestionAnswerActions(input: {
   endpoint: string;
@@ -18,8 +19,9 @@ export function createQuestionAnswerActions(input: {
   refreshContinuations(): void;
   unavailableMessage(): string;
   reportFailure(cause: unknown): string;
-}): { answerFromCard: (questionId: string, optionId: string, value: string, displayedCaptureUris?: string[]) => Promise<void>; submitFromComposer: AnswerOperation } {
-  const submitAnswer: AnswerOperation = async (questionId, optionId, value, attachments = [], displayedCaptureUris) => {
+}) {
+  const submitAnswer = async (questionId: string, choice: QuestionAnswerChoice, value: string,
+    attachments: ChatAttachment[] = [], displayedCaptureUris?: string[]) => {
     input.activateChat();
     const question = input.getQuestion(questionId);
     if (!question || question.status !== "pending") return false;
@@ -28,7 +30,7 @@ export function createQuestionAnswerActions(input: {
 
     input.inFlight.add(key);
     try {
-      return await answerQuestion(question, optionId, value, attachments, displayedCaptureUris);
+      return await answerQuestion(question, choice, value, attachments, displayedCaptureUris);
     } catch (cause) {
       throw new Error(input.reportFailure(cause));
     } finally {
@@ -36,15 +38,15 @@ export function createQuestionAnswerActions(input: {
     }
   };
 
-  const answerFromCard = async (questionId: string, optionId: string, value: string, displayedCaptureUris?: string[]) => {
-    if (!await submitAnswer(questionId, optionId, value, [], displayedCaptureUris)) {
+  const answerFromCard: AnswerFromCard = async (questionId, choice, value, displayedCaptureUris) => {
+    if (!await submitAnswer(questionId, choice, value, [], displayedCaptureUris)) {
       throw new Error(input.unavailableMessage());
     }
   };
 
   async function answerQuestion(
     question: AgentQuestion,
-    optionId: string,
+    choice: QuestionAnswerChoice,
     value: string,
     attachments: ChatAttachment[],
     displayedCaptureUris?: string[],
@@ -55,7 +57,7 @@ export function createQuestionAnswerActions(input: {
       || latest.questionFeedbackRevision !== question.questionFeedbackRevision) return false;
     const receipt: AnswerReceipt = await answerAgentQuestion(input.endpoint, question.questionId, {
       answer: value,
-      selectedOptionId: optionId,
+      ...choice,
       ...(displayedCaptureUris ? { displayedCaptureUris } : {}),
       ...(attachments.length ? { attachments: serializeChatAttachments(attachments) } : {}),
       sessionId: question.sessionId || owner?.sessionId,
@@ -76,8 +78,7 @@ export function createQuestionAnswerActions(input: {
       runtimeContinuation,
     });
     if (owner) {
-      const visualRejection = question.kind === "visual_checkpoint"
-        && question.options?.some(option => option.id === optionId && (option.resolution === "fail" || option.id === "fail"));
+      const visualRejection = receipt.question.kind === "visual_checkpoint" && receipt.question.resolution === "fail";
       input.persistAnswer(owner.id, questionAnswerItem(
         receipt.question,
         visualRejection ? value : receipt.question.answer || value,
@@ -89,6 +90,7 @@ export function createQuestionAnswerActions(input: {
   }
 
   // Card errors drive Retry. The composer retains the draft and already received the shared error notice.
-  const submitFromComposer: AnswerOperation = (...args) => submitAnswer(...args).catch(() => false);
+  const submitFromComposer = (questionId: string, value: string, attachments?: ChatAttachment[]) =>
+    submitAnswer(questionId, { answerAction: "custom" }, value, attachments).catch(() => false);
   return { answerFromCard, submitFromComposer };
 }

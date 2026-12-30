@@ -676,7 +676,7 @@ def test_skip_blocking_question_saves_without_resuming_and_allows_next_message(t
         "sessionId": session_id, "selectedOptionId": "skip", "answer": "Skipped",
     })
     assert answer["runtimeContinuation"]["status"] == "settled_without_dispatch"
-    assert answer["question"]["selectedOptionId"] == "skip"
+    assert answer["question"]["answerAction"] == "skip" and not answer["question"]["selectedOptionId"]
     assert not gateway.questions.list(session_id=session_id)["questions"]
     assert gateway.questions.reconcile_runtime_continuations()["queued"] == 0
     assert len(model.requests) == 1

@@ -75,22 +75,22 @@ const actions = createQuestionAnswerActions({
 });
 
 const attachment = { id: "img", name: "evidence.png", size: 3, type: "image/png", dataUrl: "data:image/png;base64,AA==" };
-await assert.rejects(actions.answerFromCard(question.questionId, "custom", "custom answer"), /temporary answer failure/);
+await assert.rejects(actions.answerFromCard(question.questionId, { answerAction: "custom" }, "custom answer"), /temporary answer failure/);
 assert.equal(inFlight.size, 0, "a rejected answer releases its slot for an explicit retry");
 assert.equal(reportCount, 1, "the shared owner retains the existing translated error presentation callback");
 globalThis.answerRespond = () => new Promise((resolve) => { resolveAnswer = resolve; });
-const first = actions.submitFromComposer(question.questionId, "custom", "custom answer", [attachment]);
-await assert.rejects(actions.answerFromCard(question.questionId, "custom", "custom answer"), /Question is unavailable/);
-const duplicate = actions.submitFromComposer(question.questionId, "custom", "custom answer", [attachment]);
-assert.equal(await actions.submitFromComposer(question.questionId, "custom", "different unsent draft", [attachment]), false,
+const first = actions.submitFromComposer(question.questionId, "custom answer", [attachment]);
+await assert.rejects(actions.answerFromCard(question.questionId, { answerAction: "custom" }, "custom answer"), /Question is unavailable/);
+const duplicate = actions.submitFromComposer(question.questionId, "custom answer", [attachment]);
+assert.equal(await actions.submitFromComposer(question.questionId, "different unsent draft", [attachment]), false,
   "a different composer draft is not reported as sent while another answer is in flight");
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(globalThis.answerCalls.length, 2, "the retry starts only one second POST while duplicates are rejected");
 assert.equal(globalThis.answerCalls[1].payload.sessionId, "session-a");
 assert.equal(globalThis.answerCalls[1].payload.projectRoot, "D:/project/a");
 assert.equal(globalThis.answerCalls[1].payload.answer, "custom answer");
-assert.equal(globalThis.answerCalls[1].payload.selectedOptionId, "custom",
-  "the composer's custom answer uses the backend's answer and selectedOptionId fields");
+assert.equal(globalThis.answerCalls[1].payload.answerAction, "custom");
+assert.equal(globalThis.answerCalls[1].payload.selectedOptionId, undefined, "free text cannot select a business choice");
 assert.deepEqual(globalThis.answerCalls[1].payload.attachments, [{
   id: "img", name: "evidence.png", size: 3, type: "image/png", dataUrl: "data:image/png;base64,AA==",
   text: undefined, payloadKind: "data_url", payloadHash: undefined, truncated: false, error: "",
@@ -117,15 +117,15 @@ assert.deepEqual(other.items, [], "another chat on the same session never inheri
 assert.equal(inFlight.size, 0, "the answer slot is released after the receipt");
 assert.ok(activated > 0, "submitting from the question card activates chat");
 
-assert.equal(await actions.submitFromComposer(question.questionId, "custom", "again"), false, "an already-ended question cannot be sent again");
+assert.equal(await actions.submitFromComposer(question.questionId, "again"), false, "an already-ended question cannot be sent again");
 assert.equal(globalThis.answerCalls.length, 2);
 globalThis.answerRespond = async () => ({ question: {
   questionId: "q-later", status: "answered", selectedOptionId: "later", resolution: "later",
 } });
 const laterQuestion = { ...question, questionId: "q-later" };
 questions.set(laterQuestion.questionId, laterQuestion);
-const laterAccepted = await actions.submitFromComposer(laterQuestion.questionId, "later", "Later");
-assert.equal(laterAccepted, true, "Later is still a recorded response");
+await actions.answerFromCard(laterQuestion.questionId, { answerAction: "option", selectedOptionId: "later" }, "Later");
+assert.equal(globalThis.answerCalls[2].payload.answerAction, "option");
 assert.equal(globalThis.answerCalls[2].payload.selectedOptionId, "later");
 assert.equal(globalThis.answerCalls[2].payload.answer, "Later");
 assert.equal(accepted.resolution, "later", "the owner keeps Later distinct from pass or fail");
@@ -133,8 +133,8 @@ const visualQuestion = { ...question, questionId: "q-visual", kind: "visual_chec
   options: [{ id: "request-adjustment", label: "Needs changes", resolution: "fail" }] };
 questions.set(visualQuestion.questionId, visualQuestion);
 globalThis.answerRespond = () => ({ question: { questionId: "q-visual", kind: "visual_checkpoint", status: "answered",
-  question: "Review the avatar.", answer: "Needs changes\\n\\nThe ankle needs another check.", selectedOptionId: "request-adjustment" } });
-assert.equal(await actions.submitFromComposer("q-visual", "request-adjustment", "The ankle needs another check."), true);
+  question: "Review the avatar.", answer: "Needs changes\\n\\nThe ankle needs another check.", selectedOptionId: "request-adjustment", resolution: "fail" } });
+await actions.answerFromCard("q-visual", { answerAction: "option", selectedOptionId: "request-adjustment" }, "The ankle needs another check.");
 assert.equal(persisted.at(-1).item.text, "The ankle needs another check.",
   "visual rejection receipts preserve only the user's typed feedback in the user message");
 assert.equal(persisted.at(-1).item.question, "Review the avatar.", "the review prompt remains structured for history");

@@ -136,12 +136,33 @@ class AgentRuntimeFollowupQueue:
         with self._ports.lock:
             for old in self._entries:
                 if old.get("sessionId") == session_id and old.get("clientTurnId") == client_turn_id:
-                    if steer_turn_id and (
-                        old.get("steerTurnId") != steer_turn_id
-                        or old.get("targetClientTurnId") != target_client_turn_id
-                        or old.get("runtimeSessionId") != (envelope or {}).get("runtimeSessionId")
-                    ):
-                        return {"accepted": False, "mode": "followup", "reason": "input_already_recorded"}
+                    if steer_turn_id:
+                        same_content = old.get("message") == message and old.get("attachments", []) == compact
+                        requested_chat_id = (envelope or {}).get("chatId")
+                        runtime_session = (envelope or {}).get("runtimeSessionId")
+                        same_owner = ((old.get("chatId") == requested_chat_id or
+                                       (not old.get("chatId") and old.get("sessionId") == requested_chat_id))
+                                      and old.get("runtimeSessionId") == runtime_session)
+                        if (old.get("status") in self.LIVE_STEER_STATES
+                                and old.get("steerTurnId") == steer_turn_id
+                                and old.get("targetClientTurnId") == target_client_turn_id
+                                and same_content and same_owner):
+                            return {"accepted": True, "mode": "steer", "status": "accepted", "deduped": True,
+                                    "queueId": old["queueId"], "sequence": old["sequence"]}
+                        if (old.get("status") not in {"pending", "paused"} or not same_content or not same_owner
+                                or old.get("targetClientTurnId") not in ("", target_client_turn_id)):
+                            return {"accepted": False, "mode": "followup", "reason": "input_already_recorded"}
+                        previous = copy.deepcopy(old)
+                        old.update(status="steering", steerTurnId=steer_turn_id,
+                                   targetClientTurnId=target_client_turn_id, chatId=requested_chat_id)
+                        old.pop("steerNeedsConfirmation", None)
+                        try:
+                            self._persist()
+                        except OSError:
+                            old.clear()
+                            old.update(previous)
+                            return {"accepted": False, "mode": "followup", "reason": "durable_store_unavailable", "status": "backpressure"}
+                        return {"accepted": True, "mode": "steer", "status": "accepted", "queueId": old["queueId"], "sequence": old["sequence"]}
                     return {"accepted": True, "mode": "followup", "status": old.get("status"), "deduped": True, "queueId": old["queueId"], "sequence": old["sequence"]}
             self._sequence += 1
             item = {"queueId": f"followup_{self._sequence:08d}", "sequence": self._sequence, "sessionId": session_id,

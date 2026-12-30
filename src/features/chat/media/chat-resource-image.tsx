@@ -1,3 +1,4 @@
+import { runtimeSessionForCapture } from "./chat-resource-uri";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../../lib/utils";
@@ -8,9 +9,7 @@ export const ChatResourceImageContext = createContext<ChatResourceImageScope | n
 export const ReviewImageDisplayContext = createContext<((uri: string, displayed: boolean) => void) | null>(null);
 
 export function isChatResourceImageUri(value: string): boolean {
-  const sceneCapture = /^vrcforge:\/\/scene-capture-preview\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\?context=runtime%3A(?:[A-Za-z0-9._~+-]|%[0-9a-f]{2})+(?:&projectStore=[0-9a-f]{32})?&revision=[1-9][0-9]*&store=[0-9a-f]{32}$/i;
-  const runtimeObservation = /^vrcforge:\/\/runtime-observation\/[0-9a-f]{32}\/frames\/[0-9]+\?context=runtime%3A(?:[A-Za-z0-9._~+-]|%[0-9a-f]{2})+(?:&projectStore=[0-9a-f]{32})?&revision=[1-9][0-9]*&store=[0-9a-f]{32}$/i;
-  return sceneCapture.test(value) || runtimeObservation.test(value);
+  return runtimeSessionForCapture(value) !== null;
 }
 
 export function ChatCaptureThumbnail({ uri, alt, className, onOpen }: { uri: string; alt: string; className: string; onOpen: (image: ChatImageSource) => void }) {
@@ -54,7 +53,8 @@ export function AuthenticatedChatResourceImage({
   const [src, setSrc] = useState(initialCached);
   const [status, setStatus] = useState<"loading" | "loaded" | "unavailable">(initialCached ? "loaded" : "loading");
   const slotRef = useRef<HTMLSpanElement | null>(null);
-  const [visible, setVisible] = useState(() => Boolean(initialCached) || !thumbnail || typeof IntersectionObserver === "undefined");
+  const [inView, setInView] = useState(false);
+  const visible = Boolean(reportDisplay) || inView || Boolean(initialCached) || !thumbnail || typeof IntersectionObserver === "undefined";
   const { t } = useTranslation();
   useEffect(() => {
     if (!thumbnail || visible) return;
@@ -62,7 +62,7 @@ export function AuthenticatedChatResourceImage({
     if (!el) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
-        setVisible(true);
+        setInView(true);
         observer.disconnect();
       }
     }, { rootMargin: "200px" });
@@ -92,7 +92,7 @@ export function AuthenticatedChatResourceImage({
   const unavailable = status === "unavailable";
   const handleRetry = () => {
     evictChatResourceImageCache(context, uri);
-    setVisible(true);
+    setInView(true);
     setRetryCount((count) => count + 1);
   };
   if (!src || unavailable) {
@@ -118,7 +118,7 @@ export function AuthenticatedChatResourceImage({
   }
   // Inline images have no reserved box. Reveal them at their intrinsic size
   // in one DOM update, so the transcript can follow the new last line.
-  const image = <img className={className} src={src} alt={alt} data-app-tooltip={tooltip}
+  const image = <img className={className} loading={reportDisplay ? "eager" : undefined} src={src} alt={alt} data-app-tooltip={tooltip}
     style={thumbnail || status === "loaded" ? undefined : { display: "none" }}
     onLoad={event => {
       if (thumbnail) reportDisplay?.(uri, event.currentTarget.naturalWidth > 0);

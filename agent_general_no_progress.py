@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from typing import Any, Mapping
 
+from backend.agent.visual_audit_review import temporary_hidden
 from chat_resource_image import public_capture_previews
 
 _DIRECTORY_COMMAND = re.compile(
@@ -32,10 +33,6 @@ def _fields(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
-def _within(path: str, parent: str) -> bool:
-    return bool(parent and (path == parent or path.startswith(parent + "/")))
-
-
 def is_visual_checkpoint(arguments: Mapping[str, Any]) -> bool:
     return str(arguments.get("kind") or arguments.get("questionKind") or "").strip().lower() == "visual_checkpoint"
 
@@ -51,11 +48,12 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
                 "receiptId": step.get("receiptId") or step["actionId"]}
         if step.get("tool") == "vrcforge_get_runtime_observation":
             base["runtimeObservation"] = True
-        elif step.get("tool") == "vrcforge_capture_views":
-            base["sceneObservation"] = True
         observations.append(base)
-        if result.get("captureEvidenceVerified") and result.get("verificationQuestion"):
-            base["auditQuestion"] = result["verificationQuestion"]
+        if result.get("captureEvidenceVerified") is True:
+            base["verifiedAudit"] = True
+            base["clipping"] = result.get("overallStatus") == "clipping" or bool(result.get("confirmedFindings"))
+            base["incomplete"] = (result.get("coverageComplete") is False or bool(result.get("uncoveredAngles"))
+                                  or result.get("overallStatus") == "inconclusive")
         verified = result.get("readbackVerified") is True
         if "readbackVerified" in result and not verified:
             continue
@@ -69,15 +67,14 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
                 observations.append({**base, "targetPath": path, "previewAvailable": True})
             for item in previews:
                 observations.append({**base, "targetPath": path or capture.get("avatarPath"), "previewAvailable": True,
-                                     "temporaryHidden": bool(capture.get("temporaryHiddenRenderers")
-                                                             or _fields(capture.get("capture")).get("temporaryHiddenRenderers")),
+                                     "temporaryHidden": temporary_hidden(result) or temporary_hidden(capture),
                                      "captureId": item["preview"]["captureId"], "angle": item["angle"],
                                      "resourceUri": item["preview"]["resourceUri"], "clientTurnId": step.get("clientTurnId")})
     return observations
 
 
 def reviewed_visual_observations(steps, observations, action_ids, capture_ids):
-    visual = [row for row in observations if row.get("previewAvailable") or row.get("auditQuestion")]
+    visual = [row for row in observations if row.get("previewAvailable") or row.get("verifiedAudit")]
     cited = action_ids
     if not cited and len({row["occurrence"] for row in visual}) == 1:
         cited = {visual[0]["actionId"]}
@@ -90,22 +87,6 @@ def reviewed_visual_observations(steps, observations, action_ids, capture_ids):
         elif row["actionId"] in cited and occurrences[row["actionId"]] == 1:
             shown.append(row)
     return shown
-
-
-def visual_review_objection(
-    arguments: Mapping[str, Any], feedback: list[dict[str, Any]], observations: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    if not is_visual_checkpoint(arguments) or not feedback:
-        return None
-    target = str(arguments.get("visualEvidenceTarget") or "").strip()
-    shown_target = any(row.get("targetPath") == target and row.get("previewAvailable")
-                       for row in observations)
-    for issue in reversed(feedback):
-        prior_target = str(issue.get("visualEvidenceTarget") or "")
-        if (arguments.get("question") == issue.get("question")
-                or (shown_target and (_within(target, prior_target) or _within(prior_target, target)))):
-            return issue
-    return None
 
 
 def _normalize_windows_path(value: object, cwd: object = "") -> str:

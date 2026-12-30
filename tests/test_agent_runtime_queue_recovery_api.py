@@ -10,11 +10,88 @@ from backend.host.gateway import AgentGateway
 
 
 class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
+    def test_steer_rejects_wrong_chat_for_active_session_turn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
+            gateway.runtime_sessions.begin_turn(
+                session_id="session", turn_id="running-turn", client_turn_id="active-input", chat_id="owner-chat",
+            )
+            original_gateway = composition.AGENT_GATEWAY
+            composition.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(composition, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
+            try:
+                with TestClient(composition.app) as client:
+                    response = client.post("/api/app/agent/runs/queue", json={
+                        "sessionId": "session", "chatId": "other-chat", "laneId": "other-chat",
+                        "clientTurnId": "steer-input", "targetClientTurnId": "active-input", "message": "wrong owner",
+                    })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertFalse(response.json()["accepted"])
+                self.assertEqual(response.json()["reason"], "chat_mismatch")
+                self.assertEqual(gateway.turns.steering.list_runtime_followups(session_id="other-chat"), [])
+            finally:
+                composition.AGENT_GATEWAY = original_gateway
+
+    def test_plain_queue_promotes_same_input_to_live_turn_only_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
+            gateway.runtime_sessions.begin_turn(
+                session_id="session", turn_id="running-turn", client_turn_id="active-input", chat_id="chat",
+            )
+            self.enterContext(patch.object(composition, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
+            path = "/api/app/agent/runs/queue"
+            body = {"sessionId": "session", "chatId": "chat", "laneId": "chat",
+                    "clientTurnId": "original-client-id", "message": "user instruction"}
+            with TestClient(composition.app) as client:
+                queued = client.post(path, json=body).json()
+                self.assertEqual(queued["mode"], "followup")
+                steer = {**body, "targetClientTurnId": "active-input"}
+                promoted = client.post(path, json=steer).json()
+                self.assertEqual(promoted["mode"], "steer", promoted)
+                self.assertEqual(promoted["queueId"], queued["queueId"])
+                self.assertEqual(promoted["sequence"], queued["sequence"])
+                self.assertTrue(client.post(path, json=steer).json()["deduped"])
+            [received] = gateway.runtime_sessions.drain_steer(session_id="session", client_turn_id="active-input")
+            self.assertEqual(received["inputId"], body["clientTurnId"])
+            self.assertEqual(received["message"], body["message"])
+            self.assertEqual(gateway.turns.steering.list_runtime_followups(session_id="chat"), [])
+
+    def test_ended_target_keeps_existing_queue_row_without_duplicate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
+            gateway.runtime_sessions.begin_turn(
+                session_id="session", turn_id="running-turn", client_turn_id="active-input", chat_id="chat",
+            )
+            queued = gateway.turns.steering._runtime_followup_queue.enqueue(
+                session_id="chat", client_turn_id="same-input", target_client_turn_id="active-input",
+                message="preserve while target ends", envelope={"chatId": "chat", "runtimeSessionId": "session"},
+            )
+            gateway.runtime_sessions.finish_turn(session_id="session", turn_id="running-turn", client_turn_id="active-input")
+            original_gateway = composition.AGENT_GATEWAY
+            composition.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(composition, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
+            try:
+                with TestClient(composition.app) as client:
+                    response = client.post("/api/app/agent/runs/queue", json={
+                        "sessionId": "session", "chatId": "chat", "laneId": "chat",
+                        "clientTurnId": "same-input", "targetClientTurnId": "active-input",
+                        "message": "preserve while target ends",
+                    })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertTrue(response.json()["accepted"], response.text)
+                self.assertEqual(response.json()["mode"], "followup")
+                self.assertEqual(response.json()["queueId"], queued["queueId"])
+                [row] = gateway.turns.steering.list_runtime_followups(session_id="chat")
+                self.assertEqual(row["queueId"], queued["queueId"])
+                self.assertEqual(row["status"], "pending")
+            finally:
+                composition.AGENT_GATEWAY = original_gateway
+
     def test_steer_delivers_quote_image_and_file_to_exact_active_turn(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
             gateway.runtime_sessions.begin_turn(
-                session_id="session", turn_id="running-turn", client_turn_id="active-input",
+                session_id="session", turn_id="running-turn", client_turn_id="active-input", chat_id="chat",
             )
             original_gateway = composition.AGENT_GATEWAY
             composition.AGENT_GATEWAY = gateway
@@ -34,7 +111,7 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
                 ]
                 with TestClient(composition.app) as client:
                     response = client.post("/api/app/agent/runs/queue", json={
-                        "sessionId": "session", "laneId": "chat", "clientTurnId": "steer-input",
+                        "sessionId": "session", "chatId": "chat", "laneId": "chat", "clientTurnId": "steer-input",
                         "targetClientTurnId": "active-input", "message": "不用创建", "attachments": attachments,
                     })
                 self.assertEqual(response.status_code, 200, response.text)
@@ -49,7 +126,7 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
                 self.assertEqual(gateway.turns.steering.list_runtime_followups(session_id="chat"), [])
                 with TestClient(composition.app) as client:
                     queued = client.post("/api/app/agent/runs/queue", json={
-                        "sessionId": "session", "laneId": "chat", "clientTurnId": "queued-input",
+                        "sessionId": "session", "chatId": "chat", "laneId": "chat", "clientTurnId": "queued-input",
                         "message": "later", "attachments": attachments,
                     })
                 self.assertEqual(queued.status_code, 200, queued.text)

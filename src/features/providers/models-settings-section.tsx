@@ -34,7 +34,7 @@ export function ModelsSettingsSection({
 }: Props) {
   const { api, oauth, vision, visionActive } = editor;
   const {
-    inputPredictionModel, effectiveInputPredictionModel, inputPredictionApiType,
+    inputPredictionModel, effectiveInputPredictionModel, inputPredictionApiType, inputPredictionScope,
     inputPredictionReasoningEffort, onInputPredictionReasoningChange, inputPredictionProvider,
     inputPredictionModelOptions, onSaveInputPredictionModel,
   } = editor.prediction;
@@ -48,7 +48,7 @@ export function ModelsSettingsSection({
     : inputPredictionModelOptions;
   const completionApiModel = inputPredictionModelOptions.find(({ id }) => id === effectiveInputPredictionModel);
   const completionCatalogEfforts = catalogReasoningOptions(completionApiModel);
-  const completionReasoningScope = JSON.stringify([endpoint, completionProvider, effectiveInputPredictionModel, inputPredictionApiType]);
+  const completionReasoningScope = JSON.stringify([endpoint, inputPredictionScope, effectiveInputPredictionModel]);
   const [completionVariants, setCompletionVariants] = useState<{ scope: string; efforts: string[] }>();
   useEffect(() => {
     if (!active || !runtimeConnected || completionProvider === "chatgpt"

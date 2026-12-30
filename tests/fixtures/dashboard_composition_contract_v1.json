@@ -11373,6 +11373,12 @@
         },
         "AgentQuestionAnswerRequest": {
           "properties": {
+            "answerAction": {
+              "type": "string",
+              "enum": ["", "option", "custom", "skip"],
+              "title": "Answeraction",
+              "default": ""
+            },
             "displayedCaptureUris": {
               "items": {"type": "string"},
               "title": "Displayedcaptureuris",
@@ -11544,6 +11550,10 @@
             "laneId": {
               "anyOf": [{"type": "string", "maxLength": 180, "minLength": 1}, {"type": "null"}],
               "title": "Laneid"
+            },
+            "chatId": {
+              "anyOf": [{"type": "string", "maxLength": 180, "minLength": 1}, {"type": "null"}],
+              "title": "Chatid"
             },
             "clientTurnId": {"type": "string", "maxLength": 180, "minLength": 1, "title": "Clientturnid"},
             "targetClientTurnId": {

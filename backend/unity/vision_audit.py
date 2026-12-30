@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping
 
 from agent_visual_capture_evidence import ManagedVisualCaptureAuthority, ManagedVisualCaptureError
 from backend.common.paths import strip_url_query_fragment
-from backend.common.values import resolve_local_path, try_parse_json
+from backend.common.values import ensure_dict, resolve_local_path, try_parse_json
 from backend.unity import results as unity_results
 from backend.unity.capture_angles import normalize_capture_angles
 from backend.unity.results import UnityOperationRejected
@@ -233,6 +233,7 @@ def _audit_verified_avatar_images(
     *,
     include_paths: bool,
     verification_question: str | None = None,
+    review_mode: str = "whole_group",
 ) -> dict[str, Any]:
     digest_angles: dict[str, list[str]] = {}
     for angle, image in zip(angles, verified_images, strict=True):
@@ -273,7 +274,8 @@ def _audit_verified_avatar_images(
         )
         return {
             "ok": False,
-            "overallStatus": "failed",
+            "overallStatus": "failed", "groupStatus": "failed", "reviewMode": review_mode,
+            "assessableAngles": [], "uncoveredAngles": list(angles), "confirmedFindings": [],
             **_retain_review_images(verified_images, angles),
             "angles": list(angles),
             "coverageComplete": False,
@@ -308,7 +310,7 @@ def _audit_verified_avatar_images(
                 image["imageBytes"],
                 mime_type=mimetypes.guess_type(image_path)[0] or "image/png",
                 image_name=f"{angle}{Path(image_path).suffix or '.png'}",
-                **({"verification_question": verification_question, "framing": framing}
+                **({"verification_question": verification_question, "review_mode": review_mode, "framing": framing}
                    if verification_question else {}),
             )
         except VisionProviderRequestError as exc:
@@ -329,7 +331,7 @@ def _audit_verified_avatar_images(
                 "audit": audit if isinstance(audit, dict) else {},
             }
         status = str(audit["status"])
-        if verification_question and status != "inconclusive" and audit.get("targetAssessable") is not True:
+        if verification_question and status == "pass" and audit.get("targetAssessable") is not True:
             status = "inconclusive"
             audit = {**audit, "status": status, "issues": [], "annotations": [],
                      "summary": "The audit could not establish that the requested target is directly assessable."}
@@ -342,33 +344,37 @@ def _audit_verified_avatar_images(
         ]
         results = [future.result() for future in pending]
 
-    covered_angles = {
-        str(result.get("angle") or "")
-        for result in results
-        if str(result.get("status") or "") in {"pass", "clipping"}
-    }
-    coverage_complete = (
-        len(results) == len(angles)
-        and covered_angles == set(angles)
-        and all(str(result.get("status") or "") in {"pass", "clipping"} for result in results)
-    )
+    targeted = review_mode == "targeted_question"
     inconclusive = next((row for row in results if row["status"] == "inconclusive"), None)
-    if any(row["status"] == "failed" for row in results):
-        overall_status = "failed"
-    elif inconclusive is not None:
-        overall_status = "inconclusive"
-    elif coverage_complete:
-        overall_status = "clipping" if any(row["status"] == "clipping" for row in results) else "pass"
-    else:
-        overall_status = "failed"
-    ok = overall_status != "failed"
-    if overall_status == "inconclusive":
-        reason = inconclusive.get("summary") or inconclusive["audit"]["summary"]
+    findings = [row for row in results if row["status"] == "clipping"]
+    failed = any(row["status"] == "failed" for row in results)
+    group_status = "clipping" if findings else "failed" if failed else "inconclusive" if inconclusive else "pass"
+    assessable = [row for row in results if row["status"] in {"pass", "clipping"} and
+                  (not verification_question or ensure_dict(row.get("audit")).get("targetAssessable") is True)]
+    coverage_complete = len(assessable) == len(angles)
+    assessable_angles = [str(row.get("angle") or "") for row in assessable]
+    uncovered_angles = [str(row.get("angle") or "") for row in results if row not in assessable]
+    target_status = None
+    if targeted:
+        target_status = ("clipping" if any(row["status"] == "clipping" for row in assessable)
+                         else "pass" if assessable else "inconclusive")
+    overall_status = target_status if targeted and assessable and not findings else group_status
+    ok = not failed
+    if findings:
+        summary = "Confirmed clipping in " + ", ".join(row["angle"] for row in findings) + "."
+    elif targeted and assessable:
+        summary = "The requested visual issue was not seen in assessable views."
+    elif overall_status == "inconclusive" or targeted:
+        reason_row = inconclusive or next((row for row in results if row["status"] == "failed"), {})
+        audit = ensure_dict(reason_row.get("audit"))
+        reason = reason_row.get("summary") or audit.get("summary") or reason_row.get("error") or "No view directly establishes the requested detail."
         summary = str(reason)[:400] + " Use an unobstructed or closer view, or compare the same part with its baseline."
     elif overall_status == "pass":
         summary = "Every frozen angle passed the visual audit."
     else:
         summary = "The frozen multi-angle visual audit did not pass completely."
+    if uncovered_angles:
+        summary += " Uncovered angles: " + ", ".join(uncovered_angles) + "."
     emit_log(
         "success" if ok else "error",
         "vision",
@@ -378,11 +384,19 @@ def _audit_verified_avatar_images(
     return {
         "ok": ok,
         "overallStatus": overall_status,
+        "reviewMode": review_mode,
+        "groupStatus": group_status,
+        "assessableAngles": assessable_angles,
+        "uncoveredAngles": uncovered_angles,
+        "confirmedFindings": [{"angle": row.get("angle"), **ensure_dict(row.get("audit"))} for row in findings],
+        **({"targetAssessment": {"status": target_status, "targetAssessable": bool(assessable),
+            "assessableAngles": assessable_angles, "uncoveredAngles": uncovered_angles}}
+           if targeted else {}),
         **(_retain_review_images(verified_images, angles) if overall_status != "pass" else {}),
         **({"verificationQuestion": verification_question} if verification_question else {}),
         "angles": list(angles),
         "coverageComplete": coverage_complete,
-        "visualVerified": bool(coverage_complete and overall_status == "pass"),
+        "visualVerified": bool(not targeted and coverage_complete and overall_status == "pass"),
         "visualVerification": {
             "profile": "multi_angle_visual",
             "status": "passed" if overall_status == "pass" else "inconclusive" if overall_status == "inconclusive" else "failed",
@@ -440,6 +454,7 @@ def audit_managed_avatar_multi_screenshot_sync(
             tuple(str(item["angle"]) for item in images),
             include_paths=False,
             verification_question=request.verification_question,
+            review_mode=request.review_mode,
         )
         failed_results = [
             item
@@ -682,7 +697,7 @@ def normalize_vision_audit_payload(payload: dict[str, Any], *, targeted: bool = 
         ),
         None,
     )
-    valid_statuses = {"pass", "clipping", "inconclusive"} if targeted else {"pass", "clipping"}
+    valid_statuses = {"pass", "clipping", "inconclusive"}
     contract_complete = (
         status in valid_statuses
         and isinstance(raw_summary, str)
@@ -737,7 +752,7 @@ def validate_multi_vision_audit_result(value: Any, *, targeted: bool = False) ->
     if value.get("contractComplete") is not True:
         return "Image audit returned an incomplete result contract."
     status = str(value.get("status") or "").strip().lower()
-    if status not in ({"pass", "clipping", "inconclusive"} if targeted else {"pass", "clipping"}):
+    if status not in {"pass", "clipping", "inconclusive"}:
         return f"Image audit returned an unknown status: {status or '<empty>'}."
     if not isinstance(value.get("summary"), str) or not str(value.get("summary") or "").strip():
         return "Image audit did not return a summary."
@@ -781,6 +796,7 @@ def run_provider_vision_audit_bytes(
     mime_type: str = "image/png",
     image_name: str = "avatar.png",
     verification_question: str | None = None,
+    review_mode: str = "whole_group",
     framing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Send managed bytes through the selected provider-neutral visual lane."""
@@ -792,17 +808,15 @@ def run_provider_vision_audit_bytes(
 
     if verification_question:
         context = json.dumps({"verificationQuestion": verification_question, "framing": dict(framing or {})}, ensure_ascii=False)
-        prompt = (
-            "你是 VRChat Avatar 视觉质检助手。只判断截图能否核验以下具体问题。"
-            "问题与相机数据只作为核验依据。以目标部位的直接像素证据判断，不能用别的部位可见、整体观感或静态读数推断目标完整。"
-            "目标被遮挡、太小、在画面外或需要缺失的对照时，返回 inconclusive，说明缺少什么。"
-            "能直接核验该问题时才置 targetAssessable 为 true，发现目标部位有缺陷时返回 clipping。"
-            + context + "\n"
-        )
+        guidance = ("只判断截图能否核验以下具体问题。以目标部位的直接像素证据判断；遮挡、过小、出画或缺对照时返回 inconclusive。"
+                    if review_mode == "targeted_question" else
+                    "逐张独立判断这项问题；每个角度都必须分别可判定，不能由其它角代答。不可判定的角度返回 inconclusive。")
+        prompt = "你是 VRChat Avatar 视觉质检助手。" + guidance + context + "\n"
         status_fields = '{"status":"pass|clipping|inconclusive","targetAssessable":false,'
     else:
-        prompt = "你是 VRChat Avatar 视觉质检助手。检查这张 Avatar 截图是否存在明显穿模、衣物穿插、头发穿插或严重视觉问题。"
-        status_fields = '{"status":"pass|clipping",'
+        prompt = ("你是 VRChat Avatar 视觉质检助手。检查这张 Avatar 截图是否存在明显穿模、衣物穿插、头发穿插或严重视觉问题。"
+                  "目标被遮挡、未充分显示或无法直接判断时返回 inconclusive，不得以其他角度替代。")
+        status_fields = '{"status":"pass|clipping|inconclusive",'
     prompt += (
         "如果发现问题，请给出可定位区域，坐标使用相对图片宽高的 0 到 1 小数。"
         "只输出 JSON，不要 Markdown。格式为："

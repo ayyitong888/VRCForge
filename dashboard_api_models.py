@@ -549,9 +549,13 @@ class AgentVisionAuditRequest(BaseModel):
 
 class ManagedVisionAuditMultiRequest(BaseModel):
     capture_receipt: str = Field(alias="captureReceipt", min_length=1, max_length=256)
+    review_mode: Literal["whole_group", "targeted_question"] = Field(
+        default="whole_group", alias="reviewMode",
+        description="whole_group requires every angle to pass; targeted_question answers only verificationQuestion and never verifies the full group.",
+    )
     verification_question: str | None = Field(
         default=None, alias="verificationQuestion", min_length=1, max_length=500,
-        description="The exact visual concern and body part or object to verify in the frozen views.",
+        description="Exact visual concern and body part or object; targeted_question requires it, while whole_group checks it independently at every angle.",
     )
     model_config = {"populate_by_name": True, "extra": "forbid"}
 
@@ -561,6 +565,12 @@ class ManagedVisionAuditMultiRequest(BaseModel):
         if value is not None and not value.strip():
             raise ValueError("verificationQuestion must name a visual concern.")
         return value.strip() if value is not None else None
+
+    @model_validator(mode="after")
+    def targeted_review_requires_question(self):
+        if self.review_mode == "targeted_question" and not self.verification_question:
+            raise ValueError("targeted_question reviewMode requires verificationQuestion.")
+        return self
 
 
 class AgentToolRequest(BaseModel):
@@ -641,6 +651,7 @@ class AgentRuntimeCancelRequest(BaseModel):
 class AgentRuntimeQueueRequest(AgentRuntimeRoutingRequest):
     session_id: str | None = Field(default=None, alias="sessionId", min_length=1, max_length=180)
     lane_id: str | None = Field(default=None, alias="laneId", min_length=1, max_length=180)
+    chat_id: str | None = Field(default=None, alias="chatId", min_length=1, max_length=180)
     client_turn_id: str = Field(alias="clientTurnId", min_length=1, max_length=180)
     target_client_turn_id: str | None = Field(default=None, alias="targetClientTurnId", min_length=1, max_length=240)
     message: str = Field(default="", max_length=4000)
@@ -849,6 +860,7 @@ class AgentQuestionCreateRequest(BaseModel):
 
 
 class AgentQuestionAnswerRequest(BaseModel):
+    answer_action: Literal["", "option", "custom", "skip"] = Field(default="", alias="answerAction")
     displayed_capture_uris: list[str] = Field(default_factory=list, alias="displayedCaptureUris")
     answer: str = ""
     resolution: Literal["", "pass", "fail", "uncertain", "later"] = ""

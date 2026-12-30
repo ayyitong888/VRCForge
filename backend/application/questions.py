@@ -23,6 +23,7 @@ class QuestionAnswers:
             question_id,
             {
                 "answer": request.answer,
+                "answerAction": request.answer_action,
                 "resolution": request.resolution,
                 "displayedCaptureUris": request.displayed_capture_uris,
                 "settleOnly": request.settle_only,

@@ -1,3 +1,4 @@
+import type { AnswerFromCard } from "../../features/chat/turns/answer-question";
 import { chatModelName } from "../../lib/chat-model-name";
 import { Ban, Check, Loader2, ArrowLeft, ArrowUp, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -43,7 +44,7 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
   onOpenChatById?: (chatId: string) => void;
   questions?: AgentQuestion[];
   onLoadQuestion?: (question: AgentQuestion, allowOutOfScope: boolean) => void;
-  onAnswerQuestion?: (questionId: string, optionId: string, value: string) => void | Promise<void>;
+  onAnswerQuestion?: AnswerFromCard;
   onDismissQuestion?: (questionId: string) => void;
   onStopQuestionContinuation?: (question: AgentQuestion) => void | Promise<void>;
 }) {

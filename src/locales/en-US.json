@@ -223,7 +223,6 @@
     "notificationBlockedBody": "Your input is needed. Open the conversation to continue.",
     "notificationCompletedTitle": "Turn completed",
     "notificationCompletedBody": "This turn has finished. Open the conversation for the result.",
-    "notificationCompletedSaveWarningBody": "This turn is complete, but some asset saves remain unverified.",
     "notificationFailedTitle": "Turn failed",
     "notificationFailedBody": "This turn could not finish. Open the conversation for details.",
     "notificationStoppedTitle": "Task stopped",
@@ -2714,14 +2713,18 @@
         "uncertain": "Uncertain",
         "later": "Later"
       },
-      "notePlaceholder": "Optional note for this review..."
-    },
-    "visualReview": {
-        "pendingGroups": "Needs review: {{groups}}",
-        "groupsLabel": "Photo groups",
-        "additionalCaptures": "Other review photos",
-        "requestReview": "Review now",
-        "reviewRequested": "Sent"
+      "notePlaceholder": "Optional note for this review...",
+      "clipping": "Clipping detected.",
+      "hidden": "Some objects were temporarily hidden.",
+      "predatesFeedback": "These images do not establish the result after the earlier feedback.",
+      "stale": "Changes were made after capture. The images may be outdated.",
+      "diagnostic": "These images are for diagnosis only.",
+      "incomplete": "Coverage is incomplete. The whole state is unverified.",
+      "protrusions": "Protruding vertices {{count}}",
+      "unread": "Unread task indices {{tasks}}",
+      "uncovered": "Unmeasured regions {{regions}}",
+      "preference": "Approval here records an appearance preference only. Technical checks remain open.",
+      "additionalCaptures": "Other review photos"
     },
     "label": "Agent question",
     "title": "Question",

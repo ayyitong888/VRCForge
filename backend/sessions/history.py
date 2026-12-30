@@ -251,10 +251,8 @@ def _restore_public_chat_item(item: Mapping[str, Any], session_id: str | None) -
     restored = {key: val for key, val in response.items() if key not in ("timeline", "displayTurn", "timelineSource", "timelineTruncated")}
     if boundary.get("timelineTruncated"):
         restored["timelineTruncated"] = True
-    dialogue = {key: boundary["plan"][key] for key in ("publicMessages", "visualReview")
-                if boundary["plan"].get(key) is not None}
-    if dialogue:
-        restored["plan"] = {**ensure_dict(restored.get("plan")), **dialogue}
+    if boundary["plan"].get("publicMessages") is not None:
+        restored["plan"] = {**ensure_dict(restored.get("plan")), "publicMessages": boundary["plan"]["publicMessages"]}
     captured = boundary.get("timeline") or []
     preview = item.get("timeline") or response.get("timeline") or []
     if is_sub_agent_wait(boundary["plan"]) or runtime_user_action_summary(boundary["plan"]):

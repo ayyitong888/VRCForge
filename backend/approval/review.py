@@ -65,7 +65,7 @@ def owned_question_choice(task: Any) -> bool:
                for item in current.get("openWork", ())):
         return False
     option_id = current.get("selectedOptionId")
-    if not option_id or option_id in {"skip", "custom"}:
+    if not option_id or (current.get("answerAction") != "option" and option_id in {"skip", "custom"}):
         return False
     answer = current.get("text")
     return any(

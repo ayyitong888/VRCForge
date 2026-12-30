@@ -85,7 +85,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
                                 "active": not local, "saveAssets": False}),
         call("after", CAPTURE, {}),
         *([] if local else [lambda _: call("audit", AUDIT, {
-            "captureReceipt": receipt["captureReceipt"], "verificationQuestion": original,
+            "captureReceipt": receipt["captureReceipt"], "verificationQuestion": original, "reviewMode": "whole_group",
         })]),
         lambda request: _question(request, followup, target, reviewed, initial["questionId"]),
     ]
@@ -145,6 +145,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         def audit(params):
             return vision_audit.audit_managed_avatar_multi_screenshot_sync(ManagedVisionAuditMultiRequest(
                 captureReceipt=params["captureReceipt"], verificationQuestion=params["verificationQuestion"],
+                reviewMode=params["reviewMode"],
             ), task_binding=binding)
         gateway.register_tool(AUDIT, "Audit a managed capture.", "read/debug", audit, write=False)
         # The test catalog normally projects external visibility, which excludes internal vision.
@@ -193,7 +194,8 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         assert len(prompts) == 2 and all(original in prompt for prompt in prompts)
         audit_step = next(step for step in second["steps"] if step["tool"] == AUDIT)
         assert audit_step["result"]["visualVerified"] and audit_step["result"]["captureEvidenceId"] == receipt["captureEvidenceId"]
-    gateway.questions.answer(updated["questionId"], {**scope, "answer": "通过", "resolution": "pass", "settleOnly": True})
+    gateway.questions.answer(updated["questionId"], {**scope, "answer": "通过", "resolution": "pass", "settleOnly": True,
+                                                       "displayedCaptureUris": previews[2:]})
     completed = current_todo()
     assert completed["status"] == "completed" and not completed["pendingVisualReviewIds"]
     assert completed["completionEvidence"] == {

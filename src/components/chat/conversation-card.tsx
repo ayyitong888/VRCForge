@@ -1,3 +1,4 @@
+import { wasQuestionSkipped } from "../../lib/question-answer";
 import { chatModelName } from "../../lib/chat-model-name";
 import {
   AlertTriangle,
@@ -40,8 +41,7 @@ import { OutputBlock } from "../ui/output-block";
 import { ChatMarkdown } from "./chat-markdown";
 import { ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
 import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
-import { VisualReviewEvidence } from "../../features/chat/questions/visual-review-evidence";
-import { stripVisualReviewNotice } from "../../lib/visual-review";
+import { QuestionCaptureGallery } from "../../features/chat/questions/question-capture-gallery";
 import { ChatToolDetail, ToolDiagnosticsContext } from "./chat-tool-detail";
 import { concreteTitle, activityIcon, activityIcons } from "./tool-activity-summary";
 import { UserActionSummaryDetails } from "./agent-question-card";
@@ -164,7 +164,6 @@ function ConversationCardView({
   saveOperationSummary,
   saveOperationTool,
   onSaveOperationAsSkill,
-  onRequestVisualReview,
   questionAlreadyShown,
   suppressedQuestionNoticeIds,
   streamingStatus,
@@ -228,7 +227,6 @@ function ConversationCardView({
   saveOperationSummary?: PathToSkillOperationSummary;
   saveOperationTool?: string;
   onSaveOperationAsSkill?: (summary: PathToSkillOperationSummary) => void;
-  onRequestVisualReview?: (message: string) => Promise<boolean>;
   questionAlreadyShown?: boolean;
   suppressedQuestionNoticeIds?: ReadonlySet<string>;
   streamingStatus?: { nowMs?: number; preparing?: boolean; suppressed?: boolean; waitingForUser?: boolean };
@@ -260,26 +258,7 @@ function ConversationCardView({
   const response = useMemo(() => {
     if (!agentItem) return undefined;
     const source = responseWithItemTimeline(agentItem);
-    const notice = source.plan.visualReview?.notice;
-    if (!notice?.trim()) return projectRuntimeResponseForDisplay(source, t, retiredLoopPause);
-    let strippedFinalEvent = false;
-    const withoutNotice = {
-      ...source,
-      plan: {
-        ...source.plan,
-        reply: stripVisualReviewNotice(source.plan.reply, notice),
-        publicMessages: source.plan.publicMessages?.map(message => ({
-          ...message,
-          text: message.phase === "final_answer" ? stripVisualReviewNotice(message.text, notice) : message.text,
-        })),
-      },
-      timeline: source.timeline?.map(event => {
-        if (strippedFinalEvent || event.kind !== "assistant" || event.payload?.phase !== "final_answer") return event;
-        strippedFinalEvent = true;
-        return { ...event, payload: { ...event.payload, summary: stripVisualReviewNotice(event.payload.summary, notice) } };
-      }),
-    };
-    return projectRuntimeResponseForDisplay(withoutNotice, t, retiredLoopPause);
+    return projectRuntimeResponseForDisplay(source, t, retiredLoopPause);
   }, [agentItem, t, retiredLoopPause]);
   const streamTimeline = item.type === "streaming" ? item.timeline : undefined;
   const durableTimeline = useMemo(() => response ? materializeRuntimeTimeline(response) : streamTimeline, [response, streamTimeline]);
@@ -305,7 +284,7 @@ function ConversationCardView({
   ) : agentProcessSupplement, [historyTimelinePage, historyOpen, pageVersion, agentProcessSupplement]);
   const questionRows = useMemo(() => timelineQuestions?.filter(message =>
     message.kind !== "ask" || message.answer.questionId !== pendingQuestionId
-      || Boolean(message.question?.visualReview || message.question?.reviewedCaptures?.length || message.question?.unavailableCaptureIds?.length)
+      || Boolean(message.question?.reviewedCaptures?.length || message.question?.unavailableCaptureIds?.length)
   ).map(({ kind, answer, timestamp, question }) => {
     if (kind === "ask") {
       const prompt = answer.question || "";
@@ -320,16 +299,14 @@ function ConversationCardView({
         ? businessStatus.userActionSummary : undefined;
       const timeline = item.type === "agent" ? item.timeline || item.response.timeline
         : item.type === "streaming" ? item.timeline : undefined;
-      const displayedPrompt = stripVisualReviewNotice(prompt, question?.visualReview?.notice);
       const promptAlreadyInProcess = !actionSummary && timeline?.some(event => event.kind === "assistant" && event.payload?.phase !== "final_answer"
-        && Date.parse(event.timestamp || "") <= Date.parse(timestamp) && includesQuestionText(event.payload?.summary || "", displayedPrompt));
-      const visualReview = question?.visualReview;
-      const hasCaptureEvidence = Boolean(visualReview || capturePreviews.length || question?.unavailableCaptureIds?.length);
+        && Date.parse(event.timestamp || "") <= Date.parse(timestamp) && includesQuestionText(event.payload?.summary || "", prompt));
+      const hasCaptureEvidence = Boolean(capturePreviews.length || question?.unavailableCaptureIds?.length);
       return {
         id: `ask-${answer.questionId}`, timestamp, alreadyInProcess: Boolean(promptAlreadyInProcess && !hasCaptureEvidence),
         row: <div data-chat-question-prompt={answer.questionId} className="px-1 text-chat-body" data-chat-quote-content>
-          {actionSummary ? <UserActionSummaryDetails summary={actionSummary} /> : !promptAlreadyInProcess ? <ChatMarkdown text={displayedPrompt} /> : null}
-          {hasCaptureEvidence ? <VisualReviewEvidence visualReview={visualReview} captures={capturePreviews} context={captureContext}
+          {actionSummary ? <UserActionSummaryDetails summary={actionSummary} /> : !promptAlreadyInProcess ? <ChatMarkdown text={prompt} /> : null}
+          {hasCaptureEvidence ? <QuestionCaptureGallery captures={capturePreviews} reviewFacts={question?.reviewFacts} context={captureContext}
             unavailableCaptureIds={question?.unavailableCaptureIds} historyQuestionId={answer.questionId} /> : null}
         </div>,
       };
@@ -544,7 +521,7 @@ function ConversationCardView({
 
   if (item.type === "question_answer") {
     const prompt = item.questionKind === "visual_checkpoint" ? "" : item.question?.trim() || item.header?.trim();
-    if (item.selectedOptionId === "skip" && !restoredAttachments.length) {
+    if (wasQuestionSkipped(item) && !restoredAttachments.length) {
       return (
         <div className="ml-auto w-fit min-w-0 max-w-[78%] rounded-2xl bg-primary/[0.14] px-4 py-2 text-sm text-muted-foreground dark:bg-primary/20"
           data-question-answer={item.questionId} data-question-continuation-input data-question-skipped>
@@ -735,18 +712,6 @@ function ConversationCardView({
   const hasFinalAnswer = response
     ? materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
     : false;
-  const finalVisualReview = !isStreaming && response && !pendingQuestionId && hasFinalAnswer
-    ? response.plan.visualReview : undefined;
-  const finalReviewCaptures = finalVisualReview ? capturePreviewsForQuestion({
-    originClientTurnId: response?.clientTurnId,
-    sessionId: response?.sessionId || response?.session_id,
-    visualReview: finalVisualReview,
-  }, []) : [];
-  const finalReviewContext = chatResourceImageContext && finalReviewCaptures[0] ? {
-    ...chatResourceImageContext,
-    sessionId: finalReviewCaptures[0].sessionId,
-    clientTurnId: finalReviewCaptures[0].clientTurnId || response?.clientTurnId || "",
-  } : resourceImageContext;
   const approvalWaitWithoutReply = response
     ? response.plan.completionGate?.reason === "approval_pending" && !hasFinalAnswer
     : false;
@@ -844,8 +809,6 @@ function ConversationCardView({
         <div className="relative flex w-full flex-col gap-3 text-sm leading-relaxed">
           {initialUserContent}
           {sharedProcess?.first && !sharedProcess.managedByContainer ? <SharedTurnProcessHeader process={sharedProcess} /> : null}
-          {finalVisualReview ? <VisualReviewEvidence visualReview={finalVisualReview} captures={finalReviewCaptures} context={finalReviewContext}
-            onRequestFollowup={onRequestVisualReview} /> : null}
           <div
             className="space-y-3 empty:hidden"
             data-vrcforge-turn-timeline

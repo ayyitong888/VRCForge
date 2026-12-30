@@ -88,6 +88,9 @@ def runtime_observation_status_sync(arguments):
     frames = result.get("frames")
     if result.get("ok") is False and (not isinstance(frames, list) or not frames):
         return result
+    if result.get("taskCount", 0) > 1:
+        # A completed run lists sibling receipts, but only this task's frames were returned.
+        result["coverageScope"] = "current_task_only"
     if result.get("runStatus") == "completed" and result["taskIndex"] + 1 < result["taskCount"]:
         following = result["taskReceipts"][result["taskIndex"] + 1]
         result["nextTaskRequest"] = {"tool": "vrcforge_get_runtime_observation", "arguments": {

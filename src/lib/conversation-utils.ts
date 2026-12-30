@@ -16,6 +16,7 @@ import { isSelectedTextAttachment, SELECTED_TEXT_ATTACHMENT_NAME } from "./chat-
 import {
   CONTEXT_AUTO_COMPACT_RATIO,
   normalizeContextProvider,
+  modelIdsMatch,
   resolveContextLimit,
   mergeCompactionRecovery,
   latestContextWindowUsage,
@@ -98,8 +99,18 @@ export function normalizeProviderForContext(provider: string): string {
 }
 
 export function findProviderModelInfo(models: ProviderModelInfo[], model: string): ProviderModelInfo | undefined {
-  const target = normalizeModelId(model);
-  return models.find((item) => normalizeModelId(item.id) === target);
+  const id = model.trim();
+  if (!id) return undefined;
+  const exact = models.find((item) => item.id.trim() === id);
+  if (exact) return exact;
+  // Only a short resource name can refer to a unique catalog entry by its model segment.
+  const short = id.replace(/^models\//, "");
+  if (short.includes("/")) return undefined;
+  const matches = models.filter((item) => {
+    const name = item.id.trim();
+    return name === short || name === "models/" + short || name.endsWith("/models/" + short);
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function buildChatContextUsage(
@@ -125,7 +136,7 @@ export function buildChatContextUsage(
   const used = numberOrNull(compact?.afterTokens);
   if (compact?.status !== "applied" || used === null || !compact.provider || !compact.model
     || normalizeContextProvider(compact.provider) !== normalizeContextProvider(provider)
-    || normalizeModelId(compact.model) !== normalizeModelId(model)) return measured;
+    || !modelIdsMatch(compact.model, model)) return measured;
 
   const currentLimit = resolveContextLimit(modelInfo, userContextWindow);
   const limit = currentLimit.known ? currentLimit.limit : numberOrNull(compact.contextLimit) ?? 0;
@@ -145,7 +156,7 @@ export function buildContextUsageFromRuntime(
   t: TFunction,
   userContextWindow?: number,
 ): ContextUsage | undefined {
-  const matchesModel = usage && (!usage.model || normalizeModelId(usage.model) === normalizeModelId(model))
+  const matchesModel = usage && (!usage.model || modelIdsMatch(usage.model, model))
     && (!usage.provider || normalizeContextProvider(usage.provider) === normalizeContextProvider(provider));
   const hasRuntimeBudget = matchesModel && (usage.snapshotSequence !== undefined
     || usage.contextLimit !== undefined || usage.workBudgetTokens !== undefined);
@@ -558,15 +569,6 @@ export function readChatAttachment(file: File, t: TFunction): Promise<ChatAttach
     reader.onerror = () => resolve({ ...base, payloadKind: "metadata", error: t("attachments.readFileFailed") });
     reader.readAsDataURL(file);
   });
-}
-
-function normalizeModelId(model: string): string {
-  const value = model.trim().toLowerCase();
-  const modelsPathIndex = value.lastIndexOf("/models/");
-  if (modelsPathIndex >= 0) {
-    return value.slice(modelsPathIndex + "/models/".length);
-  }
-  return value.replace(/^models\//, "");
 }
 
 function numberOrNull(value: unknown): number | null {

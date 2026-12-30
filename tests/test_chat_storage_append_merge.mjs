@@ -39,6 +39,52 @@ assert.ok(result.chats[0].items.some((value) => value.id === "live"), "keep the 
 assert.equal(run({ ...left, title: "user edit" }).chats[0].title, "user edit", "a unilateral metadata edit merges with independent appends");
 assert.equal(run({ ...left, title: "local edit" }, { ...right, title: "remote edit" }).status, "conflict");
 assert.equal(run({ ...left, items: [item("original", "edited"), item("local")] }).status, "conflict");
+const queuedBase = { ...base, items: [{ id: "queued", type: "user", text: "original text", queuedFrom: true,
+  composerQueued: true, queueStatus: "queued", queueEnvelope: { sessionId: "s", queueId: "q1" } }] };
+const locallyEdited = { ...queuedBase, items: [{ ...queuedBase.items[0], text: "edited in this window" }] };
+const runtimeChangedQueue = { ...queuedBase, items: [{ ...queuedBase.items[0], queueStatus: "steering", composerQueued: undefined }] };
+const queueVersionChange = { baseline: { chat: "3".repeat(64) }, remote: { chat: "4".repeat(64) } };
+result = reconcile(fingerprints([queuedBase]), [locallyEdited], [runtimeChangedQueue], undefined, queueVersionChange);
+assert.equal(result.status, "merged", "a queue-state transition rebases independently from a local text edit");
+assert.equal(result.chats[0].items[0].text, "edited in this window");
+assert.equal(result.chats[0].items[0].queueStatus, "steering");
+const concurrentTextEdit = { ...runtimeChangedQueue, items: [{ ...runtimeChangedQueue.items[0], text: "edited in other window" }] };
+result = reconcile(fingerprints([queuedBase]), [locallyEdited], [concurrentTextEdit], undefined, queueVersionChange);
+assert.equal(result.status,
+  "conflict", "two windows editing the same message text still require preserving both contents");
+assert.equal(locallyEdited.items[0].text, "edited in this window");
+assert.equal(concurrentTextEdit.items[0].text, "edited in other window");
+// A steering acknowledgement may race with an appended stream, a text edit, or the final receipt.
+const acceptedWithEdit = run(runtimeChangedQueue, concurrentTextEdit, queuedBase);
+assert.equal(acceptedWithEdit.status, "merged", "the same queue update is not a second text edit");
+assert.equal(acceptedWithEdit.chats[0].items[0].text, "edited in other window");
+const queuedPlusReply = { ...queuedBase, items: [...queuedBase.items, item("response")] };
+const appended = run(runtimeChangedQueue, queuedPlusReply, queuedBase);
+assert.equal(appended.status, "merged", "an independent append cannot discard the acknowledged queue transition");
+assert.deepEqual(appended.chats[0].items.map(row => row.id), ["queued", "response"]);
+assert.equal(appended.chats[0].items[0].queueStatus, "steering");
+const consumed = { ...queuedBase, items: [{ ...queuedBase.items[0], queuedFrom: false,
+  composerQueued: undefined, queueStatus: undefined, queueEnvelope: undefined }] };
+for (const [local, remote] of [[runtimeChangedQueue, consumed], [consumed, runtimeChangedQueue]]) {
+  const settled = run(local, remote, queuedBase);
+  assert.equal(settled.status, "merged", "a late steering ACK cannot revive a consumed input");
+  assert.equal(settled.chats[0].items[0].queuedFrom, false);
+  assert.equal(settled.chats[0].items[0].queueStatus, undefined);
+}
+const a2Rows = Array.from({ length: 42 }, (_, index) => index === 30
+  ? { id: `a2-${index}`, type: "user", text: "queued text", queuedFrom: true, composerQueued: true,
+      queueStatus: "queued", queueEnvelope: { sessionId: "s", queueId: "a2-q" } }
+  : item(`a2-${index}`));
+const a2Base = { ...base, items: a2Rows };
+const a2Local = { ...a2Base, items: a2Rows.map((row) => row.id === "a2-30" ? { ...row, text: "edited in window A" } : row) };
+const a2Remote = { ...a2Base, items: a2Rows.map((row) => row.id === "a2-30"
+  ? { ...row, queueStatus: "steering", composerQueued: undefined } : row) };
+result = reconcile(fingerprints([a2Base]), [a2Local], [a2Remote], undefined, queueVersionChange);
+assert.equal(result.status, "merged", "A2 42-row replay merges queue transition with another window's text edit");
+assert.equal(result.chats[0].items.length, 42, "A2 replay preserves all 42 transcript rows");
+assert.equal(result.chats[0].items.slice(-12).length, 12, "A2 tail replay preserves all 12 recent rows");
+assert.equal(result.chats[0].items.find((row) => row.id === "a2-30").text, "edited in window A");
+assert.equal(result.chats[0].items.find((row) => row.id === "a2-30").queueStatus, "steering");
 const finalized = item("original", "finalized by the earlier save");
 const afterSave = { ...base, revision: 3, items: [finalized] };
 assert.equal(run(afterSave, afterSave).status, "merged", "the same visible save must not become a conflict");

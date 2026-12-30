@@ -67,6 +67,7 @@ class RuntimeSteering:
     def submit_runtime_steer(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = dict(params or {})
         session_id = str(params.get("session_id") or params.get("sessionId") or "").strip()
+        chat_id = str(params.get("chat_id") or params.get("chatId") or "").strip()
         target_client_turn_id = str(
             params.get("target_client_turn_id")
             or params.get("targetClientTurnId")
@@ -80,6 +81,7 @@ class RuntimeSteering:
         else:
             result = self._runtime_session_state.submit_steer(
                 session_id=session_id,
+                chat_id=chat_id,
                 target_client_turn_id=target_client_turn_id,
                 input_id=input_id,
                 message=message,
@@ -131,7 +133,7 @@ class RuntimeSteering:
     @staticmethod
     def _runtime_followup_envelope(params: Mapping[str, Any]) -> dict[str, Any]:
         envelope = {key: params.get(key) for key in (
-            "runtimeSessionId", "provider", "model", "projectPath", "projectRoot", "projectType", "providerLabel",
+            "chatId", "runtimeSessionId", "provider", "model", "projectPath", "projectRoot", "projectType", "providerLabel",
         )}
         envelope.update({key: deepcopy(params[key]) for key in ("agentMode", "subAgentRoute", "thinkingLevel") if key in params})
         envelope["planMode"] = params.get("planMode") is True
@@ -139,7 +141,7 @@ class RuntimeSteering:
                 and str(params.get("clientTurnId") or "").startswith(AGENT_RELAY_INPUT_PREFIX)
                 and (chain := cross_session_wake_chain(params.get("crossSessionWakeChain"),
                                                        str(envelope.get("runtimeSessionId") or "")))):
-            envelope.update(crossSessionWakeChain=list(chain), deliveryMode="trigger_turn", chatId=params.get("chatId"))
+            envelope.update(crossSessionWakeChain=list(chain), deliveryMode="trigger_turn")
         return envelope
 
     def enqueue_runtime_followup(self, params: dict[str, Any]) -> dict[str, Any]:

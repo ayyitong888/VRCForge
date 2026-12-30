@@ -14,8 +14,9 @@ import english from "./src/locales/en-US.json";
 i18n.use(initReactI18next).init({lng:"en-US",resources:{"en-US":{translation:english}},interpolation:{escapeValue:false}});
 const raw = [
  {id:"result",sequence:0,timestamp:"2026-01-01T00:00:02Z",kind:"tool_result",payload:{tool:"vrcforge_web_search",status:"completed",webSearch:{provider:"DeepSeek",count:2,sources:[{title:"Example source",url:"https://example.com/a"},{title:"Bad",url:"javascript:alert(1)"}]}}},
- {id:"failed",sequence:1,timestamp:"2026-01-01T00:00:03Z",kind:"tool_result",payload:{tool:"vrcforge_web_search",status:"failed",webSearch:{provider:"OpenAI",sources:[]}}},
+ {id:"failed",sequence:1,timestamp:"2026-01-01T00:00:03Z",kind:"tool_result",payload:{tool:"renamed_provider_search",webSearchTrusted:"provider_receipt_v1",status:"failed",webSearch:{provider:"OpenAI",sources:[]}}},
  {id:"plain",sequence:2,timestamp:"2026-01-01T00:00:04Z",kind:"tool_result",payload:{tool:"other_tool",status:"completed",summary:"ordinary result",webSearch:{provider:"OpenAI",count:1,sources:[{title:"Should not appear",url:"https://example.org"}]}}},
+ {id:"local-search",sequence:3,timestamp:"2026-01-01T00:00:05Z",kind:"tool_result",payload:{tool:"vrcforge_web_search",callEventId:"local-search-call",status:"completed",webSearch:{provider:"OpenAI",count:1,sources:[{title:"Local result",url:"https://example.net"}]}}},
 ];
 const live = raw.map(e => normalizeAgentRuntimeTimelineEvent(e)).filter(Boolean);
 const archived = materializeRuntimeTimeline({timeline: raw});

@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from backend.agent.completion_feedback import public_issues, public_summary
 from background_goal_runtime import classify_runtime_step_failure
@@ -65,13 +66,29 @@ def activity_fields(kind, payload):
             return None
         return {**pick(payload, "itemId regime durationMs providerRequestIndex status"), "summary": text[:16384]}
     search = payload.get("webSearch")
-    if (kind == "tool_result" and payload.get("tool") == "vrcforge_web_search" and isinstance(search, Mapping)
+    trusted = payload.get("webSearchTrusted") == "provider_receipt_v1"
+    legacy = (payload.get("tool") == "vrcforge_web_search" and "webSearchTrusted" not in payload
+              and not payload.get("callEventId"))
+    if (kind == "tool_result" and (trusted or legacy) and isinstance(search, Mapping)
             and isinstance(search.get("provider"), str) and isinstance(search.get("sources"), list)):
-        sources = [{"title": row["title"], "url": row["url"]} for row in search["sources"]
-                   if isinstance(row, Mapping) and isinstance(row.get("title"), str) and isinstance(row.get("url"), str)]
+        sources = []
+        for row in search["sources"][:20]:
+            if not isinstance(row, Mapping) or not isinstance(row.get("title"), str) or not isinstance(row.get("url"), str):
+                continue
+            url = row["url"]
+            if len(url) > 2048:
+                continue
+            try:
+                parsed = urlsplit(url)
+                if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+                    continue
+            except ValueError:
+                continue
+            sources.append({"title": row["title"][:300], "url": url})
         count = search.get("count")
-        return {"webSearch": {"provider": search["provider"], "sources": sources,
-                              **({"count": count} if type(count) is int and count > 0 else {})}}
+        return {"webSearch": {"provider": search["provider"][:80], "sources": sources,
+                              **({"count": count} if type(count) is int and 0 <= count <= 1_000_000 else {})},
+                **({"webSearchTrusted": "provider_receipt_v1"} if trusted else {})}
     count = payload.get("targetCount")
     return {"targetCount": count} if type(count) is int and 0 < count <= 1_000_000 else {}
 

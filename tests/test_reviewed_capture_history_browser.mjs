@@ -180,7 +180,7 @@ try {
     if (rawReplay) {
       const id = await gallery.getAttribute("data-question-history-captures");
       const question = questions.find(q => q.questionId === id);
-      if (question.reviewedCaptures?.length && !question.visualReview?.groups?.length) {
+      if (question.reviewedCaptures?.length) {
         const count = new Set(question.reviewedCaptures.map(frame => frame.resourceUri)).size;
         await gallery.locator("img").nth(count - 1).waitFor({ timeout: 10_000 });
         await gallery.evaluate(async element => {

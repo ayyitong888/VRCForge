@@ -574,7 +574,7 @@ class TurnEngine:
         return not (pending and pending(session_id))
 
     def _admit_runtime_turn(
-        self, *, session_id: str, turn_id: str, client_turn_id: str,
+        self, *, session_id: str, turn_id: str, client_turn_id: str, chat_id: str = "",
         is_continuation: bool = False, agent_mode: str = "execute",
         subagent_parent_turn: tuple[str, str, str] | None = None,
         sub_agent_route: Mapping[str, Any] | None = None,
@@ -614,7 +614,7 @@ class TurnEngine:
                             cause_code="sub_agent_parent_delivery_pending", retryable=True,
                         )
                     if self._runtime_session_state.begin_turn(
-                        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, exclusive=True,
+                        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, chat_id=chat_id, exclusive=True,
                         agent_mode=agent_mode, sub_agent_route=sub_agent_route,
                         planner_route=planner_route,
                     ):
@@ -771,13 +771,13 @@ class TurnEngine:
             visual_review.prepare(arguments, session_id, project_root, steps, feedback,
                                   client_turn_id, chat_id, self._runtime_run_ledger, self.child_turn_sessions)
             evidence = arguments["_validatedVisualEvidence"]
-            if evidence.get("observationRunId"):
+            if evidence.get("observationRunId") and arguments.get("reviewedTodoIds"):
                 from backend.tasks.todo_pointer import todo_avatar_path
                 owners = {item["progressId"] for item in self.progress.scoped_todos(session_id, project_root)
                           if item.get("status") not in {"deleted", "cancelled"}
-                          and todo_avatar_path(item) in ("", evidence["visualEvidenceTarget"])}
+                          and todo_avatar_path(item) in ("", evidence.get("visualEvidenceTarget"))}
                 if not owners.issuperset(arguments["reviewedTodoIds"]):
-                    evidence["reviewError"] = "Use only this target's TODOs in the current session."
+                    evidence["ownershipError"] = "Use only this target's TODOs in the current session."
 
     def review_current(self, question):
         return visual_review.current(question, self._runtime_run_ledger, self.child_turn_sessions)

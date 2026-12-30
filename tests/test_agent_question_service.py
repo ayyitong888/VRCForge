@@ -324,7 +324,8 @@ def test_question_answer_accepts_custom_skip_and_declared_choices(tmp_path, sele
     result = service.answer(question["questionId"], request)
     assert result["question"]["status"] == "answered"
     assert result["question"]["answer"] == (answer or "工程里面有")
-    assert result["question"]["selectedOptionId"] == selection
+    assert result["question"]["selectedOptionId"] == (selection if selection == "option-1" else "")
+    assert result["question"]["answerAction"] == ("option" if selection == "option-1" else selection or "custom")
     assert service.answer(question["questionId"], request)["idempotent"] is True
 
 
@@ -915,3 +916,101 @@ def test_queued_idempotent_retry_does_not_resume_if_saved_answer_redacted_locati
 
     assert retried["idempotent"] is True
     assert len(continuation_prompts) == 1
+
+@pytest.mark.parametrize("ids", [("duplicate", "duplicate"), ("option-2", None), (None, "option-1"),
+                                 ("custom", "reject"), ("skip", "other"), ("  ", "valid")])
+def test_reject_ambiguous_question_ids_before_append(tmp_path, ids):
+    service = _service(tmp_path, threading.RLock(), [])
+    options = [{"id": name, "label": str(index)} if name is not None else str(index) for index, name in enumerate(ids)]
+    with pytest.raises(AgentQuestionServiceError, match="unique"):
+        service.create({"question": "Choose", "options": options})
+    assert not service.list()["questions"]
+
+
+@pytest.mark.parametrize("goal", [False, True])
+def test_saved_option_named_skip_is_a_choice_even_after_reload(tmp_path, goal):
+    resolved = []
+    service = _service(tmp_path, threading.RLock(), resolved)
+    service._persistence.append({
+        "event": "question_created", "questionId": "old", "status": "pending", "kind": "decision",
+        "sessionId": "s", "question": "Which outfit?", "goalDeliveryId": "g" if goal else "",
+        "options": [{"id": "skip", "label": "Keep both"}, {"id": "cancel", "label": "Neither"}],
+    })
+    answered = service.answer("old", {"answerAction": "option", "selectedOptionId": "skip"})
+    assert answered["question"]["answer"] == "Keep both"
+    assert "runtimeContinuation" not in answered
+    assert bool(resolved) == goal
+    reloaded = _service(tmp_path, threading.RLock(), resolved)
+    assert reloaded.get_public("old")["answerAction"] == "option"
+    if goal:
+        saved, = reloaded.goal_questions("g")
+        assert saved["answerAction"] == "option" and "Keep both" in saved["continuationPrompt"]
+
+
+def test_custom_text_cannot_activate_a_legacy_option_or_forge_a_verdict(tmp_path):
+    service = _service(tmp_path, threading.RLock(), [])
+    service._persistence.append({
+        "event": "question_created", "questionId": "old", "status": "pending", "kind": "visual_checkpoint",
+        "sessionId": "s", "question": "OK?", "options": [
+            {"id": "custom", "label": "通过"}, {"id": "fail", "label": "不通过"},
+        ],
+    })
+    assert [opt["resolution"] for opt in service.get_public("old")["options"]] == ["pass", "fail"]
+    for extra in ({"resolution": "pass"}, {"selectedOptionId": "custom"}):
+        with pytest.raises(AgentQuestionServiceError):
+            service.answer("old", {"answerAction": "custom", "answer": "袖子有穿模", **extra})
+    answer = service.answer("old", {"answerAction": "custom", "answer": "袖子有穿模"})["question"]
+    assert answer["answer"] == "袖子有穿模" and not answer["selectedOptionId"] and not answer["resolution"]
+
+
+def test_visual_choices_are_authoritative_at_creation_read_and_answer(tmp_path):
+    service = _service(tmp_path, threading.RLock(), [])
+    question = service.create({
+        "kind": "visual_checkpoint", "question": "OK?", "sessionId": "s",
+        "options": ["通过", "不通过", {"id": "pass", "label": "行"},
+                    {"id": "ambiguous", "label": "通过", "value": "不通过"},
+                    {"id": "other", "label": "保留", "resolution": "pass"}],
+        "_validatedVisualEvidence": {"requiresCaptureDisplay": True, "reviewedCaptures": [{"resourceUri": "image:test1"}]},
+    })["question"]
+    assert [opt["resolution"] for opt in question["options"]] == ["pass", "fail", "uncertain", "uncertain", "pass"]
+    assert service.list(session_id="s")["questions"][0]["options"] == question["options"]
+    qid = question["questionId"]
+    with pytest.raises(AgentQuestionServiceError, match="match"):
+        service.answer(qid, {"answerAction": "option", "selectedOptionId": "pass", "resolution": "pass"})
+    with pytest.raises(AgentQuestionServiceError, match="display"):
+        service.answer(qid, {"answerAction": "option", "selectedOptionId": "other"})
+    saved = service.answer(qid, {"answerAction": "option", "selectedOptionId": "option-1",
+                                  "displayedCaptureUris": ["image:test1"]})["question"]
+    assert saved["resolution"] == "pass" and saved["answer"] == "通过"
+
+
+def test_recheck_requires_an_open_issue_exact_owner_and_remaining_todos(tmp_path):
+    service = _service(tmp_path, threading.RLock(), [])
+    base = {"kind": "visual_checkpoint", "question": "OK?", "sessionId": "s", "projectRoot": "P",
+            "_validatedVisualEvidence": {"visualEvidenceTarget": "Avatar/coat"}, "reviewedTodoIds": ["coat", "trim"]}
+    def ask(**fields):
+        return service.create({**base, **fields})["question"]["questionId"]
+    first = ask()
+    service.answer(first, {"selectedOptionId": "fail"})
+    for fields in ({"sessionId": "another"}, {"projectRoot": "Other"}, {"reviewedTodoIds": ["shoes"]},
+                   {"reviewedTodoIds": []}, {"reviewedTodoIds": ["coat", "shoes"]},
+                   *({"_validatedVisualEvidence": {"visualEvidenceTarget": path}}
+                     for path in ("Avatar", "Avatar/coat/trim", "Avatar/shoes", ""))):
+        with pytest.raises(AgentQuestionServiceError, match="open visual issue"):
+            ask(rechecksQuestionId=first, **fields)
+    unrelated = ask(reviewedTodoIds=["shoes"], _validatedVisualEvidence={"visualEvidenceTarget": "Avatar/shoes"})
+    service.answer(unrelated, {"selectedOptionId": "pass"})
+    other = ask(rechecksQuestionId=first, reviewedTodoIds=["trim"])
+    service.answer(other, {"selectedOptionId": "fail"})
+    open_issues = service.unresolved_visual_feedback(session_id="s", project_root="P")
+    assert {i["questionId"]: i["reviewedTodoIds"] for i in open_issues} == {first: ["coat"], other: ["trim"]}
+    with pytest.raises(AgentQuestionServiceError):
+        ask(rechecksQuestionId=first, reviewedTodoIds=["trim"])
+    passed = ask(rechecksQuestionId=first, reviewedTodoIds=["coat"])
+    stale = ask(rechecksQuestionId=first, reviewedTodoIds=["coat"])
+    service.answer(passed, {"selectedOptionId": "pass"})
+    with pytest.raises(AgentQuestionServiceError):
+        service.answer(stale, {"selectedOptionId": "pass"})
+    with pytest.raises(AgentQuestionServiceError):
+        ask(rechecksQuestionId=first, reviewedTodoIds=["coat"])
+    assert service.unresolved_visual_feedback(session_id="s", project_root="P")[0]["questionId"] == other

@@ -85,7 +85,7 @@ class TurnFeedback:
 
 
 def _choice_fields(ref):
-    return {key: ref[key] for key in ("answerTaskId", "questionKind", "questionOptions", "selectedOptionId")}
+    return {key: ref.get(key) for key in ("answerTaskId", "questionKind", "questionOptions", "selectedOptionId", "answerAction")}
 
 
 def record_attachments(item, native_binding, observe, analyze_images):

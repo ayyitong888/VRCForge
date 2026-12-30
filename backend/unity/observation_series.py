@@ -85,7 +85,7 @@ def review_pairs(result):
     frames = result["frames"]
     candidates = []
     for first, later in zip(frames[1::2], frames[2::2]):
-        if (result.get("runStatus") != "completed" or not result.get("coverageComplete")
+        if (result.get("runStatus") != "completed"
                 or later["actualElapsedSeconds"] - later["triggerElapsedSeconds"] < 1.1
                 or first["stateIndex"] != later["stateIndex"] or result.get("truncated")):
             continue

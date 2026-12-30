@@ -1,3 +1,4 @@
+import { wasQuestionSkipped } from "./question-answer";
 import type { AgentQuestion } from "./api/types";
 import type { TimelineQuestionMessage } from "./chat-steering-projection";
 import type { ConversationItem } from "./chat-types";
@@ -61,9 +62,9 @@ export function projectQuestionVisualOwners({
   }
 
   const settledQuestionIds = new Set<string>(placedQuestionIds);
-  const recordSettledAnswer = (answer: Pick<Extract<ConversationItem, { type: "question_answer" }>, "questionId" | "selectedOptionId" | "question" | "attachments">) => {
+  const recordSettledAnswer = (answer: Pick<Extract<ConversationItem, { type: "question_answer" }>, "questionId" | "answerAction" | "selectedOptionId" | "question" | "attachments">) => {
     if (!answer.questionId) return;
-    if (answer.selectedOptionId === "skip" && !(answer.attachments?.length)) return;
+    if (wasQuestionSkipped(answer) && !(answer.attachments?.length)) return;
     if (answer.question) {
       settledQuestionIds.add(answer.questionId);
     }

@@ -1,3 +1,4 @@
+import { wasQuestionSkipped } from "../lib/question-answer";
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { InputPredictionContext } from "../lib/api/input-prediction";
 import type { ChatThread, ConversationItem } from "../lib/chat-types";
@@ -33,7 +34,7 @@ export function chatInputPredictionOwner(endpoint: string, chatId: string, sessi
 export function recentPredictionInputs(items: ConversationItem[], currentInputId?: string, currentText?: string) {
   const legacyGoalInputs = legacyGoalInputIds(items);
   return items.flatMap((item) => {
-    if (item.type === "question_answer") return item.selectedOptionId !== "skip" && item.text.trim() ? [item.text] : [];
+    if (item.type === "question_answer") return !wasQuestionSkipped(item) && item.text.trim() ? [item.text] : [];
     if (item.type !== "user" || item.goalDeliveryId || agentRelaySource(item) !== undefined
       || legacyGoalInputs.has(item.id) || item.composerQueued || item.queueStatus) return [];
     if (item.id === currentInputId) return currentText?.trim() ? [currentText] : [];
@@ -53,7 +54,7 @@ export function predictionTurnForChat(
   approvals: readonly AgentApproval[],
 ): CompletedPredictionTurn | undefined {
   const latest = [...chat.items].reverse().find((item) => item.type === "agent" || item.type === "streaming"
-    || item.type === "user" || (item.type === "question_answer" && item.selectedOptionId !== "skip"));
+    || item.type === "user" || (item.type === "question_answer" && !wasQuestionSkipped(item)));
   if (latest?.type !== "agent") return undefined;
   const response = responseWithItemTimeline(latest);
   const turnId = response.turnId || response.turn_id;

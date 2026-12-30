@@ -15,20 +15,57 @@ DEFAULT_REVIEW_CHOICES = (
 )
 
 
-def option_resolution(option: Mapping[str, object] | None, answer: str) -> str:
-    """Resolve only a selected option with an explicit or legacy structured result."""
+def option_resolution(option):
+    """Use the declared verdict or a consistent, unambiguous legacy choice."""
     if not isinstance(option, Mapping):
         return ""
     declared = str(option.get("resolution") or "").strip().lower()
-    if declared in VISUAL_RESOLUTIONS:
-        return declared
-    label = str(option.get("label") or "").strip()
-    value = str(option.get("value") or "").strip()
-    # Legacy persisted questions omit the structured resolution field. Their
-    # full selected label remains valid when its leading token is explicit.
-    if not answer or answer not in {label, value}:
-        return ""
-    return _legacy_verdict(answer.partition(":")[0].partition("：")[0])
+    if declared:
+        return declared if declared in VISUAL_RESOLUTIONS else "uncertain"
+    labels = {str(option.get(key) or "").strip() for key in ("label", "value")} - {""}
+    verdicts = {_legacy_verdict(label.partition(":")[0].partition("：")[0]) for label in labels}
+    identifier = str(option.get("id") or "").strip().casefold()
+    if identifier in VISUAL_RESOLUTIONS:
+        verdicts.add(identifier)
+    return verdicts.pop() if len(verdicts) == 1 and "" not in verdicts else "uncertain"
+
+
+def answer_action(question):
+    """Read the operation on current answers and the source recorded by older journals."""
+    return question.get("answerAction") or (
+        "skip" if question.get("selectedOptionId") == "skip" else
+        "custom" if question.get("selectedOptionId") in (None, "", "custom") else "option"
+    )
+
+
+def selected_choice(options, option_id, action):
+    matches = [option for option in options if isinstance(option, Mapping) and option.get("id") == option_id]
+    if not action:
+        if option_id in {"custom", "skip"} and matches:
+            raise ValueError("An explicit answerAction is required for this legacy Question option.")
+        action = answer_action({"selectedOptionId": option_id})
+        if action != "option":
+            option_id = ""
+    if action not in {"option", "custom", "skip"} or (action != "option" and option_id):
+        raise ValueError("Only an option answer can include a selectedOptionId.")
+    if action == "option" and (not option_id or len(matches) != 1):
+        raise ValueError("Selected Question option does not belong to this Question or is ambiguous.")
+    return action, matches[0] if action == "option" else None
+
+
+def answer_resolution(option, action, resolution, *, explicit_action):
+    if resolution and resolution not in VISUAL_RESOLUTIONS:
+        raise ValueError("Unsupported visual checkpoint resolution.")
+    if action == "skip" and resolution:
+        raise ValueError("Skipping a Question cannot record a visual resolution.")
+    if option is not None:
+        verdict = option_resolution(option)
+        if resolution and resolution != verdict:
+            raise ValueError("Selected Question option does not match the visual resolution.")
+        return verdict
+    if explicit_action and action == "custom" and resolution:
+        raise ValueError("A custom reply cannot declare a visual verdict.")
+    return resolution
 
 
 def _legacy_verdict(label):
@@ -63,13 +100,13 @@ def already_reviewed(question, questions, normalize_path):
                 and prior.get("sessionId") == question.get("sessionId") and prior.get("status") in {"pending", "answered"}
                 and {c["resourceUri"] for c in prior["reviewedCaptures"]} == {c["resourceUri"] for c in question["reviewedCaptures"]}
                 and normalize_path(prior.get("projectRoot") or "") == normalize_path(question.get("projectRoot") or "")
-                and set(prior.get("reviewedTodoIds", ())).intersection(question["reviewedTodoIds"])):
+                and set(prior.get("reviewedTodoIds", ())).intersection(question.get("reviewedTodoIds", ()))):
             return True
     return False
 
 
 def acceptance_error(question, displayed, questions, normalize_path, runtime):
-    expected = {frame["resourceUri"] for frame in question["reviewedCaptures"]}
+    expected = {frame["resourceUri"] for frame in question.get("reviewedCaptures", ())}
     if (not expected or question.get("unavailableCaptureIds")
             or expected != {uri for uri in ensure_list(displayed) if isinstance(uri, str)}):
         return "All reviewed images must display on this card before acceptance."
@@ -85,6 +122,20 @@ def acceptance_error(question, displayed, questions, normalize_path, runtime):
     return ""
 
 
+def preference_only(question):
+    return question.get("resolution") == "pass" and bool(ensure_dict(question.get("reviewFacts")).get("status"))
+
+
+def recheck_matches(question, issue):
+    if not issue or question.get("kind") != "visual_checkpoint":
+        return False
+    target = question.get("visualEvidenceTarget") or ""
+    todos = set(question.get("reviewedTodoIds") or ())
+    pending = set(issue.get("reviewedTodoIds") or ())
+    return (target == (issue.get("visualEvidenceTarget") or "")
+            and bool(target or todos) and bool(todos) == bool(pending) and todos <= pending)
+
+
 def open_issues_for(questions, session_id, project_root, normalize_path, withdrawn_reviews):
     project = normalize_path(project_root)
     answers = sorted((question for question in questions
@@ -94,27 +145,25 @@ def open_issues_for(questions, session_id, project_root, normalize_path, withdra
                       and bool(question.get("projectRoot")) == bool(project_root)
                       and normalize_path(str(question.get("projectRoot") or "")) == project),
                      key=lambda question: str(question.get("answeredAt") or ""))
-    open_issues: dict[str, dict[str, object]] = {}
-    issue_ids: dict[str, str] = {}
+    open_issues = {}
     for answer in answers:
-        question_id = str(answer["questionId"])
-        issue_id = issue_ids.get(str(answer.get("rechecksQuestionId") or ""), question_id)
-        issue_ids[question_id] = issue_id
-        if answer.get("selectedOptionId") == "skip":
+        if answer_action(answer) == "skip" or preference_only(answer):
             continue
-        if answer.get("resolution") == "pass":
-            issue = open_issues.get(issue_id, {})
-            targets = answer.get("reviewedTodoIds") or ()
-            remaining = [owner for owner in issue.get("reviewedTodoIds", ()) if owner not in targets]
+        question_id = str(answer["questionId"])
+        prior_id = answer.get("rechecksQuestionId")
+        prior = open_issues.get(prior_id)
+        if recheck_matches(answer, prior):
+            remaining = [owner for owner in prior.get("reviewedTodoIds", ())
+                         if owner not in answer.get("reviewedTodoIds", ())]
             if remaining:
-                issue["reviewedTodoIds"] = remaining
+                prior["reviewedTodoIds"] = remaining
             else:
-                open_issues.pop(issue_id, None)
-        else:
-            open_issues[issue_id] = {key: answer[key] for key in (
+                del open_issues[prior_id]
+        if answer.get("resolution") != "pass":
+            open_issues[question_id] = {key: answer[key] for key in (
                 "questionId", "question", "answer", "resolution", "answeredAt",
                 "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "reviewedTodoIds",
-                "reviewedVisualReceiptIds", "reviewedCaptures",
+                "reviewedVisualReceiptIds", "reviewedCaptures", "reviewFacts",
             ) if key in answer}
     if open_issues and withdrawn_reviews:
         withdrawn = withdrawn_reviews(session_id, project_root)
@@ -156,9 +205,12 @@ def reopen_updates(items, question):
         pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
         if question_id in pending_reviews:
             continue
+        # A matching phrase can select a check within an explicitly owned TODO,
+        # but cannot establish who owns that TODO.
+        selectors = question_ref.keys() if review_todos or rechecks in pending_reviews else {"questionId"}
         question_checks = {
             str(index) for index, check in enumerate(checks)
-            if "tool" in check and (set(question_ref) & (check["arguments"].keys() | check["result"].keys()))
+            if "tool" in check and selectors & (check["arguments"].keys() | check["result"].keys())
             and matched_checks([check], {}, [asked])
         }
         visual_refs = visual_actions | set(reviewed_action_ids)

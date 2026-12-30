@@ -222,7 +222,6 @@
     "notificationBlockedBody": "工作需要你的處理，請開啟對話查看。",
     "notificationCompletedTitle": "本輪已完成",
     "notificationCompletedBody": "本輪工作已結束，請開啟對話查看結果。",
-    "notificationCompletedSaveWarningBody": "本輪已完成，但有資產儲存尚未核實。",
     "notificationFailedTitle": "本輪失敗",
     "notificationFailedBody": "本輪未能完成，請開啟對話查看原因。",
     "notificationStoppedTitle": "工作已停止",
@@ -2701,14 +2700,18 @@
         "uncertain": "不確定",
         "later": "稍後處理"
       },
-      "notePlaceholder": "可補充驗收說明…"
-    },
-    "visualReview": {
-        "pendingGroups": "待檢查：{{groups}}",
-        "groupsLabel": "實拍分組",
-        "additionalCaptures": "其他實拍",
-        "requestReview": "立即檢查",
-        "reviewRequested": "已提交"
+      "notePlaceholder": "可補充驗收說明…",
+      "clipping": "已測出穿模。",
+      "hidden": "拍攝時暫時隱藏了部分物件。",
+      "predatesFeedback": "這組截圖未能證明回饋後的修改效果。",
+      "stale": "截圖後有新變更，圖片可能已過期。",
+      "diagnostic": "圖片僅供診斷。",
+      "incomplete": "觀測涵蓋不完整，無法確認整個狀態。",
+      "protrusions": "穿出頂點數 {{count}}",
+      "unread": "未讀取的子任務編號 {{tasks}}",
+      "uncovered": "未測區域 {{regions}}",
+      "preference": "在此通過只記錄外觀偏好，技術驗收仍待完成。",
+      "additionalCaptures": "其他實拍"
     },
     "label": "智慧體提問",
     "title": "問題",

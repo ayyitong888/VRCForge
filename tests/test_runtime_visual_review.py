@@ -1,5 +1,6 @@
 from copy import deepcopy
 from types import SimpleNamespace
+from urllib.parse import quote
 import threading
 
 import pytest
@@ -7,7 +8,42 @@ import pytest
 from backend.agent import visual_review
 from chat_resource_image import public_capture_previews
 from tests.test_agent_question_service import _service, AgentQuestionServiceError
-from tests.test_wardrobe_coverage import AVATAR, PARAMETER, measurement, review, step, wardrobe
+
+AVATAR = "Model 17"
+PARAMETER = "CustomSelector"
+
+
+def step(name, *, write=False, **result):
+    return {
+        "actionId": name, "tool": "vrcforge_" + name, "kind": "write" if write else "skill",
+        "status": "done" if write else "executed",
+        "result": {"ok": True, **({"committed": True, "readbackVerified": True} if write else {}), **result},
+    }
+
+
+def photo(value, *regions, session="parent", feet=True, stable=True):
+    job = f"{value + 1:032x}"
+    frames = []
+    for i, region in enumerate(regions):
+        uri = (f"vrcforge://runtime-observation/{job}/frames/{i}?context={quote('runtime:' + session)}"
+               f"&revision=1&store={'d' * 32}&projectStore={'a' * 32}")
+        frames.append(dict(viewIndex=i, sampleIndex=0, viewRegion=region, projectionVerified=True, includesFeet=feet,
+                           mimeType="image/png", resourceUri=uri))
+    return step("capture_views", schema="vrcforge.scene_observation.v1", status="completed", verified=True,
+                avatarPath=AVATAR, jobId=job, width=640, height=1280, frames=frames,
+                parameterReadback={PARAMETER: value}, poseStable=stable)
+
+
+def measurement(value):
+    body, retained = f"{AVATAR}/Skin", f"{AVATAR}/First layer"
+    outer = f"{AVATAR}/Item {value}/Fabric"
+    return step("inspect_skinned_mesh_deformation", meshCoverage={
+        "schema": "vrcforge.mesh_coverage.v1", "complete": True, "avatarPath": AVATAR,
+        "bodyPath": body, "retainedPaths": [retained], "outerPaths": [outer], "unmeasuredPairs": [],
+        "pairs": [{"innerPath": inner, "outerPath": target, "candidateVertexCount": 123, "status": "measured"}
+                  for inner, target in [(body, retained), (body, outer), (retained, outer)]],
+    })
+
 
 JOB = "c" * 32
 IDS = [f"{JOB}:{i}" for i in (6, 7, 8)]
@@ -37,25 +73,26 @@ def observation():
                 restoration=[dict(parameterName=PARAMETER, initialValue=0, actualValue=0, restored=True)],
                 outfitClipping=dict(diagnostic_only=[-1,0], confirm_settled_target_first=[1]))
     read["modelSeenCaptureIds"] = IDS
-    return [*wardrobe(), start, read]
+    return [start, read]
 
 
 def prepare(steps, feedback=(), **args):
     args = dict({"kind":"visual_checkpoint", "question":"Inspect?", "reviewedTodoIds":["t"],
-                 "visualEvidenceTarget":AVATAR, "reviewedCaptureIds":IDS, "modelReview":"settled_normal_clear"}, **args)
+                 "visualEvidenceTarget":AVATAR, "reviewedCaptureIds":IDS}, **args)
     visual_review.prepare(args,"parent","Project",steps,feedback,"live","chat",
                           SimpleNamespace(read_events=lambda **kw:[]),None)
     return args
 
 
-def test_native_observation_frames_bind_to_exact_question_and_slot(tmp_path):
+def test_native_observation_frames_bind_to_exact_question_and_run(tmp_path):
     steps = observation()
     assert len(public_capture_previews(steps[-1]["result"])) == 9
-    slot = review(steps)["slots"][2]
-    assert slot["gmVerified"] and slot["meshChecked"] and slot["viewCoverage"] == ["full","upper","lower"]
     args = prepare(steps)
     evidence = args["_validatedVisualEvidence"]
     assert evidence["reviewedActionIds"] == ["get_runtime_observation"]
+    assert evidence["observationRunId"] == JOB
+    assert evidence["reviewFacts"]["observations"][0]["coverageComplete"]
+    assert not evidence["reviewFacts"].get("status")
     assert [img["label"] for img in evidence["reviewedCaptures"]] == ["full","upper","lower"]
     service = _service(tmp_path, threading.RLock(), [])
     question = service.create({**args,"sessionId":"parent","projectRoot":"Project"})["question"]
@@ -67,8 +104,8 @@ def test_native_observation_frames_bind_to_exact_question_and_slot(tmp_path):
 
 
 @pytest.mark.parametrize("problem",["diagnostic","unseen","unstable","mismatch","restoration","wrong_identity",
-                                     "drift","old_read","hidden","missing","known_issue","no_mesh","stale_opinion"])
-def test_bad_observation_cannot_be_sent_for_acceptance(tmp_path,problem):
+                                     "drift","old_read","hidden","missing","no_mesh"])
+def test_diagnostic_images_are_displayable_without_technical_acceptance(tmp_path,problem):
     steps = observation()
     read = steps[-1]
     result = read["result"]
@@ -86,14 +123,25 @@ def test_bad_observation_cannot_be_sent_for_acceptance(tmp_path,problem):
         if problem == "old_read": steps.append(deepcopy(read))
     if problem == "hidden": frame["temporaryHidden"] = True
     if problem == "missing": frame["additionalViews"][1].pop("resourceUri")
-    if problem == "known_issue": args["modelReview"] = "needs_adjustment"
     if problem == "no_mesh": frame["regions"] = [{"omitted":True}]
-    if problem == "stale_opinion":
-        feedback = [dict(questionId="old",visualEvidenceTarget=AVATAR,reviewedTodoIds=["t"],
-                         reviewedCaptures=[{"resourceUri":frame["resourceUri"]}],answeredAt="2026-01-01")]
     values = prepare(steps,feedback,**args)
-    with pytest.raises(AgentQuestionServiceError,match="visual"):
-        _service(tmp_path,threading.RLock(),[]).create({**values,"sessionId":"parent","projectRoot":"Project"})
+    service = _service(tmp_path, threading.RLock(), [])
+    question = service.create({**values, "sessionId":"parent", "projectRoot":"Project"})["question"]
+    assert question["status"] == "pending" and question["reviewedCaptures"]
+    uris = [frame["resourceUri"] for frame in question["reviewedCaptures"]]
+    if problem == "missing":
+        assert question["unavailableCaptureIds"] == [IDS[-1]]
+        with pytest.raises(AgentQuestionServiceError, match="display"):
+            service.answer(question["questionId"], {"selectedOptionId": "pass", "displayedCaptureUris": uris})
+    else:
+        assert question["reviewFacts"]["status"] == "inconclusive"
+        if problem == "hidden":
+            assert question["reviewFacts"]["temporaryHidden"] is True
+        from agent_question_service import RuntimeQuestionResolutionPort
+        accepted = []
+        service.bind_runtime_resolution(RuntimeQuestionResolutionPort(resolve=lambda *_: None, accept_visual=accepted.append))
+        answered = service.answer(question["questionId"], {"selectedOptionId": "pass", "displayedCaptureUris": uris})
+        assert answered["question"]["resolution"] == "pass" and not accepted
 
 
 def test_native_reply_records_only_the_sheets_that_survived_projection(tmp_path):
@@ -139,11 +187,11 @@ def test_review_survives_split_views_but_never_combines_two_runs():
     ids = [t["jobId"]+":2" for t in tasks]
     values = prepare(steps,reviewedCaptureIds=ids)
     assert values["_validatedVisualEvidence"].get("observationRunId") == JOB
-    assert review(steps)["slots"][2]["viewCoverage"] == ["full","upper"]
+    assert [c["label"] for c in values["_validatedVisualEvidence"]["reviewedCaptures"]] == ["full", "upper"]
     other = deepcopy(start)
     other["result"]["jobId"] = second["result"]["observationRunId"] = tasks[1]["jobId"]
     steps.insert(-1,other)
-    assert prepare(steps,reviewedCaptureIds=ids)["_validatedVisualEvidence"]["reviewError"]
+    assert prepare(steps,reviewedCaptureIds=ids)["_validatedVisualEvidence"]["reviewFacts"]["incomplete"]
 
 
 def test_native_get_through_card_and_authenticated_todo_answer(tmp_path):
@@ -165,7 +213,7 @@ def test_native_get_through_card_and_authenticated_todo_answer(tmp_path):
     ask = "vrcforge_call_user"
     replies = [call("get", read["tool"], {"jobId":JOB,"avatarPath":AVATAR}),
                call("check", ask, dict(kind="visual_checkpoint", question="Inspect?", reviewedTodoIds=["t"],
-                                        visualEvidenceTarget=AVATAR,reviewedCaptureIds=IDS,modelReview="settled_normal_clear"))]
+                                        visualEvidenceTarget=AVATAR,reviewedCaptureIds=IDS))]
     gateway, model, _ = setup_gateway(tmp_path, replies)
     registry = McpResourceRegistry(tmp_path / "registry")
     registry.context = gateway.resources.context
@@ -222,24 +270,48 @@ def test_write_after_opening_the_card_invalidates_pending_pass(tmp_path):
     assert gateway.questions.get_public(question["questionId"])["status"] == "pending"
 
 
-def test_confirmed_mesh_protrusion_is_a_measurement_but_cannot_pass():
+def test_confirmed_protrusion_is_visible_but_preference_cannot_pass_technical_checks(tmp_path):
+    from backend.host.gateway import AgentGateway
     steps = observation()
     mesh = steps[-1]["result"]["frames"][-1]["regions"][0]["measurement"]["meshCoverage"]
     mesh["pairs"][0]["confirmedProtrudingCount"] = 1
-    assert review(steps)["slots"][2]["meshChecked"]
-    assert "protrusion" in prepare(steps)["_validatedVisualEvidence"]["reviewError"]
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    scope = dict(sessionId="parent", projectRoot=str(tmp_path))
+    gateway.progress_writes.replace({**scope, "items": [{"id": "t", "title": "Check appearance", "status": "in_progress",
+        "completionChecks": [{"tool": "vrcforge_call_user", "result": {"resolution": "pass"}}]}]})
+    q = gateway.questions.create({**scope, **prepare(steps), "_runtimeTaskSeed": {"requestedTool": "vrcforge_call_user"}})["question"]
+    assert q["reviewFacts"]["status"] == "clipping"
+    assert q["reviewFacts"]["observations"][0]["confirmedFindings"][0]["confirmedProtrudingCount"] == 1
+    answer = gateway.questions.answer(q["questionId"], {**scope, "settleOnly": True, "resolution": "pass",
+        "displayedCaptureUris": [frame["resourceUri"] for frame in q["reviewedCaptures"]]})
+    assert answer["question"]["resolution"] == "pass"
+    assert "unresolved technical checks still apply" in gateway.questions._continuation_prompt(answer["question"])
+    todo, = gateway.progress.scoped_todos("parent", str(tmp_path))
+    assert todo["status"] == "in_progress" and not todo["completionEvidence"]
+
+
+def test_cited_audit_keeps_both_known_clipping_and_an_uncovered_angle():
+    steps = [photo(0, "full"), step("vision_audit_multi", captureEvidenceVerified=True,
+             overallStatus="clipping", coverageComplete=False, uncoveredAngles=["back"])]
+    args = {"reviewedCaptureIds": [], "reviewedActionIds": ["capture_views", "vision_audit_multi"]}
+    linked = prepare(steps, **args)["_validatedVisualEvidence"]
+    assert linked["reviewedCaptures"] and linked["reviewFacts"]["status"] == "clipping"
+    assert linked["reviewFacts"]["incomplete"]
+    args["reviewedActionIds"] = ["capture_views"]
+    assert not prepare(steps, **args)["_validatedVisualEvidence"].get("reviewFacts")
 
 
 def test_unseen_alternate_frame_cannot_recheck_an_opinion_from_after_capture():
     steps = observation()
-    for write in steps[:-2]:
-        write["harnessObservedAt"] = "2026-12-30T02:00:00+00:00"
     steps[-2]["harnessObservedAt"] = "2026-12-30T12:00:00+09:00"
     feedback = [dict(questionId="older", visualEvidenceTarget=AVATAR, reviewedTodoIds=["t"],
                      answeredAt="2026-12-30T04:00:00+00:00")]
-    assert prepare(steps, feedback)["_validatedVisualEvidence"].get("reviewError")
+    independent = prepare(steps, feedback)
+    assert "rechecksQuestionId" not in independent
+    assert prepare(steps, feedback, rechecksQuestionId="older")["_validatedVisualEvidence"]["reviewFacts"]["predatesFeedback"]
     steps[-2]["harnessObservedAt"] = "2026-12-30T04:01:00+00:00"
-    assert prepare(steps, feedback)["_validatedVisualEvidence"].get("observationRunId") == JOB
+    newer = prepare(steps, feedback, rechecksQuestionId="older")["_validatedVisualEvidence"]
+    assert newer["observationRunId"] == JOB and not newer["reviewFacts"].get("predatesFeedback")
 
 
 def test_explicit_missing_reference_or_wrong_target_cannot_downgrade_to_an_empty_checkpoint():
@@ -248,9 +320,9 @@ def test_explicit_missing_reference_or_wrong_target_cannot_downgrade_to_an_empty
                 visualEvidenceTarget=AVATAR)
     visual_review.prepare(args, "parent", "Project", steps, [], "live", "chat",
                           SimpleNamespace(read_events=lambda **kw: []), None)
-    assert args["_validatedVisualEvidence"].get("reviewError")
+    assert args["_validatedVisualEvidence"]["unavailableCaptureIds"] == ["missing"]
     assert prepare(steps, [{"questionId": "q", "visualEvidenceTarget": AVATAR}],
-                   rechecksQuestionId="q", visualEvidenceTarget="Other")["_validatedVisualEvidence"].get("reviewError")
+                   rechecksQuestionId="q", visualEvidenceTarget="Other")["_validatedVisualEvidence"]["ownershipError"]
 
 
 def test_same_pending_card_cannot_be_submitted_twice(tmp_path):
@@ -265,21 +337,19 @@ def test_region_measurements_for_an_existing_avatar_need_no_invented_wardrobe_wr
     steps = observation()[-2:]
     assert prepare(steps)["_validatedVisualEvidence"].get("observationRunId") == JOB
     steps[-1]["result"]["frames"][-1]["additionalViews"][1]["includesFeet"] = False
-    assert prepare(steps)["_validatedVisualEvidence"].get("reviewError")
+    assert prepare(steps)["_validatedVisualEvidence"]["reviewFacts"]["diagnostic"]
 
 
 def test_an_unsettled_play_view_is_only_for_diagnosis():
-    from tests.test_wardrobe_coverage import photo
     view = photo(2, "lower", stable=False)
     args = dict(kind="visual_checkpoint", reviewedTodoIds=["t"], visualEvidenceTarget=AVATAR,
                 reviewedCaptureIds=[public_capture_previews(view["result"])[0]["preview"]["captureId"]])
     visual_review.prepare(args, "parent", "Project", [view], [], "live", "chat",
                           SimpleNamespace(read_events=lambda **kw: []), None)
-    assert args["_validatedVisualEvidence"].get("reviewError")
+    assert args["_validatedVisualEvidence"]["reviewFacts"]["diagnostic"]
 
 
-def test_a_past_scene_gallery_is_readable_but_cannot_be_resubmitted_after_a_write(tmp_path):
-    from tests.test_wardrobe_coverage import photo
+def test_a_past_scene_gallery_remains_readable_and_marks_writes_after_capture(tmp_path):
     picture = photo(7, "full", "upper", "lower")
     args = {"kind": "visual_checkpoint", "question": "Inspect?", "reviewedTodoIds": ["t"],
             "visualEvidenceTarget": AVATAR, "reviewedCaptureIds": [
@@ -288,13 +358,13 @@ def test_a_past_scene_gallery_is_readable_but_cannot_be_resubmitted_after_a_writ
     steps = [picture, step("delete_gameobject", write=True)]
     visual_review.prepare(args, "parent", "Project", steps, [], "live", "chat", ledger, None)
     evidence = args["_validatedVisualEvidence"]
-    assert len(evidence["reviewedCaptures"]) == 3 and evidence.get("reviewError")
+    assert len(evidence["reviewedCaptures"]) == 3 and evidence["reviewFacts"]["changedSinceCapture"]
     fresh = photo(8, "upper")
     fresh_id = public_capture_previews(fresh["result"])[0]["preview"]["captureId"]
     mixed = {**args, "reviewedCaptureIds": [*args["reviewedCaptureIds"], fresh_id]}
     visual_review.prepare(mixed, "parent", "Project", [*steps, fresh], [], "live", "chat", ledger, None)
     gallery = mixed["_validatedVisualEvidence"]
-    assert len(gallery["reviewedCaptures"]) == 4 and gallery.get("reviewError")
+    assert len(gallery["reviewedCaptures"]) == 4 and gallery["reviewFacts"]["changedSinceCapture"]
     visual_review.prepare(args, "parent", "Project", [picture], [], "live", "chat", ledger, None)
     question = _service(tmp_path, threading.RLock(), []).create({
         **args, "sessionId": "parent", "projectRoot": "Project"})["question"]
@@ -320,7 +390,9 @@ def test_hidden_or_unseen_protrusion_in_another_task_of_same_state_blocks_this_v
         sample.update(sample.pop("additionalViews")[0])
         sample["resourceUri"] = sample["resourceUri"].replace(JOB, job)
     steps.insert(-1 if bad_first else len(steps), bad)
-    assert "protrusion" in prepare(steps)["_validatedVisualEvidence"]["reviewError"]
+    facts = prepare(steps)["_validatedVisualEvidence"]["reviewFacts"]
+    assert facts["status"] == "clipping"
+    assert facts["observations"][0]["confirmedFindings"][0]["confirmedProtrudingCount"] == 2
 
 
 def test_successful_media_history_uses_the_post_budget_cells_only(monkeypatch):
@@ -345,14 +417,14 @@ def test_successful_media_history_uses_the_post_budget_cells_only(monkeypatch):
     assert read["modelSeenCaptureIds"] == [f"{JOB}:{n}" for n in range(1, 5)]
 
 
-def test_omitting_model_declaration_does_not_accept_otherwise_valid_frames():
-    args = prepare(observation(), modelReview=None)
-    assert args["_validatedVisualEvidence"].get("reviewError")
-    args.pop("modelReview")
-    visual_review.prepare(args, "parent", "Project", observation(), [], "live", "chat",
-                          SimpleNamespace(read_events=lambda **kw: []), None)
-    assert args["_validatedVisualEvidence"].get("reviewError")
-    assert "observationRunId" not in args["_validatedVisualEvidence"]
+def test_optional_model_opinion_cannot_override_measured_facts_or_block_call_user(tmp_path):
+    service = _service(tmp_path, threading.RLock(), [])
+    for index, extra in enumerate(({}, {"modelReview": "needs_adjustment"}, {"modelReview": "other"})):
+        args = prepare(observation(), reviewedTodoIds=[str(index)], **extra)
+        card = service.create({**args, "sourceTool": "call_user", "sessionId": "parent", "projectRoot": "Project"})["question"]
+        assert card["status"] == "pending" and card["observationRunId"] == JOB
+        assert len(card["reviewedCaptures"]) == 3
+        assert not card["reviewFacts"].get("status")
 
 
 def test_failed_model_dispatch_does_not_mark_any_image_seen(tmp_path):

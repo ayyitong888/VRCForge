@@ -30,7 +30,8 @@ function Fixture() {
   const [failedOnce, setFailedOnce] = useState(false);
   const [reveal, setReveal] = useState();
 
-  async function onAnswerQuestion(questionId, optionId, value) {
+  async function onAnswerQuestion(questionId, choice, value) {
+    const optionId = choice.selectedOptionId ?? choice.answerAction;
     setLastAction({ questionId, optionId, value });
     if (questionId === "q-one" && optionId === "custom" && !failedOnce) {
       setFailedOnce(true);

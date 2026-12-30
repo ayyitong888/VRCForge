@@ -7,6 +7,10 @@ from backend.providers.errors import public_error_detail, transport_error
 from credential_redaction import redact_credential_text, redact_persistence_text
 from provider_protocol_negotiation import DEEPSEEK_CURRENT_FLASH_MODEL
 
+# Identity token consumed by the host timeline writer. It never crosses the
+# host boundary; the writer replaces it with the public marker after identity check.
+_WEB_SEARCH_RECEIPT = object()
+
 
 def native_search_tool(settings) -> dict | None:
     """Return a provider tool declaration, never a local callable or a credential."""
@@ -139,4 +143,4 @@ def publish_search_result(timeline, provider: str, receipt: dict, usage: dict) -
     if count:
         search["count"] = count
     timeline("tool_result", tool="vrcforge_web_search", status="failed" if failed else "completed",
-             call_trace={"webSearch": search})
+             call_trace={"webSearch": search, "webSearchTrusted": _WEB_SEARCH_RECEIPT})

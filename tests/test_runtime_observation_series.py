@@ -122,6 +122,7 @@ def test_status_publishes_verified_pairs_with_next_task_and_diagnostic_roles(tmp
     result = observation.runtime_observation_status_sync(dict(jobId=request["jobId"], avatarPath=request["avatarPath"],
                                                               projectPath=str(tmp_path)))
     assert result["nextTaskRequest"]["arguments"]["jobId"] == tasks[1]["jobId"]
+    assert result["coverageComplete"] is True and result["coverageScope"] == "current_task_only"
     assert result["outfitClipping"] == dict(diagnostic_only=[-1,0], confirm_settled_target_first=[1])
     assert len({image["resourceUri"] for image in domain.frame_images(result["frames"])}) == 6
     assert all(frame["statesResourceUri"] for frame in result["frames"])

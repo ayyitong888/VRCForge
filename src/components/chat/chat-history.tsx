@@ -1,3 +1,4 @@
+import { wasQuestionSkipped } from "../../lib/question-answer";
 import { approvalIdFromResponse } from "../../lib/runtime-parsing";
 import { Loader2 } from "lucide-react";
 import { useCallback, useMemo, useState, type ComponentProps, type Ref, type RefObject } from "react";
@@ -124,7 +125,6 @@ export function ChatHistory({
   onModifyApproval,
   onOpenDoctor,
   onSaveOperationAsSkill,
-  onRequestVisualReview,
   onAcceptHandoff,
   onDismissHandoff,
   onPauseHandoff,
@@ -169,7 +169,6 @@ export function ChatHistory({
   onCopyItem: (item: ConversationItem) => Promise<boolean>;
   onOpenDoctor: () => void;
   onSaveOperationAsSkill: (summary: PathToSkillOperationSummary) => void;
-  onRequestVisualReview?: (message: string) => Promise<boolean>;
   onAcceptHandoff?: (handoffId: string) => void;
   onDismissHandoff?: (handoffId: string) => void;
   onPauseHandoff?: (handoffId: string) => void;
@@ -321,7 +320,7 @@ export function ChatHistory({
       if (isHiddenHistoryItem(item)) return null;
       const questionAlreadyShown = item.type === "question_answer" && Boolean(item.question)
         && !questionOwnership.shouldRenderStandalonePrompt(item.questionId, shownStandaloneQuestionIds);
-      if (item.type === "question_answer" && item.question && item.selectedOptionId !== "skip" && !questionAlreadyShown) {
+      if (item.type === "question_answer" && item.question && !wasQuestionSkipped(item) && !questionAlreadyShown) {
         shownStandaloneQuestionIds.add(item.questionId);
       }
       const roundStartedAt = options?.suppressTopBoundaries ? undefined : roundDateSeparators.get(item);
@@ -470,8 +469,6 @@ export function ChatHistory({
             saveOperationSummary={capturedOperation?.summary}
             saveOperationTool={capturedOperation?.tool}
             onSaveOperationAsSkill={onSaveOperationAsSkill}
-            onRequestVisualReview={item.type === "agent" && !item.forkInherited && (!round || round.last === item) && !readOnlyHistory
-              ? onRequestVisualReview : undefined}
           />
           {decision ? <div className="mt-3 truncate rounded-lg bg-muted/30 px-2 py-1 text-xs text-muted-foreground" data-chat-approval-decision={approvalId}>
             {t("approval.requestTitle")} · {t(decision)}

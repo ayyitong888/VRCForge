@@ -311,7 +311,8 @@ def settle(item, trial, receipt, question, ambiguous_actions):
     for write in members:
         if question:
             if (question.get("kind") == "visual_checkpoint" and question.get("status") == "answered"
-                    and question.get("resolution") == "pass" and question.get("selectedOptionId") != "skip"
+                    and question.get("resolution") == "pass" and not (question.get("reviewFacts") or {}).get("status")
+                    and question.get("answerAction") != "skip"
                     and item["progressId"] in question.get("reviewedTodoIds", ())
                     and write["actionId"] in question.get("reviewedActionIds", ())
                     and write["actionId"] not in ambiguous_actions and write.get("acceptanceReceipt") != question.get("questionId")

@@ -7,7 +7,10 @@ const { chromium } = createRequire(import.meta.url)(
   process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright",
 );
 const apiStub = `
-export const cancelAgentRunFollowup = async (_endpoint, queueId) => ({ ok: true, queueId, status: "cancelled" });
+export const cancelAgentRunFollowup = async (_endpoint, queueId) => {
+  window.__cancelRequests.push(queueId);
+  return { ok: true, queueId, status: "cancelled" };
+};
 export const listAgentRunFollowups = async () => ({ ok: true, items: window.__recoveryQueue || window.__durableQueue || [] });
 export const fetchAgentQuestions = async (_endpoint, params = {}) => ({
   ok: true,
@@ -110,6 +113,7 @@ function Harness({ initialItems = [] }) {
   const { retryConversationItem } = useMessageEdit({
     activeChatId: chat.id, sending: controller.sending, hasQueue: controller.queued.length > 0,
     runtimeRuns: [], subAgentTasks: [], providerSnapshot, isChatRunActive: controller.isRunning,
+    hasUnresolvedRuntimeState: () => false,
     readContextChat: async () => chat, runTurnNow: controller.runTurnNow,
     setError: message => { throw new Error(message); },
   });
@@ -148,6 +152,7 @@ window.__agentQuestions = [];
 window.__questionBlockedDispatches = [];
 window.__queueObserved = null;
 window.__queueRequests = [];
+window.__cancelRequests = [];
 window.__durableQueue = [];
 window.__activeRunPromise = null;
 window.__steerPromise = null;
@@ -412,9 +417,25 @@ try {
     const stored = window.__chat.items.find((item) => item.clientTurnId === id);
     window.__queuedTurns().find((turn) => turn.id === id).attachments = stored.attachments;
   }, guideId);
-  assert.equal(await page.evaluate((id) => window.__steerFixtureQueued(id), guideId), "steered", "Guide cancels the durable queue entry and dispatches one immediate steer");
+  const beforeSteerRows = await page.evaluate(() => window.__chat.items.length);
+  const beforeSteerCancels = await page.evaluate(() => window.__cancelRequests.length);
+  await page.evaluate(() => { window.__holdQueueAdmission = true; });
+  const firstGuideSteer = page.evaluate((id) => window.__steerFixtureQueued(id), guideId);
+  await page.waitForFunction(() => typeof window.__releaseQueueAdmission === "function");
+  const duplicateGuideSteer = page.evaluate((id) => window.__steerFixtureQueued(id), guideId);
+  assert.equal(await page.evaluate((id) => window.__queuedTurns().some(turn => turn.id === id), guideId), true,
+    "the durable queue row remains locally visible before runtime acceptance");
+  await page.evaluate(() => window.__releaseQueueAdmission());
+  assert.deepEqual(await Promise.all([firstGuideSteer, duplicateGuideSteer]), ["steered", "failed"],
+    "a concurrent duplicate click cannot consume or dispatch the same queued input twice");
+  assert.equal(await page.evaluate(() => window.__cancelRequests.length), beforeSteerCancels,
+    "queue-to-steer leaves the durable queue row in place until runtime acceptance");
   const guideDispatch = await page.evaluate(() => window.__queueRequests.at(-1));
   assert.equal(guideDispatch.targetClientTurnId, "active-turn-fixture");
+  assert.equal(guideDispatch.clientTurnId, guideId, "steer preserves the queued client's message ID");
+  assert.equal(await page.evaluate(() => window.__chat.items.length), beforeSteerRows,
+    "the queue row stays in the transcript while the runtime decides whether it consumed the steer");
+  assert.equal(await page.evaluate((id) => window.__chat.items.filter(item => item.type === "user" && item.clientTurnId === id).length, guideId), 1);
   assert.equal(guideDispatch.attachments[0].text, "执行前会创建检查点。");
   assert.equal(guideDispatch.attachments[1].dataUrl, "data:image/png;base64,AAAA");
   assert.equal(guideDispatch.attachments[2].payloadHash, "a".repeat(64));

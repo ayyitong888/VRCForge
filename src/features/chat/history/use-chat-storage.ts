@@ -304,6 +304,7 @@ export function useChatStorage({
   async function fetchLoadedChatSnapshot(
     projectPaths: string[],
     isCurrent: () => boolean = () => true,
+    refetchChatId?: string,
   ): Promise<LoadedChatStorageSnapshot> {
     const response = await fetchChatCatalog(endpoint, projectPaths);
     if (!isCurrent()) return { ...response, path: "", exists: false, count: 0, chats: [], loadedSources: {} };
@@ -326,7 +327,8 @@ export function useChatStorage({
       const loadedSource = loadedChatSourcesRef.current[id];
       const digest = chatServerDigestsRef.current?.[id];
       const shape = chatServerMetadataShapesRef.current?.[id];
-      if (baseline && source?.exists && source.status === "ok" && source.digest && loadedSource?.storeId === source.storeId
+      if (id !== refetchChatId && baseline && source?.exists && source.status === "ok" && source.digest
+        && loadedSource?.storeId === source.storeId
         && loadedSource.digest === source.digest && digest && shape) {
         return { id, chats: [baseline], sourceRevision: source, chatDigests: { [id]: digest }, chatMetadataShapes: { [id]: shape } };
       }
@@ -358,6 +360,13 @@ export function useChatStorage({
     const merged = new Map(chatSourceRevisionsRef.current.map((revision) => [revision.storeId, revision]));
     for (const revision of revisions) merged.set(revision.storeId, revision);
     chatSourceRevisionsRef.current = [...merged.values()];
+  }
+
+  function revisionsForSave(chatId: string) {
+    // Reading another chat in the same store must not advance this owner's If-Match token.
+    const read = loadedChatSourcesRef.current[chatId];
+    return read ? chatSourceRevisionsRef.current.map(source => source.storeId === read.storeId ? read : source)
+      : chatSourceRevisionsRef.current;
   }
 
   async function loadChatOwner(chatId: string): Promise<ChatThread | undefined> {
@@ -636,6 +645,7 @@ export function useChatStorage({
     const shapes = chatServerMetadataShapesRef.current ??= {};
     const previous = baseline[chat.id];
     if (chatStorageValuesEqual(chat, previous)) return;
+    const sourceRevisions = revisionsForSave(chat.id);
     const owner = catalogRef.current.find((entry) => entry.id === chat.id);
     const projectPath = owner?.sourceProjectPath ?? previous?.projectPath ?? chat.projectPath;
     const branch = branchWrites.current.get(chat.id);
@@ -669,7 +679,7 @@ export function useChatStorage({
     const submitted = patch && effectiveBaseline
       ? buildChatStorageAcknowledgedBaseline(effectiveBaseline, chat, patch)
       : shareChatSnapshot(undefined, chat) as ChatThread;
-    const request = { chatId: chat.id, projectPath, sourceRevisions: chatSourceRevisionsRef.current,
+    const request = { chatId: chat.id, projectPath, sourceRevisions,
       ...(branch ? { branchEditId: branch.branchEditId, restoreBranch: branch.restoreBranch } : {}),
       ...(patch ? { chatPatch: patch, displayPatch: true } : { chat: submitted }) };
     pendingChatSaveRef.current = { endpoint, snapshot: [submitted], chatId: chat.id, acknowledgedBaseline: submitted, saveVersion,
@@ -687,7 +697,7 @@ export function useChatStorage({
     if (projectPath === undefined) {
       return;
     }
-    const request = { chatId, projectPath, sourceRevisions: chatSourceRevisionsRef.current, delete: true as const };
+    const request = { chatId, projectPath, sourceRevisions: revisionsForSave(chatId), delete: true as const };
     pendingChatSaveRef.current = { endpoint, snapshot: [], chatId, deleted: true, saveVersion,
       request, saveId: globalThis.crypto.randomUUID() };
   }
@@ -781,6 +791,7 @@ export function useChatStorage({
     const projectKey = normalizeProjectPathKey(chat.projectPath);
     const source = result.sourceRevisions?.find(row => row.scope === "project" && projectKey && normalizeProjectPathKey(row.projectPath) === projectKey)
       ?? result.sourceRevisions?.find(row => row.scope === "app");
+    if (source) loadedChatSourcesRef.current[chatId] = source;
     if (source || owner) {
       const { id, sessionId, title, projectPath, projectType, pinned, archived, isTestChat, createdAt, updatedAt, lastViewedAt } = chat;
       const entry = { id, sessionId, title, projectPath, projectType, pinned, archived, isTestChat, createdAt, updatedAt, lastViewedAt,
@@ -857,7 +868,7 @@ export function useChatStorage({
       } catch (cause) {
         const conflict = cause instanceof ApiError && cause.status === 409;
         if (attempt === 0 && conflict) {
-          const payload = await fetchLoadedChatSnapshot(collectChatStorageProjectPaths());
+          const payload = await fetchLoadedChatSnapshot(collectChatStorageProjectPaths(), undefined, chatId);
           const outcome = await reconcileFetchedChatStorage(payload);
           if (outcome.status === "ready") continue;
         }

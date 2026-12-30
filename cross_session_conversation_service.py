@@ -635,7 +635,7 @@ class CrossSessionConversationService:
                     or source not in {RuntimeInputSource.USER, RuntimeInputSource.AGENT_RELAY}):
                 return None
             fields = ("text", "clientTurnId", "forwardedFrom", "forwardedByAgent", "deliveryMode", "planMode",
-                      "questionId", "question", "header", "selectedOptionId", "askedAt", "revision", "updatedAt")
+                      "questionId", "question", "header", "answerAction", "selectedOptionId", "askedAt", "revision", "updatedAt")
             inherited = {**common, **{key: copy.deepcopy(item[key]) for key in fields if key in item}}
             if source is RuntimeInputSource.AGENT_RELAY:
                 inherited["forwardedByAgent"] = True

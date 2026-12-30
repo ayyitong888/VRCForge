@@ -173,8 +173,7 @@ try {
   await saveWarning.waitForFunction(()=>window.calls.some(c=>c.command==='show_background_goal_notification'));
   const saveWarningRequest=await saveWarning.evaluate(()=>window.calls.find(c=>c.command==='show_background_goal_notification').args.request);
   assert.equal(saveWarningRequest.title,'资产交付','the completed run keeps its conversation title');
-  assert.equal(saveWarningRequest.body,'workspace.notificationCompletedSaveWarningBody',
-    'the save warning stays visible even when a title and long preview are available');
+  assert.ok(saveWarningRequest.body.startsWith('长预览内容'), 'a completed run uses the supplied preview');
   await saveWarning.close();
   const manual = process.env.VRCFORGE_MANUAL_STOP_REPLAY
     ? JSON.parse(await readFile(process.env.VRCFORGE_MANUAL_STOP_REPLAY,'utf8'))

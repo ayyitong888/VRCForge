@@ -299,8 +299,9 @@ def run_turn_body(
     )
     if subagent_parent_turn:
         _, parent_turn_id, parent_client_id = subagent_parent_turn
+    chat_id = str(params.get("chat_id") or params.get("chatId") or "").strip()
     self._admit_runtime_turn(
-        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, lineage=identity,
+        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, chat_id=chat_id, lineage=identity,
         is_continuation=resuming_task, subagent_parent_turn=subagent_parent_turn, agent_mode="execute" if is_child else mode,
         sub_agent_route=sub_agent_route, planner_route=params if orchestrator else None,
     )
@@ -308,7 +309,6 @@ def run_turn_body(
     params["_runtimeAdmitted"] = True
     goal_delivery_id = str(params.get("goal_delivery_id") or params.get("goalDeliveryId") or "").strip()
     self.resources.context.set(f"runtime:{session_id}")
-    chat_id = str(params.get("chat_id") or params.get("chatId") or "").strip()
     attachment_owners = turn_admission.attachment_inspection_owners(
         params, continuation_context, continuation_completion, session_id,
     )
@@ -518,7 +518,8 @@ def run_turn_body(
         ref = {"id": "question:" + question_id, "text": text}
         if question.get("answerTaskId"):
             ref.update(answerTaskId=question["answerTaskId"], selectedOptionId=question.get("selectedOptionId"),
-                       questionKind=question.get("kind"), questionOptions=question.get("options") or [])
+                       answerAction=question.get("answerAction"), questionKind=question.get("kind"),
+                       questionOptions=question.get("options") or [])
         return ref
 
     owned_question_reference = partial(question_reference, task_id=task_loop.task_id)
@@ -2151,9 +2152,6 @@ def run_turn_body(
         params=params, native_turn=native_turn, turn_id=turn_id, model_messages=model_messages,
         iterations=iterations, budget_pause=budget_pause, vision_payload=vision_payload,
         publish_model_messages=turn_progress.publish_model_messages,
-        visual_review=lambda: visual_review.delivery_evidence(
-            steps, session_id, project_root, client_turn_id, chat_id, self._runtime_run_ledger, self.child_turn_sessions,
-        ) if project_context_active and project_root and not is_child else {},
     )
     memory_attribution = {"memoryUsage": memory_usage} if attributed_reply and top_plan["reply"].strip() == attributed_reply else {}
     result = settlement.SettledTurn(

@@ -140,7 +140,6 @@ import { projectNavigation } from "./app/navigation/project-navigation";
 import { useDashboardProjectSelection } from "./app/navigation/use-dashboard-project-selection";
 import { useChatNavigation } from "./app/navigation/use-chat-navigation";
 import { submitComposerTurn } from "./features/chat/turns/submit-composer-turn";
-import { useVisualReviewFollowup } from "./features/chat/turns/use-visual-review-followup";
 import { useFollowupReceipts, useQueueResumption } from "./features/chat/turns/use-queue-resumption";
 import { bindChatQueue } from "./features/chat/turns/chat-queue";
 import { useWithdrawnInputs } from "./features/chat/turns/use-withdrawn-inputs";
@@ -1359,20 +1358,6 @@ export default function App() {
     setPendingQuestionReply({ chatId: displayChat.id, questionId });
     setActiveView("chat");
   };
-  const hasPendingReviewQuestion = Boolean(pendingReplyQuestionId || scopedAgentQuestions.some(question => question.status === "pending"));
-  const requestVisualReview = useVisualReviewFollowup({
-    activeChatId: activeChatId || "",
-    chatAvailable,
-    hasPendingQuestion: hasPendingReviewQuestion,
-    ...providerSnapshot,
-    thinkingLevel: apiConfig?.thinking_level || "",
-    loadChatOwner,
-    getChatById,
-    submitTurn,
-    activateWorkspace,
-    reportFailure: (cause, chatId) => setChatRunError(actionErrorMessage("appActionError.sendMessage", cause), chatId),
-    reportMissingOwner: () => setError(t("chat.sessionRestoreFailed")),
-  });
   const stopObservedRuntimeTurn = createObservedTurnStop({
     endpoint, chats, updateChat, patchRuntimeRun, refreshRuntimeRuns, loadSubAgents, cancelQueuedTurns,
     reportFailure: (cause) => setError(actionErrorMessage("appActionError.stopWork", cause)),
@@ -1968,7 +1953,7 @@ export default function App() {
         return;
       }
       const accepted = await questionAnswerActions.submitFromComposer(
-        pendingReplyQuestionId, "custom", composerMessage, composerAttachments,
+        pendingReplyQuestionId, composerMessage, composerAttachments,
       );
       if (accepted && readComposerDraft() === submittedDraft) {
         setPendingQuestionReply((current) => current?.chatId === activeChatId && current.questionId === pendingReplyQuestionId ? null : current);
@@ -2513,8 +2498,6 @@ export default function App() {
                       onCopyItem={copyConversationItem}
                       onOpenDoctor={openDoctor}
                       onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
-                      onRequestVisualReview={!previewChat && !hasPendingReviewQuestion
-                        ? requestVisualReview : undefined}
                       {...historyGoalRecaps(activeChatId, backgroundGoals)}
                       handoffBusyId={sessionHandoff.busyId}
                       onAcceptHandoff={sessionHandoff.accept}

@@ -25,6 +25,7 @@ async def submit_queue(
             queue().submit_runtime_steer,
             {
                 "sessionId": queue_request.session_id,
+                "chatId": queue_request.chat_id,
                 "targetClientTurnId": queue_request.target_client_turn_id,
                 "clientTurnId": queue_request.client_turn_id,
                 "message": queue_request.message,
@@ -44,13 +45,14 @@ async def submit_queue(
             await notify_queue(steer_result)
             return steer_result
         if steer_result.get("status") == "backpressure" or steer_result.get("reason") in {
-            "reserved_input_id", "input_already_recorded",
+            "reserved_input_id", "input_already_recorded", "chat_mismatch",
         }:
             return steer_result
     followup_lane_id = queue_request.lane_id or queue_request.session_id
     if steer_result is None or steer_result.get("accepted") is not True:
         payload = await asyncio.to_thread(queue().enqueue_runtime_followup, {
             "sessionId": followup_lane_id, "clientTurnId": queue_request.client_turn_id,
+            "chatId": queue_request.chat_id,
             "runtimeSessionId": queue_request.session_id,
             "targetClientTurnId": queue_request.target_client_turn_id,
             "message": queue_request.message, "attachments": queue_request.attachments,

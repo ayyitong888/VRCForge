@@ -226,7 +226,7 @@ def _checkpoint_archive_files_for_write(target_tool: str, arguments: Mapping[str
 def _assigned_asset_edit(task, arguments):
     """A custom answer cannot grant a new operation or extend the task to another asset."""
     current = task.get("currentWriteRequest") or {}
-    if (current.get("selectedOptionId") != "custom" or current.get("questionKind") != "decision"
+    if ((current.get("answerAction") or current.get("selectedOptionId")) != "custom" or current.get("questionKind") != "decision"
             or current.get("answerTaskId") != task.get("taskId") or not AssignmentReview.scope(task)
             or not current["inputId"].startswith("question-answer:")):
         return False

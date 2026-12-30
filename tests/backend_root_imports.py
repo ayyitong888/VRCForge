@@ -88,11 +88,7 @@ ROOT_IMPORTS = {
         "credential_redaction", "desktop_computer_use_service", "desktop_worker", "runtime_error_schema",
         "unity_mcp_core_client",
     },
-    "backend.agent.visual_review": {
-        "agent_command_safety", "agent_general_no_progress", "agent_runtime_turn_identity", "agent_task_loop",
-        "chat_resource_image",
-    },
-    "backend.agent.wardrobe_coverage": {"chat_resource_image"},
+    "backend.agent.visual_review": {"agent_command_safety", "agent_general_no_progress", "chat_resource_image"},
     "backend.application.approvals": {
         "agent_runtime_event_projection", "background_goal_delivery", "chat_display_projection",
         "runtime_error_schema", "unity_import_recovery",

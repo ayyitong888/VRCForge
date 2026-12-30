@@ -1,4 +1,4 @@
-import { findProviderModelInfo, normalizeProviderForContext } from "../../lib/conversation-utils";
+import { findProviderModelInfo } from "../../lib/conversation-utils";
 import { providerChoice, providerDraft } from "./connection-presets";
 import { usePredictionModelPreferences } from "./use-prediction-model-preferences";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -659,12 +659,14 @@ export function useProviderSettings({
     && credentialFingerprint !== undefined
     && providerTestCredentialFingerprint === credentialFingerprint;
 
-  const predictionProvider = normalizeProviderForContext(savedProvider);
+  const predictionProvider = savedProvider.trim().toLowerCase();
   const savedModels = modelOptionsScope && !modelOptionsScope.draftCredentials
-    && normalizeProviderForContext(modelOptionsScope.provider) === predictionProvider
+    && modelOptionsScope.provider.trim().toLowerCase() === predictionProvider
     && (predictionProvider !== "custom" || modelOptionsScope.apiType === (apiConfig?.api_type || apiConfig?.apiType))
     && modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim() ? modelOptions : [];
-  const prediction = usePredictionModelPreferences(predictionProvider, savedModel);
+  const prediction = usePredictionModelPreferences(
+    predictionProvider, savedModel, savedBaseUrl, apiConfig?.api_type ?? apiConfig?.apiType ?? "auto",
+  );
 
   return {
     providerConfigured,

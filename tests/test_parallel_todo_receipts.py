@@ -110,3 +110,17 @@ def test_batch_registration_settles_only_matching_user_selectors(tmp_path):
         domain.replace({**SCOPE, "items": [cards[1]]}, ProgressEvidence())
     domain.advance(*SCOPE.values(), [_receipt("a")])
     assert domain.find("a", SCOPE)["completionEvidence"] == {"0": "a"}
+
+
+def test_same_visual_question_cannot_reopen_a_different_completed_item(tmp_path):
+    domain = _domain(tmp_path)
+    check = {"tool": "vrcforge_call_user", "result": {"question": "OK?", "resolution": "pass"}}
+    _seed(domain, [{"id": "coat", "title": "Review coat", "completionChecks": [check]}])
+    domain.advance(*SCOPE.values(), [{"id": "accepted-coat", "tool": "vrcforge_call_user", "arguments": {},
+        "result": {"question": "OK?", "resolution": "pass"}, "source": "authenticated_question_answer",
+        "visualAcceptance": True, "reviewedTodoIds": ["coat"]}])
+    assert domain.find("coat", SCOPE)["status"] == "completed"
+    declined = {**SCOPE, "questionId": "shoes", "question": "OK?", "visualEvidenceTarget": "Avatar/shoes",
+                "resolution": "fail", "runtimeTaskSeed": {"requestedTool": "vrcforge_call_user"}}
+    assert not domain.reopen_visual_feedback(declined)
+    assert domain.find("coat", SCOPE)["completionEvidence"] == {"0": "accepted-coat"}

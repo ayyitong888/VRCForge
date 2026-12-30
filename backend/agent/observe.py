@@ -149,6 +149,13 @@ def timeline_event(kind, *, turn_id, sequence, label, summary, status, tool, pha
             bounded = summarize_text(str(value or ""), limit)
         if bounded:
             payload[key] = bounded
+    if "webSearch" in payload or "webSearchTrusted" in payload:
+        from backend.providers.web_search import _WEB_SEARCH_RECEIPT
+        marker = payload.pop("webSearchTrusted", None)
+        if kind == "tool_result" and marker is _WEB_SEARCH_RECEIPT and isinstance(payload.get("webSearch"), dict):
+            payload["webSearchTrusted"] = "provider_receipt_v1"
+        else:
+            payload.pop("webSearch", None)
     if kind == "tool_result" and capture_result is not None:
         from agent_tool_result_contract import job_receipt
         from chat_resource_image import public_capture_previews

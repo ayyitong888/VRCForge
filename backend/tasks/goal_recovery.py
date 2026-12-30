@@ -123,7 +123,7 @@ class GoalRecovery:
         question = questions[0]
         if question.get("status") != "answered" or not self._scope_matches(delivery, question):
             return None
-        skipped = question.get("selectedOptionId") == "skip"
+        skipped = question.get("answerAction") == "skip"
         prompt = "" if skipped else self.redact(question["continuationPrompt"])
         return resolve(delivery["questionId"], continuation_prompt=prompt, skipped=skipped)
 

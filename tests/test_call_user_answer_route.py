@@ -22,7 +22,7 @@ def test_goal_question_skip_settles_occurrence_without_queuing_model(tmp_path):
     gateway.goal.block_agent_goal_delivery(delivery["deliveryId"], kind="question", reference=question["questionId"],
         response={"questionId": question["questionId"]})
 
-    skipped = gateway.questions.answer(question["questionId"], {"selectedOptionId": "skip"})
+    skipped = gateway.questions.answer(question["questionId"], {"answerAction": "skip"})
     assert skipped["runtimeContinuation"]["status"] == "settled_without_dispatch"
     assert skipped["goalDelivery"]["delivery"]["status"] == "skipped"
     assert skipped["goalDelivery"]["delivery"]["willRetry"] is False
@@ -69,17 +69,19 @@ def test_question_answer_route_preserves_visual_verdict_and_attachment(tmp_path,
     assert result["question"]["resolution"] == "pass"
 
 
-@pytest.mark.parametrize(("choice", "resolution", "text"), [
-    ("later", "later", "Later"), ("uncertain", "uncertain", "Uncertain"), ("skip", "", ""),
-    ("fail", "fail", ""), ("fail", "fail", "手臂胸和腿怎么没了"),
-    ("custom", "", "请检查这件衣服的贴合情况"), ("pass", "pass", "Pass"),
+@pytest.mark.parametrize(("choice", "resolution", "text", "linked"), [
+    ("later", "later", "Later", False), ("uncertain", "uncertain", "Uncertain", False),
+    ("skip", "", "", False), ("fail", "fail", "", False), ("fail", "fail", "手臂胸和腿怎么没了", False),
+    ("custom", "", "请检查这件衣服的贴合情况", False),
+    ("pass", "pass", "Pass", True), ("pass", "pass", "Pass", False),
 ])
-def test_visual_answer_route_after_origin_returns(tmp_path, monkeypatch, choice, resolution, text):
+def test_visual_answer_route_after_origin_returns(tmp_path, monkeypatch, choice, resolution, text, linked):
     from tests.test_agent_question_runtime_continuation import _scripted_question
     gateway, first, question, prompts, results, completed = _scripted_question(
         tmp_path, question_params={
             "kind": "visual_checkpoint", "sourceTool": "call_user",
             **HANDOFF,
+            **({"reviewedTodoIds": ["review"]} if linked else {}),
             "options": [{"id": option, "label": option.title(), "resolution": option}
                         for option in ("pass", "fail", "uncertain", "later")],
         },
@@ -100,14 +102,16 @@ def test_visual_answer_route_after_origin_returns(tmp_path, monkeypatch, choice,
         ]}],
     })
     request = AgentQuestionAnswerRequest.model_validate({
-        "answer": text, "selectedOptionId": choice, "sessionId": "runtime-session",
+        "answer": text, "sessionId": "runtime-session",
+        **({"answerAction": choice} if choice in {"skip", "custom"} else {"answerAction": "option", "selectedOptionId": choice}),
         "projectRoot": str(tmp_path),
     })
     try:
         result = asyncio.run(server.question_routes.app_answer_agent_question(question["questionId"], request))
         assert result["question"]["status"] == "answered"
         assert result["question"]["resolution"] == resolution
-        assert result["question"]["selectedOptionId"] == choice
+        assert result["question"]["selectedOptionId"] == ("" if choice in {"skip", "custom"} else choice)
+        assert result["question"]["answerAction"] == (choice if choice in {"skip", "custom"} else "option")
         bare_rejection = choice == "fail" and not text
         assert result["question"]["answer"] == ("Fail" if bare_rejection else text)
         if choice == "skip":
@@ -129,7 +133,7 @@ def test_visual_answer_route_after_origin_returns(tmp_path, monkeypatch, choice,
                 assert text in prompts[1]
         assert gateway.questions.list(session_id="runtime-session")["questions"] == []
         states = {todo["progressId"]: todo["status"] for todo in gateway.progress.list(session_id="runtime-session")["items"]}
-        assert states == {"review": "completed" if choice == "pass" else "pending", "another": "pending"}
+        assert states == {"review": "completed" if linked and choice == "pass" else "pending", "another": "pending"}
         repeated = asyncio.run(server.question_routes.app_answer_agent_question(question["questionId"], request))
         assert repeated["idempotent"] is True
     finally:

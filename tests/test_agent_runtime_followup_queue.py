@@ -58,6 +58,39 @@ def test_followup_idempotency_restart_and_claim_token_binding(tmp_path: Path) ->
     assert queue.ack(queue_id=claimed["queueId"], session_id="session-a", claim_token=claimed["claimToken"]) is True
 
 
+def test_queued_item_transitions_to_steer_in_place_and_does_not_revive_tombstone(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path / "followups.json")
+    queued = queue.enqueue(session_id="lane", client_turn_id="same-id", message="keep this",
+                           target_client_turn_id="active", envelope={"chatId": "chat", "runtimeSessionId": "session"})
+    steered = queue.enqueue(session_id="lane", client_turn_id="same-id", message="keep this",
+                            target_client_turn_id="active", envelope={"chatId": "chat", "runtimeSessionId": "session"},
+                            steer_turn_id="server-turn")
+    retry = queue.enqueue(session_id="lane", client_turn_id="same-id", message="keep this",
+                          target_client_turn_id="active", envelope={"chatId": "chat", "runtimeSessionId": "session"},
+                          steer_turn_id="server-turn")
+    assert steered["accepted"] and steered["mode"] == "steer"
+    assert steered["queueId"] == queued["queueId"] == retry["queueId"]
+    assert retry["deduped"] is True
+    [row] = queue.list(session_id="lane", include_terminal=False)
+    assert row["status"] == "steering"
+    assert row["sequence"] == queued["sequence"]
+
+    assert queue.cancel(queue_id=queued["queueId"], session_id="lane") is False
+    assert queue.cancelled_ids("lane") == set()
+
+
+def test_cancelled_tombstone_is_not_revived_by_steer_retry(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path / "followups.json")
+    queued = queue.enqueue(session_id="lane", client_turn_id="same-id", message="keep this",
+                           target_client_turn_id="active", envelope={"chatId": "chat", "runtimeSessionId": "session"})
+    assert queue.cancel(queue_id=queued["queueId"], session_id="lane") is True
+    result = queue.enqueue(session_id="lane", client_turn_id="same-id", message="keep this",
+                           target_client_turn_id="active", envelope={"chatId": "chat", "runtimeSessionId": "session"},
+                           steer_turn_id="server-turn")
+    assert result["accepted"] is False
+    assert result["reason"] == "input_already_recorded"
+
+
 def test_expired_claim_is_reclaimable_without_reordering(tmp_path: Path) -> None:
     clock = Clock()
     queue = make_queue(tmp_path / "followups.json", clock)

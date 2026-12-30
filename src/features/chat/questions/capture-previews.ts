@@ -1,3 +1,4 @@
+import { runtimeSessionForCapture } from "../media/chat-resource-uri";
 import type { AgentQuestion } from "../../../lib/api/types";
 import type { ConversationItem } from "../../../lib/chat-types";
 import { normalizeTimelineCaptures } from "../../../lib/chat-streaming";
@@ -10,22 +11,6 @@ export type QuestionCapturePreview = {
   clientTurnId?: string;
 };
 
-function runtimeSessionForCapture(uri: string): string | null {
-  try {
-    const parsed = new URL(uri);
-    if (parsed.protocol !== "vrcforge:") return null;
-    const validSceneCapture = parsed.hostname === "scene-capture-preview"
-      && /^\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.pathname);
-    const validRuntimeObservation = parsed.hostname === "runtime-observation"
-      && /^\/[0-9a-f]{32}\/frames\/[0-9]+$/i.test(parsed.pathname);
-    if (!validSceneCapture && !validRuntimeObservation) return null;
-    const context = parsed.searchParams.get("context") || "";
-    return context.startsWith("runtime:") ? context.slice("runtime:".length) || null : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Re-associate already-persisted capture previews with their owning Question.
  * Question records intentionally keep the runtime task seed private, so the
@@ -33,18 +18,14 @@ function runtimeSessionForCapture(uri: string): string | null {
  * capture resources.  No latest-image fallback is allowed here.
  */
 export function capturePreviewsForQuestion(
-  question: Pick<AgentQuestion, "originClientTurnId" | "sessionId" | "reviewedCaptures" | "reviewedVisualActionIds" | "reviewedActionIds" | "kind" | "visualReview">,
+  question: Pick<AgentQuestion, "originClientTurnId" | "sessionId" | "reviewedCaptures" | "reviewedVisualActionIds" | "reviewedActionIds" | "kind">,
   items: readonly ConversationItem[] = [],
 ): QuestionCapturePreview[] {
   const ownerTurn = String(question.originClientTurnId || "").trim();
   const questionSession = String(question.sessionId || "").trim();
-  if (question.reviewedCaptures || question.visualReview?.groups) {
-    const captures = [
-      ...(question.reviewedCaptures || []),
-      ...(question.visualReview?.groups?.flatMap(group => group.captures) || []),
-    ];
+  if (question.reviewedCaptures) {
     const previews = new Map<string, QuestionCapturePreview>();
-    for (const capture of captures) {
+    for (const capture of question.reviewedCaptures) {
       const uriSession = runtimeSessionForCapture(capture.resourceUri);
       const sessionId = String(capture.sessionId || questionSession).trim();
       const clientTurnId = String(capture.clientTurnId || ownerTurn).trim();
@@ -76,10 +57,7 @@ export function capturePreviewsForQuestion(
       const frames: QuestionCapturePreview[] = [];
       for (const capture of captures) {
         const resourceUri = capture.preview.resourceUri;
-        let context;
-        try { context = new URL(resourceUri).searchParams.get("context"); } catch { continue; }
-        if (!context?.startsWith("runtime:")) continue;
-        const captureSession = context.slice("runtime:".length);
+        const captureSession = runtimeSessionForCapture(resourceUri);
         if (!captureSession || (sessionId && sessionId !== captureSession) || (questionSession && questionSession !== captureSession)) continue;
         frames.push({ resourceUri, label: capture.angle || "", sessionId: captureSession });
       }

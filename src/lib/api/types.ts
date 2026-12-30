@@ -889,7 +889,6 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     pauseStatus?: RuntimePauseStatus;
     outputTruncation?: RuntimeOutputTruncation;
     businessStatus?: RuntimeBusinessStatus;
-    visualReview?: VisualReview;
     hardError?: RuntimeHardError;
     publicMessages?: Array<{
       id: string;
@@ -1028,6 +1027,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
       actionId?: string;
       pagination?: RuntimeToolPagination;
       webSearch?: RuntimeWebSearch;
+      webSearchTrusted?: "provider_receipt_v1";
       captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;
       subagentStatus?: "created" | "started" | "completed" | "failed";
       dispatchBatchId?: string;
@@ -1360,23 +1360,33 @@ export type AgentQuestionOption = {
   resolution?: "pass" | "fail" | "uncertain" | "later";
 };
 
-export type VisualReviewCapture = {
+export type ReviewedCapture = {
   resourceUri: string;
   clientTurnId: string;
   sessionId?: string;
   label: string;
 };
 
-export type VisualReviewGroup = {
-  label: string;
-  captures: VisualReviewCapture[];
-  details?: string[];
-};
+export type QuestionAnswerChoice =
+  | { answerAction: "option"; selectedOptionId: string }
+  | { answerAction: "skip" | "custom"; selectedOptionId?: never };
 
-export type VisualReview = {
-  groups?: VisualReviewGroup[];
-  notice?: string;
-  followup?: string;
+export type QuestionReviewFacts = {
+  status?: "clipping" | "inconclusive";
+  changedSinceCapture?: boolean;
+  predatesFeedback?: boolean;
+  temporaryHidden?: boolean;
+  diagnostic?: boolean;
+  incomplete?: boolean;
+  observations?: Array<{
+    observationRunId: string;
+    avatarPath: string;
+    stateIndex: number;
+    coverageComplete: boolean;
+    confirmedFindings: Array<{ region: string; confirmedProtrudingCount: number }>;
+    unreadTaskIndices: number[];
+    uncoveredRegions: string[];
+  }>;
 };
 
 export type AgentQuestion = {
@@ -1385,7 +1395,8 @@ export type AgentQuestion = {
   questionId: string;
   originClientTurnId?: string;
   originTurnId?: string;
-  reviewedCaptures?: VisualReviewCapture[];
+  reviewedCaptures?: ReviewedCapture[];
+  reviewFacts?: QuestionReviewFacts;
   requiresCaptureDisplay?: boolean;
   unavailableCaptureIds?: string[];
   reviewedVisualActionIds?: string[];
@@ -1397,16 +1408,18 @@ export type AgentQuestion = {
   header?: string;
   question?: string;
   options?: AgentQuestionOption[];
+  usesDefaultOptions?: boolean;
   status?: "pending" | "answered" | "cancelled" | string;
   /** Server-owned decision to notify for this pending question. */
   notifyOnCreate?: boolean;
   /** Server-derived authority that this question currently blocks its agent run. */
   needsUserAction?: boolean;
   userActionSummary?: UserActionSummary;
-  visualReview?: VisualReview;
   retiredLoopPause?: boolean;
   answer?: string;
+  answerAction?: QuestionAnswerChoice["answerAction"];
   selectedOptionId?: string;
+  resolution?: AgentQuestionOption["resolution"] | "";
   attachments?: AgentMessageAttachment[];
   questionFeedbackRevision?: number;
   projectRoot?: string;

@@ -1018,7 +1018,7 @@ try {
     await card.locator("input").fill("Use blue silk");
     await card.locator('button[type="submit"]').click();
     await card.waitFor({ state: "detached" });
-    assert.deepEqual(childAnswers, [{ answer: "Use blue silk", selectedOptionId: "custom",
+    assert.deepEqual(childAnswers, [{ answer: "Use blue silk", answerAction: "custom",
       sessionId: childQuestion.sessionId, projectRoot: childQuestion.projectRoot }]);
     assert.equal(resumes.length, 0);
     await page.close();
