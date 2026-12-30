@@ -610,8 +610,11 @@ class NativeRuntimeTurn:
 
     @property
     def active_call_id(self) -> str:
-        if self.batch:
-            return self.batch.active_id
+        return self.batch.active_id if self.batch else self.dispatch_call_id
+
+    @property
+    def dispatch_call_id(self) -> str:
+        """Provider ID of the current dispatch, independent of read-buffer keys."""
         ids = self._native_decision["ids"] if self._native_decision else []
         return ids[0] if len(ids) == 1 else ""
 
@@ -934,8 +937,8 @@ class NativeRuntimeTurn:
             if snapshot is not None:
                 seed["_nativeConversation"] = snapshot
                 seed["_nativeAdmittedToolNames"] = sorted(self.admitted_tool_names or ())
-                if call_id := self.active_call_id:
-                    seed["_nativeCallId"] = self.batch.call_id if self.batch else call_id
+                if call_id := self.dispatch_call_id:
+                    seed["_nativeCallId"] = call_id
                 if self.batch and self.batch.group:
                     seed["_batchWrites"] = self.batch.group
                     prior = self._loop_state[self._native_decision["cursor"]:]

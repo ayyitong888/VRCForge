@@ -394,6 +394,10 @@ class AgentMemoryStore:
             elif str(event.get("status") or "") == "active":
                 deleted.discard(memory_id)
             previous = memories.get(memory_id, {})
+            if event.get("source") == "verified_project_receipt" and "receiptId" in event:
+                # Selectors belong to this receipt, never to a previous revision of the fact.
+                previous.pop("stepId", None)
+                previous.pop("stepIds", None)
             memories[memory_id] = {
                 **previous,
                 **event,
@@ -836,6 +840,7 @@ class AgentMemoryStore:
                     "event": "memory_updated" if existing else "memory_created", "status": "active",
                     "memoryId": memory_id, "scope": "project", "kind": kind, "text": text,
                     "projectRoot": project_root, "source": "verified_project_receipt", "receiptId": receipt_id,
+                    **{k: supplied[k] for k in ("stepId", "stepIds") if k in supplied},
                     "evidenceType": evidence_type,
                 }
                 self._append_jsonl(self.log_path, row)

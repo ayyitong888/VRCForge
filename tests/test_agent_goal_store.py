@@ -252,6 +252,64 @@ class AgentGoalStoreTests(unittest.TestCase):
         self.assertEqual(store.handoff_acceptances(session_id="session-a", project_root=str(self.root))[0]["receiptIds"],
                          ["question-a", "gm-a"])
 
+    def test_batch_acceptance_keeps_each_check_and_one_ordered_write_group_after_reload(self):
+        scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
+        read, write = "vrcforge_read_text_file", "vrcforge_execute_transaction"
+        checks = [
+            {"kind": "readback", "tool": read, "arguments": {"path": path}, "result": {"text": "verified"}}
+            for path in ("actual.txt", "second.txt")
+        ]
+        checks.append({"kind": "readback", "tool": write, "arguments": {"target": "A"}, "result": {"status": "done"}})
+        params = {**scope, "title": "Check results", "sourceMessageId": "msg", "acceptanceChecks": checks}
+        store = self.make_store()
+        goal_id = store.create(params, bind_acceptance=True)["goalId"]
+        first = {**checks[0], "kind": "read", "id": "proof", "stepId": "first"}
+        second = {**checks[1], "kind": "read", "id": "proof", "stepId": "second"}
+        group = {**checks[2], "kind": "write", "id": "proof", "stepIds": ["z", "a"]}
+        store.record_acceptance(goal_id, {**scope, "chatId": "other"}, {**first, "stepId": "wrong"})
+        for receipt in (first, first, second, group):
+            store.record_acceptance(goal_id, scope, receipt)
+            store = self.make_store()
+        saved = store.project_goals()[goal_id]
+        self.assertEqual(saved["acceptanceReceipts"], {"0": "proof", "1": "proof", "2": "proof"})
+        self.assertEqual(saved["acceptanceReceiptSteps"], {
+            "0": {"stepId": "first"}, "1": {"stepId": "second"}, "2": {"stepIds": ["z", "a"]},
+        })
+        handoff, = store.handoff_acceptances(session_id="session", project_root=str(self.root))
+        self.assertEqual(handoff["receiptIds"], ["proof"])
+        self.assertEqual(handoff["receiptSteps"], [
+            {"receiptId": "proof", "stepId": "first"}, {"receiptId": "proof", "stepId": "second"},
+            {"receiptId": "proof", "stepIds": ["z", "a"]},
+        ])
+        other = store.create({**params, "sourceMessageId": "other"}, bind_acceptance=True)["goalId"]
+        store.record_acceptance(other, scope, first)
+        self.assertEqual(store.project_goals()[other]["acceptanceReceipts"], {})
+
+    def test_driver_pages_join_distinct_batch_steps_between_ordinary_calls_after_reload(self):
+        from tests.test_blendshape_impact_and_drivers import AVATAR, DRIVERS, driver_page
+
+        scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
+        check = {"kind": "readback", "tool": DRIVERS, "arguments": {"avatarPath": AVATAR},
+                 "result": {"driverScanComplete": True, "fxClipDriverCount": 4}}
+        store = self.make_store()
+        goal_id = store.create({**scope, "title": "Scan", "sourceMessageId": "msg",
+                                "acceptanceChecks": [check]}, bind_acceptance=True)["goalId"]
+        store.record_acceptance(goal_id, scope, driver_page("first", 0, 1, True))
+        store.record_acceptance(goal_id, scope, {**driver_page("proof", 1, 1, True), "stepId": "p1"})
+        store = self.make_store()
+        page = driver_page("proof", 2, 1, True)
+        store.record_acceptance(goal_id, scope, {**page, "stepId": "p1"})
+        self.assertEqual(store.project_goals()[goal_id]["acceptancePages"]["0"][0]["nextFxClipOffset"], 2)
+        store.record_acceptance(goal_id, scope, {**page, "stepId": "p2"})
+        store.record_acceptance(goal_id, scope, driver_page("last", 3, 1, False))
+        store = self.make_store()
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"0": "last"})
+        handoff, = store.handoff_acceptances(session_id="session", project_root=str(self.root))
+        self.assertEqual(handoff["receiptIds"], ["first", "proof", "last"])
+        self.assertEqual(handoff["receiptSteps"], [
+            {"receiptId": "proof", "stepId": "p1"}, {"receiptId": "proof", "stepId": "p2"},
+        ])
+
     def test_wake_does_not_consume_schedule_and_completion_is_restart_safe(self) -> None:
         store = self.make_store()
         goal = store.create({"title": "durable", "chatId": "chat-a", "wakeAt": self.due_time()})

@@ -34,6 +34,7 @@ from backend.agent.question_continuations import build_question_continuation_dis
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.agent.events import QuestionUpdates
 from backend.approval.audit import AuditService
+from backend.approval.transaction_steps import batch_write_step_ids
 
 
 if TYPE_CHECKING:
@@ -631,9 +632,12 @@ class RuntimeContinuations:
             )
             if receipt:
                 goal_receipt_id = str(context.get("_nativeCallId") or applied.get("executionId") or "")
+                goal_receipt = {**receipt, "id": goal_receipt_id}
+                if group := context.get("_batchWrites"):
+                    goal_receipt["stepIds"] = batch_write_step_ids(group)
                 self.goal.record_acceptance(str(context.get("acceptanceGoalId") or ""), {
                     **context, "chatId": context.get("parentChatId"),
-                }, {**receipt, "id": goal_receipt_id})
+                }, goal_receipt)
                 self.progress.advance(
                     str(context.get("sessionId") or ""), str(context.get("projectRoot") or ""), [receipt],
                 )

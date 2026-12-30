@@ -1,8 +1,52 @@
 from functools import partial
 
+import pytest
+
 from backend.application.worker_handoff import failure_handoff
+from backend.unity.transaction_contract import NAME
 from sub_agent_roles import SubAgentRole
 from sub_agent_tasks import SubAgentTaskRegistry
+from tests.test_native_batch_approval import group, setup_group, transaction_service
+from tests.test_native_call_batch import batch, read
+from tests.test_native_multi_call_admission import _receipt
+from tests.test_native_runtime_gateway import call, finish, run
+
+
+@pytest.mark.parametrize("case", ["read", "grouped", "blocked", "unknown"])
+def test_failed_worker_uses_dispatched_batch_receipts(group, monkeypatch, case):
+    gateway, model = setup_group(group, monkeypatch, "auto")
+    proposal = next(model.replies)
+    if case == "read":
+        proposal = batch(read("a"), read("b"))
+    elif case == "blocked":
+        config = gateway.external_config.ensure_config()
+        config.auto_checkpoints_enabled = False
+        gateway.external_config.save_config(config)
+    elif case == "unknown":
+        group["result"] = {"ok": False, "error": "disconnect"}
+    lead = call("lead", "vrcforge_read_text_file", {"path": "other.txt"})
+    model.replies = iter([_receipt(lead, proposal), finish])
+    result = run(gateway, group["project"], message="Create both materials as proposed.", maxAgenticTurns=2)
+
+    def history(**query):
+        prior = dict(tool="actual_write", toolCallId="prior", effect="write", status="done", dispatchStarted=True)
+        return [{"event": "runtime_turn_timeline_event", "timelineEvent": {"kind": "tool_result", "payload": prior}},
+                *gateway.runtime_runs.read_events(**query)]
+
+    summary = failure_handoff(history, lambda *_: [], "native-session", "native-turn", str(group["project"]))
+    receipts = [event["payload"] for event in result["timeline"] if event["kind"] == "tool_result"]
+    parent, = [row for row in receipts if row["toolCallId"] == "group"]
+    if case == "read":
+        assert [row["toolCallId"] for row in receipts if row["effect"] == "read"] == [
+            "lead", "group/read/1", "group/read/2"]
+        assert parent["effect"] == "session"
+    else:
+        assert parent["tool"] == NAME and parent["effect"] == "write"
+        assert parent["status"] == {"blocked": "not_executed", "grouped": "done", "unknown": "unknown"}[case]
+    assert len(group["apply"]) == int(case in {"grouped", "unknown"})
+    expected = f"{NAME} [{parent['status']}]" if group["apply"] else "actual_write [done]"
+    assert "最后写入回执 " + expected in summary
+    assert ("写入结果未确认" in summary) == (case == "unknown")
 
 
 def test_worker_exception_preserves_correlated_receipts(tmp_path):
@@ -17,6 +61,8 @@ def test_worker_exception_preserves_correlated_receipts(tmp_path):
             ("tool_result", dict(tool="observe", effect="write", status="pending", jobId="j1", jobStatus="pending")),
             ("tool_result", dict(tool="poll", effect="read", status="ok", jobId="j1", jobStatus="completed", summary="current read")),
             ("tool_result", dict(tool="start", effect="write", status="pending", jobId="j2", jobStatus="running")),
+            ("tool_call", dict(tool="denied", effect="write", toolCallId="tail")),
+            ("tool_result", dict(tool="denied", effect="write", toolCallId="tail", status="denied", dispatchStarted=False)),
             ("tool_call", dict(tool="apply", effect="write", toolCallId="c1")),
         ]
         events = [{"event": "runtime_turn_timeline_event", "timelineEvent": {"kind": kind, "payload": payload}}
@@ -32,6 +78,7 @@ def test_worker_exception_preserves_correlated_receipts(tmp_path):
     summary = failed["summary"]
     assert "current read" in summary and "old read" not in summary
     assert "j2" in summary and "j1" not in summary
+    assert "最后写入回执 start [pending]" in summary and "denied" not in summary
     assert "GM" in summary
     assert "apply" in summary and "未确认" in summary
 

@@ -88,20 +88,32 @@ def test_group_progress_only_after_manual_apply_and_verified_resume(group, monke
 
     gateway, model = setup_group(group, monkeypatch, "approval", progressDelta=DELTA)
     status = create_todo(gateway, group["project"])
-    result = run(gateway, group["project"], message="Create both materials.")
+    project = str(group["project"])
+    goal = gateway.goal.create_agent_goal({
+        "chatId": "chat", "sessionId": "native-session", "projectRoot": project,
+        "title": "Create both materials.", "sourceMessageId": "native-turn",
+        "acceptanceChecks": [{"kind": "readback", "tool": NAME, "arguments": {"projectPath": project},
+                              "result": {"verified": True}}],
+    })["goal"]
+    result = run(gateway, group["project"], chatId="chat", message="Create both materials.")
     approval_id = result["approval_id"]
     assert not group["apply"] and status() == "pending"
     owner = group["owner"]
     pending = gateway._approvals[approval_id]
     owner.approve(approval_id)
     applied = owner.apply_approved({"approval_id": approval_id})
-    gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    write_step, = [step for step in resumed["steps"] if step["tool"] == NAME]
+    assert (write_step["receiptId"], write_step["stepIds"]) == ("group", ["x", "y"])
     assert len(group["checkpoint"]) == len(group["apply"]) == 1
     assert status() == "completed"
     receipt = batch_result(model)
     assert receipt["observations"][0]["stepId"] == "source"
     assert receipt["observations"][-1]["stepIds"] == ["x", "y"]
     assert receipt["batch"] == {"count": 3, "notExecuted": []}
+    saved = gateway.goal.project_goals()[goal["goalId"]]
+    assert saved["acceptanceReceipts"] == {"0": "group"}
+    assert saved["acceptanceReceiptSteps"] == {"0": {"stepIds": ["x", "y"]}}
 
 
 def test_no_prefix_commit_when_last_writer_cannot_round_trip(group, monkeypatch):

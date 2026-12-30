@@ -271,8 +271,9 @@ class TurnToolDispatch:
         def tool_call_trace(tool_name: str, *, call_id: str = "", ordinal: int | None = None) -> dict[str, Any]:
             definition = tool_for_name(tool_name)
             effect = definition.effective_effect if definition is not None else (
-                ToolEffect.SESSION if tool_name in {"vrcforge_runtime_action", "load_internal_tool_block", "unload_internal_tool_block"}
-                else ToolEffect.WRITE
+                ToolEffect.SESSION if tool_name in {
+                    "call_batch", "vrcforge_runtime_action", "load_internal_tool_block", "unload_internal_tool_block",
+                } else ToolEffect.WRITE
             )
             return {"toolCallId": call_id or None, "modelReplyOrdinal": ordinal,
                     "effect": effect.value, "startedAt": utc_now_iso()}

@@ -8,9 +8,11 @@ from agent_memory_store import AGENT_MEMORY_SCHEMA, project_memory_is_default_sa
 from agent_receipt_facts import extract_receipt_facts
 from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
 from context_compaction import (
-    PROJECT_ASSET_PATH, PROJECT_AVATAR_ASSET_BINDING, PROJECT_VERIFIED_PREREQUISITE, project_memory_evidence,
+    NATIVE_TRANSACTION_PREFIX, PROJECT_ASSET_PATH, PROJECT_AVATAR_ASSET_BINDING, PROJECT_VERIFIED_PREREQUISITE,
+    compact_context, project_memory_evidence,
 )
 from backend.context.instructions import _runtime_memory_context_lines
+from tests.test_native_call_batch import batch
 from tests.test_native_context_compaction import fixture
 from tests.test_native_model_handoff import _request
 from tests.test_native_runtime_gateway import call, run, setup_gateway
@@ -18,6 +20,51 @@ from tests.test_native_runtime_gateway import call, run, setup_gateway
 
 def _handles(rows):
     return [{key: row[key] for key in ("kind", "key", "receiptId")} for row in rows]
+
+
+def test_project_evidence_keeps_batch_ownership_through_native_compaction(tmp_path):
+    tool = "vrcforge_get_asset_info"
+    reads = [{"tool": tool, "receiptId": "proof", "stepId": name, "status": "ok",
+              "result": {"assetPath": f"Assets/{name}.prefab"}} for name in ("left", "right")]
+    group = {"tool": "vrcforge_execute_transaction", "receiptId": "proof", "stepIds": ["paint", "trim"],
+             "outcome": {"status": "failed", "rootCause": {"confirmed": True, "category": "dependency",
+                         "targetPath": "Assets/Dress.prefab", "requiredPath": "Assets/Main.mat"}}}
+    direct = project_memory_evidence([*reads, group])
+    assert [(r["receiptId"], r.get("stepId"), r.get("stepIds")) for r in direct] == [
+        ("proof", "left", None), ("proof", "right", None), ("proof", None, ["paint", "trim"])]
+
+    request = batch(*({"id": r["stepId"], "tool": tool, "arguments": r["result"]} for r in reversed(reads)),
+                    call_id="proof")
+    rows = [{"runtimeTool": tool, "stepId": r["stepId"], "status": "ok", "structuredEvidence": {"data": r["result"]}}
+            for r in reads]
+    result = {"role": "tool", "tool_call_id": "proof", "content": json.dumps({
+        "batch": {"count": len(reads), "notExecuted": []}, "observations": rows})}
+    history = [{"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([request, result])}]
+
+    def summarize(prompt):
+        evidence = json.loads(prompt.split("\nMEMORY_EVIDENCE=", 1)[1])
+        return {"reply": "Inspected both prefabs.", "memoryCandidates": _handles(evidence)}
+
+    compacted = compact_context(history, handoff=True, native_narrative=True, project_root=str(tmp_path),
+                                capture_project_memory=True, summarizer=summarize)
+    assert compacted["_memoryEvidence"] == direct[:len(reads)]
+    assert compacted["memoryCandidates"] == _handles(compacted["_memoryEvidence"])
+
+
+def test_project_memory_uses_only_supplied_steps_and_replaces_old_receipt(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    project = str(tmp_path)
+    store = gateway.memory.store
+    fact = {"receiptId": "proof", "kind": "project_fact", "key": "asset", "evidenceType": PROJECT_ASSET_PATH,
+            "text": "Verified project prefab: `Assets/Item.prefab`."}
+    handle, = _handles([fact])
+    assert not store.admit_project_memories(project, [{**handle, "stepId": "invented"}], [fact])
+    for selector, path in [({"stepIds": ["paint", "trim"]}, "Item"), ({"stepId": "read"}, "item"), ({}, "ITEM")]:
+        supplied = {**fact, **selector, "text": fact["text"].replace("Item", path)}
+        gateway.memory_access.admit_verified_project_memory(project, [handle], [supplied])
+        row, = gateway.memory.list(project_root=project)["memories"]
+        assert row["receiptId"] == "proof" and row["text"] == supplied["text"]
+        assert {k: row[k] for k in ("stepId", "stepIds") if k in row} == selector
 
 
 def _append_package_receipt(state, receipt_id, action_id, data, *, failed=False, corrects=None):

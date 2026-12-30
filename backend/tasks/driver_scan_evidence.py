@@ -87,8 +87,14 @@ def record_driver_page(receipt, check, coverage, key, contains):
     current = next((row for row in chains if isinstance(row, dict) and row.get("query") == query), None)
     if offset and (not current or current["nextFxClipOffset"] != offset):
         return False
-    if current and (receipt["id"] in current["receiptIds"] or (not offset and more and end <= current["fxClipDriverCount"])):
+    if current and not offset and more and end <= current["fxClipDriverCount"]:
         return False
+    step_id = receipt.get("stepId")
+    if current and receipt["id"] in current["receiptIds"]:
+        # An unqualified parent still represents one indivisible observation.
+        seen = [ref["stepId"] for ref in current.get("receiptSteps", ()) if ref["receiptId"] == receipt["id"]]
+        if not step_id or not seen or step_id in seen:
+            return False
     refs = current["receiptIds"] if offset else []
     if not more:
         summary = {**result, "driverScanComplete": True, "fxClipDriverCount": end}
@@ -96,5 +102,10 @@ def record_driver_page(receipt, check, coverage, key, contains):
             return False
     chain = {"query": query, "receiptIds": [*refs, receipt["id"]], "nextFxClipOffset": next_offset,
              "fxClipDriverCount": end, "driverScanComplete": not more}
+    steps = current.get("receiptSteps", []) if offset else []
+    if step_id:
+        steps = [*steps, {"receiptId": receipt["id"], "stepId": step_id}]
+    if steps:
+        chain["receiptSteps"] = steps
     coverage[key] = [row for row in chains if row is not current] + [chain]
     return not more

@@ -812,7 +812,7 @@ def _build_prompt(
     native_narrative: bool = False,
     has_archived_guidance: bool = False,
     pending_writes: Sequence[Mapping[str, str]] = (),
-    memory_evidence: Sequence[Mapping[str, str]] = (),
+    memory_evidence: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     if native_narrative:
         quotes = [row for row in entries if row["role"] == "user"]
@@ -1230,16 +1230,17 @@ def native_project_memory_steps(history: Sequence[Mapping[str, Any]], project_ro
     return steps
 
 
-def project_memory_evidence(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
+def project_memory_evidence(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Project shared engineering facts and lessons from their owning receipts."""
-    facts: dict[tuple[str, str], dict[str, str]] = {}
+    facts: dict[tuple[str, str], dict[str, Any]] = {}
     missing_paths: dict[str, str] = {}
 
-    def record(kind: str, evidence_type: str, identity: Any, receipt_id: str, text: str) -> None:
+    def record(kind: str, evidence_type: str, identity: Any, text: str) -> None:
         key = _canonical_digest(identity)[:20]
         # Keep the latest receipt for a target and never expose credentials in the prompt.
         facts.pop((kind, key), None)
         facts[kind, key] = {"kind": kind, "key": key, "receiptId": receipt_id,
+                            **{k: step[k] for k in ("stepId", "stepIds") if k in step},
                             "evidenceType": evidence_type, "text": redact_user_context_text(text)}
 
     for step in steps:
@@ -1267,7 +1268,7 @@ def project_memory_evidence(steps: Sequence[Mapping[str, Any]]) -> list[dict[str
                     and cause.get("category") in {"dependency", "path"}):
                 target, prerequisite = cause.get("targetPath"), cause.get("requiredPath")
                 if _project_memory_path(target) and _project_memory_path(prerequisite):
-                    record("pitfall_lesson", PROJECT_VERIFIED_PREREQUISITE, f"{tool}:{target}", receipt_id,
+                    record("pitfall_lesson", PROJECT_VERIFIED_PREREQUISITE, f"{tool}:{target}",
                            f"Verified prerequisite for `{target}`: `{prerequisite}`.")
             continue
         for fact in extract_receipt_facts([step]):
@@ -1276,13 +1277,13 @@ def project_memory_evidence(steps: Sequence[Mapping[str, Any]]) -> list[dict[str
             if fact["kind"] != "path":
                 continue
             identity = (fact["target"], fact["property"])
-            record("project_fact", PROJECT_ASSET_PATH, identity, receipt_id, fact["text"])
+            record("project_fact", PROJECT_ASSET_PATH, identity, fact["text"])
             if tool in PACKAGE_TOOLS and missing_paths.get(step.get("correctionForActionId")) == tool:
-                record("pitfall_lesson", PROJECT_CORRECTED_PACKAGE_PATH, identity, receipt_id,
+                record("pitfall_lesson", PROJECT_CORRECTED_PACKAGE_PATH, identity,
                        f"Package inspection failed on a missing source. The corrected source was verified at `{fact['value']}`.")
         for binding in avatar_descriptor_binding_facts(step):
             record("project_fact", PROJECT_AVATAR_ASSET_BINDING, (binding["target"], binding["property"]),
-                   receipt_id, binding["text"])
+                   binding["text"])
     return list(facts.values())
 
 

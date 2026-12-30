@@ -34,6 +34,7 @@ from backend.agent.compaction import TurnWindow, retain_handoff_job_receipt
 from backend.agent.read_batch import TurnResultPages, prepare_read_batch, result_context
 from backend.agent.turn_input import workspace_roots
 from backend.agent.turn_progress import TurnProgress, record_vision_step, start_turn, timed_preparation, timeline_publisher
+from backend.approval.transaction_steps import batch_write_step_ids
 from backend.diagnostics.dispatch_timing import dispatch_clock, tool_interval
 from backend.context import assembly as context_assembly
 
@@ -175,6 +176,8 @@ class _TurnObservations:
                     completed_observation.update(turnId=origin_turn, toolCallId=call_id)
                     if visual_id := visual_receipt_id(approved_result, origin_turn, call_id):
                         completed_step["receiptId"] = visual_id
+                    elif group := continuation_context.get("_batchWrites"):
+                        completed_step.update(receiptId=call_id, stepIds=batch_write_step_ids(group))
         return resumed_write_id, approved_result
 
     def resume_child_reports(self, batch_continuations, continuation, projection, native_binding):

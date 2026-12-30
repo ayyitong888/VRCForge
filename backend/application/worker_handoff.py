@@ -21,9 +21,11 @@ def failure_handoff(read_events, unfinished, session_id, task_id, project_path):
         if data.get("effect") == "read" and status in {"ok", "done", "completed", "truncated"}:
             if tool != "vrcforge_read_tool_result" or not last_read:
                 last_read = detail
-        if data.get("effect") == "write":
+        # A supervised request can reach preflight without executing the write.
+        skipped = data.get("dispatchStarted") is False or status == "not_executed"
+        if data.get("effect") == "write" and not skipped:
             last_write = detail
-        if data.get("dispatchStarted") is False or status in {"ok", "done", "completed", "not_executed"}:
+        if skipped or status in {"ok", "done", "completed"}:
             writes.pop(call, None)
         if job := data.get("jobId"):
             state = str(data.get("jobStatus") or status or "unknown").casefold()

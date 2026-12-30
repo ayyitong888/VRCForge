@@ -5,6 +5,7 @@ import json
 
 from backend.agent.batch_arguments import BatchError, parse_batch, write_group
 from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
+from backend.approval.transaction_steps import batch_write_step_ids
 from backend.common.values import ensure_dict
 from backend.context.selection import model_operation
 
@@ -35,6 +36,12 @@ class CallBatch:
         if self.index == len(self.steps) or self.steps[self.index].target.write:
             return self.call_id
         return self.child_id(self.steps[self.index])
+
+    @property
+    def active_label(self):
+        if self.group:
+            return {"stepIds": batch_write_step_ids(self.group)}
+        return {"stepId": self.steps[self.index].id}
 
     @property
     def queued_names(self):
@@ -88,8 +95,7 @@ class CallBatch:
             outcome = ensure_dict(row.get("outcome"))
             result = row.get("result")
             status = outcome.get("status") or row.get("status")
-            self.labels[self.offset] = ({"stepIds": [item["id"] for item in self.group]}
-                                        if self.group else {"stepId": step.id})
+            self.labels[self.offset] = self.active_label
             self.offset = len(observations)
             self.started.discard(self.active_id)
             if row.get("argumentValidation") or status in {"not_executed", "blocked", "denied", "rejected"}:

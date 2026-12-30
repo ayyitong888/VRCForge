@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from agent_progress_evidence import goal_acceptance_checks, goal_acceptance_receipt
+from backend.tasks.goal_receipts import acceptance_handoff
 from backend.tasks.goal_recovery import GoalRecovery
 from background_goal_delivery import completed_goal_result
 
@@ -669,6 +670,8 @@ class AgentGoalStore:
                 return
             previous = goal.get("acceptanceReceipts") or {}
             receipts = dict(previous)
+            steps = dict(goal.get("acceptanceReceiptSteps") or {})
+            selector = {field: receipt[field] for field in ("stepId", "stepIds") if receipt.get(field)}
             previous_pages = goal.get("acceptancePages") or {}
             pages = dict(previous_pages)
             for index, check in enumerate(goal["acceptanceChecks"]):
@@ -678,24 +681,21 @@ class AgentGoalStore:
                 coverage = {"0": pages[key]} if key in pages else {}
                 if goal_acceptance_receipt(check, receipt, page_coverage=coverage):
                     receipts[key] = receipt_id
+                    if selector:
+                        steps[key] = selector
                 if coverage:
                     pages[key] = coverage["0"]
             if receipts != previous or pages != previous_pages:
                 self._append({"event": "goal_acceptance_observed", "goalId": goal_id,
-                              "acceptanceReceipts": receipts, "acceptancePages": pages})
+                              "acceptanceReceipts": receipts, "acceptancePages": pages,
+                              **({"acceptanceReceiptSteps": steps} if steps else {})})
 
     def handoff_acceptances(self, *, session_id: str, project_root: str) -> list[dict[str, Any]]:
         if not session_id:
             return []
         expected_project = self._normalize_path(project_root or "")
         return [
-            {"goalId": goal["goalId"], "messageId": goal["sourceMessageId"],
-             "receiptId": next(reversed(goal["acceptanceReceipts"].values())),
-             "receiptIds": list(dict.fromkeys(goal["acceptanceReceipts"].values())),
-             **({"subjectiveReceiptIds": subjective} if (subjective := [
-                 goal["acceptanceReceipts"][str(index)] for index, check in enumerate(goal["acceptanceChecks"])
-                 if check.get("kind") == "subjective"
-             ]) else {})}
+            acceptance_handoff(goal)
             for goal in self.project_goals().values()
             if goal.get("sessionId") == session_id
             and self._normalize_path(goal.get("projectRoot") or "") == expected_project

@@ -10,12 +10,17 @@ from backend.unity.batch_writes import BatchWriteError, compile_writes, write_ow
 from backend.unity.transaction_contract import NAME
 
 
+def batch_write_step_ids(group):
+    """Ordered source step IDs, before any nested transaction expansion."""
+    return [step["id"] for step in group]
+
+
 def native_write_receipt(context, observations):
     """Complete the same provider call on human resume and durable audit recovery."""
     group = context.get("_batchWrites")
     if not group:
         return {"observations": observations}
-    ids = [step["id"] for step in group]
+    ids = batch_write_step_ids(group)
     earlier = context.get("_batchReadReceipts", [])
     last = observations[-1] if observations else {}
     status = (last.get("outcome") or {}).get("status") or last.get("status") or "execution_unknown"

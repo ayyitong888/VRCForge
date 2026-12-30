@@ -108,17 +108,18 @@ class ToolReceipt:
         project_memory_tools, goal, acceptance_goal_id, acceptance_scope,
     ):
         """Archive accepted evidence after the progress hooks have enriched it."""
-        if visual_id:
-            step["receiptId"] = visual_id
-        if native_turn.receipt_call_id and self.tool in project_memory_tools:
-            step["receiptId"] = native_turn.receipt_call_id
-        if acceptance_goal_id:
-            goal_receipt_id = native_turn.receipt_call_id or str(
+        receipt_id = native_turn.dispatch_call_id
+        selector = native_turn.batch.active_label if native_turn.batch else {}
+        if acceptance_goal_id and not receipt_id:
+            receipt_id = str(
                 step_timeline_outcome.get("executionId") or f"{self.turn_id}:{step['index']}"
             )
-            if self.tool in project_memory_tools:
-                step["receiptId"] = goal_receipt_id
-            goal.record_acceptance(acceptance_goal_id, acceptance_scope, {**receipt, "id": goal_receipt_id})
+        if receipt_id and (self.tool in project_memory_tools or "stepIds" in selector):
+            step.update(receiptId=receipt_id, **selector)
+        elif visual_id:
+            step["receiptId"] = visual_id
+        if acceptance_goal_id:
+            goal.record_acceptance(acceptance_goal_id, acceptance_scope, {**receipt, "id": receipt_id, **selector})
 
     def timeline_result(self, step, call_trace, dispatched_trace, native_turn, finished_native_calls):
         result_outcome = ensure_dict(self.payload.get("outcome"))
