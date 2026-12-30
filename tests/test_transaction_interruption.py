@@ -74,7 +74,8 @@ def test_manual_recheck_distinguishes_interruption_from_disconnect(interrupted, 
     latest, = owner._ports.checkpoint.active_apply_recoveries()
     assert latest["status"] == incident["status"]
     assert latest["transactionOperation"]["terminal"] is (case in {"restart", "replaced", "absent"})
-    assert state["queries"] == ([] if state.get("offline") else [incident["transactionOperation"]["executionId"]])
+    rejected = state.get("offline") or case in {"wrong-project", "wrong-root"}
+    assert state["queries"] == ([] if rejected else [incident["transactionOperation"]["executionId"]])
     with pytest.raises(AgentGatewayError, match=incident["id"]):
         owner._check_transaction_conflict(NAME, {}, incident["projectRoot"])
     restore = ("vrcforge_restore_checkpoint", {"checkpointId": incident["checkpointId"]}, incident["projectRoot"])

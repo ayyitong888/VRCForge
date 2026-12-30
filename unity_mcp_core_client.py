@@ -930,7 +930,11 @@ class UnityMcpCoreClient:
             arguments["jobId"] = job_id
         method = "server/cancel-write-operation" if cancel else "server/write-operation"
         with included_cost("coreWriteCancel" if cancel else "coreWriteReadback"):
-            return reader._request(method, arguments)
+            snapshot = reader._request(method, arguments)
+            # A reconnect during the request can replace the reader's descriptor.
+            if reader._connection.project_id != self._connection.project_id:
+                raise UnityMcpCoreError("The write-operation reader belongs to a different project.")
+            return snapshot
 
     def stop_build_test(self, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
         result = self._request(

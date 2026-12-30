@@ -1,6 +1,9 @@
 """Negative terminal evidence for interrupted project writes."""
 from __future__ import annotations
 
+from pathlib import Path
+
+from backend.approval import restore_authorization
 from backend.common.values import ensure_dict
 from backend.unity.transaction_contract import NAME as TRANSACTION
 
@@ -15,18 +18,45 @@ def transaction_conflict(checkpoint, conflicts):
     return None
 
 
+def bound_checkpoint(entry, checkpoint):
+    return (checkpoint.get("strategy") == "archive" and entry.get("projectRoot")
+            and Path(checkpoint.get("projectRoot") or "") == Path(entry["projectRoot"])
+            and entry.get("checkpointId") and checkpoint.get("id") == entry["checkpointId"]
+            and entry.get("approvalId") and checkpoint.get("approvalId") == entry["approvalId"]
+            and entry.get("executionId") and checkpoint.get("executionId") == entry["executionId"])
+
+
+def approved_restore(entry, checkpoint):
+    approval = restore_authorization.current()
+    return (bound_checkpoint(entry, checkpoint)
+            and approval.get("id") != entry["approvalId"] and approval.get("executionId") != entry["executionId"]
+            and restore_authorization.approved(checkpoint, approval.get("arguments") or {}))
+
+
 def unfinished_transaction(owner, checkpoint):
     root = checkpoint.get("projectRoot")
     if not root or checkpoint.get("strategy") in {"project_chat_archive", "local_state_archive"}:
         return None
     for item in owner._project_visible_apply_recoveries(owner._active_apply_recoveries(), root):
-        if (item.get("targetTool") == TRANSACTION
-                and ensure_dict(item.get("transactionOperation")).get("terminal") is not True):
+        if item.get("targetTool") != TRANSACTION:
+            continue
+        operation = ensure_dict(item.get("transactionOperation"))
+        if operation.get("terminal") is not True:
             return {"ok": False, "status": "not_executed", "errorCode": "checkpoint_transaction_unsettled",
                     "error": "An earlier transaction may still write to this project. Recheck the original execution.",
                     "checkpointId": checkpoint["id"], "recoveryId": item["id"],
                     "transactionReadback": ensure_dict(item.get("resultSummary")).get("transactionReadback"),
                     "mutationStarted": False, "committed": False}
+        if not operation.get("executionId"):
+            approval = restore_authorization.current()
+            reviewed = (checkpoint.get("restoreMode") == "history" and checkpoint["id"] != item.get("checkpointId")
+                        and restore_authorization.reviewed_history(approval, approval.get("arguments") or {})
+                        and restore_authorization.approved(checkpoint, approval["arguments"]))
+            if not operation.get("missingCoreExecutionId") or not (reviewed or approved_restore(item, checkpoint)):
+                return {"ok": False, "status": "not_executed", "errorCode": "checkpoint_recovery_mismatch",
+                        "error": "An interrupted transaction requires an independently approved checkpoint restore.",
+                        "checkpointId": checkpoint["id"], "recoveryId": item["id"],
+                        "mutationStarted": False, "committed": False}
     return None
 
 

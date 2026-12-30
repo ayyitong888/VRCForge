@@ -28,15 +28,20 @@ class _RuntimeImportVisitor(ast.NodeVisitor):
         self.type_checking_names = set()
 
     def visit_If(self, node):
-        if ((isinstance(node.test, ast.Name) and node.test.id in self.type_checking_names)
-                or (isinstance(node.test, ast.Attribute)
-                    and node.test.attr == "TYPE_CHECKING"
-                    and isinstance(node.test.value, ast.Name)
-                    and node.test.value.id in self.typing_aliases)):
-            for child in node.orelse:
+        negated = isinstance(node.test, ast.UnaryOp) and isinstance(node.test.op, ast.Not)
+        test = node.test.operand if negated else node.test
+        if ((isinstance(test, ast.Name) and test.id in self.type_checking_names)
+                or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+                    and isinstance(test.value, ast.Name) and test.value.id in self.typing_aliases)):
+            for child in node.body if negated else node.orelse:
                 self.visit(child)
             return
         self.generic_visit(node)
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Store):
+            self.type_checking_names.discard(node.id)
+            self.typing_aliases.discard(node.id)
 
     def visit_Import(self, node):
         for alias in node.names:
@@ -56,7 +61,7 @@ class _RuntimeImportVisitor(ast.NodeVisitor):
 
 
 @pytest.fixture(scope="module")
-def imports():
+def product_files():
     paths = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py",
          ":(exclude)tests/**", ":(exclude)packaging/**", ":(exclude)scripts/**",
@@ -69,15 +74,19 @@ def imports():
         if name and (ROOT / path).is_file():
             parts = path.parent.parts if path.name == "__init__.py" else path.with_suffix("").parts
             files[".".join(parts)] = path
+    return files
 
+
+@pytest.fixture(scope="module")
+def imports(product_files):
     graph = {}
-    for module, path in files.items():
+    for module, path in product_files.items():
         source = (ROOT / path).read_bytes()
         # Outside backend only imports of the three legacy roots are relevant.
         if path.parts[0] != "backend" and not any(root.encode() in source for root in LEGACY_ROOTS):
             continue
         package = module if path.name == "__init__.py" else module.rpartition(".")[0]
-        visitor = _RuntimeImportVisitor(files, package)
+        visitor = _RuntimeImportVisitor(product_files, package)
         visitor.visit(ast.parse(source, filename=str(path)))
         graph[module] = visitor.targets
     return graph
@@ -92,6 +101,16 @@ def test_backend_file_dependencies_are_acyclic(imports):
     backend = {module for module in imports if module == "backend" or module.startswith("backend.")}
     # CycleError includes the closed chain of modules that introduced the cycle.
     TopologicalSorter({module: imports[module] & backend for module in sorted(backend)}).prepare()
+
+
+def test_backend_does_not_add_root_dependencies(product_files, imports):
+    from tests.backend_root_imports import ROOT_IMPORTS
+
+    roots = {module for module, path in product_files.items() if path.parent == Path(".")}
+    actual = {source: targets & roots for source, targets in imports.items()
+              if product_files[source].parts[0] == "backend" and targets & roots}
+    # Requiring removal of stale allowances prevents a retired edge from silently returning.
+    assert actual == ROOT_IMPORTS
 
 
 def test_backend_imports_follow_layers(imports):
@@ -131,11 +150,16 @@ import pkg.runtime
 def test_same_named_runtime_flag_is_not_treated_as_type_checking():
     visitor = _RuntimeImportVisitor({"pkg", "pkg.runtime"}, "pkg")
     visitor.visit(ast.parse("""
+from typing import TYPE_CHECKING
+if not TYPE_CHECKING:
+    import pkg.runtime
+else:
+    import pkg.type_only
 TYPE_CHECKING = True
 if TYPE_CHECKING:
-    import pkg.runtime
+    import pkg.rebound
 """))
-    assert visitor.targets == {"pkg.runtime"}
+    assert visitor.targets == {"typing", "pkg.runtime", "pkg.rebound"}
 
 
 @pytest.fixture

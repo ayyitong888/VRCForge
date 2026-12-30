@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.approval import restore_publication, restore_safety
+from backend.approval import restore_publication, restore_safety, snapshot_lifecycle
 from backend.approval.snapshot_store import SnapshotArchive
 from tests.test_checkpoint_restore_resume import _apply, _edit, _gateway, _request
 
@@ -96,6 +96,54 @@ def test_history_uses_source_and_backs_up_damaged_state(tmp_path, exact):
     assert "restorePublication" not in settled and settled.get("restoreMode") != "history"
     with SnapshotArchive(result["safetyBackup"]["archivePath"]) as archive:
         assert archive.read("Assets/target.asset") == b"damaged"
+
+
+def test_sweep_with_older_inventory_preserves_published_history_backup(tmp_path):
+    gateway, cid, target, *_ = _pending(tmp_path)
+    target.write_bytes(b"damaged")
+    target.with_name("later.asset").write_bytes(b"later")
+    _, approval = _history(gateway, cid)
+    # An earlier gateway's timer took its inventory before the new backup was published.
+    root = gateway.checkpoint_recovery.checkpoint_store_dir
+    rows = snapshot_lifecycle.archive_files(root)
+    result = _apply(gateway, approval)["result"]
+    assert result["ok"], result
+    snapshot_lifecycle.sweep(root, rows, lambda: False)
+    with SnapshotArchive(result["safetyBackup"]["archivePath"]) as archive:
+        assert archive.read("Assets/target.asset") == b"damaged"
+        assert archive.read("Assets/later.asset") == b"later"
+
+
+@pytest.mark.parametrize("action", ["prune", "delete"])
+def test_release_preserves_blob_reused_by_new_history_backup(tmp_path, monkeypatch, action):
+    maintenance = _gateway(tmp_path).checkpoint_recovery
+    monkeypatch.setattr(type(maintenance), "schedule_archive_prune", lambda self: None)
+    gateway, cid, target, *_ = _pending(tmp_path)
+    owner = gateway.checkpoint_recovery
+    damaged = os.urandom(1_100_000)
+    target.write_bytes(damaged)
+    old = {}
+    restore_safety.start_backup(owner, owner._load_checkpoint(cid), ["Assets/target.asset"], old)
+    _, approval = _history(gateway, cid)
+    inventory = snapshot_lifecycle.archive_files
+    backup = {}
+
+    def publish_after_inventory(root):
+        rows = inventory(root)
+        if not backup:
+            result = _apply(gateway, approval)["result"]
+            assert result["ok"], result
+            backup.update(result["safetyBackup"])
+        return rows
+
+    monkeypatch.setattr(snapshot_lifecycle, "archive_files", publish_after_inventory)
+    if action == "prune":
+        receipt = maintenance.prune_checkpoint_archives(max_size_mb=1, headroom=True)
+    else:
+        receipt = maintenance.delete_checkpoint_archives([old["id"]])
+    assert old["id"] in {row["checkpointId"] for row in receipt["deleted"]}
+    with SnapshotArchive(backup["archivePath"]) as archive:
+        assert archive.read("Assets/target.asset") == damaged
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

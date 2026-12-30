@@ -10161,7 +10161,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(result["ok"])
             self.assertEqual((new_root / "unrelated.zip").read_bytes(), b"unrelated")
 
-    def test_external_agent_gateway_explicitly_deletes_selected_active_recovery_archive(self) -> None:
+    def test_external_agent_gateway_deletes_only_selected_archives_without_active_recovery(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
@@ -10198,9 +10198,9 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             delete = payload["gateway"]["checkpointArchiveDelete"]
             self.assertTrue(delete["ok"])
-            self.assertEqual(delete["deletedCount"], 2)
-            self.assertEqual(delete["deletedReferencedCheckpointIds"], ["ckpt_protected"])
-            self.assertFalse(keep.exists())
+            self.assertEqual(delete["deletedCount"], 1)
+            self.assertEqual(delete["deletedReferencedCheckpointIds"], [])
+            self.assertEqual(keep.read_bytes(), b"x" * 1024)
             self.assertTrue(recent.exists())
             self.assertFalse(drop.exists())
 

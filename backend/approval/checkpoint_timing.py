@@ -258,6 +258,15 @@ def merge_apply_recovery_entry(
     return merged
 
 
+def append_recovery_line(handle: BinaryIO, line: str) -> None:
+    """Preserve any interrupted tail as its own line under the recovery ledger lock."""
+    if handle.seek(0, os.SEEK_END):
+        handle.seek(-1, os.SEEK_END)
+        if handle.read(1) != b"\n":
+            handle.write(b"\n")
+    handle.write(line.encode("utf-8"))
+
+
 def _iter_jsonl_incremental(
     handle: BinaryIO,
     *,

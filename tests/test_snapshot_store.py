@@ -394,7 +394,8 @@ def test_over_quota_retains_shared_baseline_and_pending_but_collects_old_content
     def write(_):
         active = service._read_checkpoint_entries(limit=1)[0]
         during.update(checkpoint=active, prune=service.prune_checkpoint_archives(max_size_mb=1),
-                      delete=service.delete_checkpoint_archives([active["id"]]))
+                      delete=service.delete_checkpoint_archives([active["id"]]),
+                      usage=service.checkpoint_archive_usage())
         target.write_text("writing")
         return {"ok": True, "verified": True, "mutationStarted": True,
                 "mutationApplied": True, "committed": True, "readback": {"value": target.read_text()}}
@@ -407,7 +408,9 @@ def test_over_quota_retains_shared_baseline_and_pending_but_collects_old_content
     assert active["status"] == "pending_operation"
     assert not result["overLimit"] and result["deletedCount"] == 1
     assert result["baselineBytes"] > 2 * 1024 * 1024
-    assert result["budgetedBytes"] == Path(current["archivePath"]).stat().st_size
+    reasons = {row["checkpointId"]: row["protectionReason"] for row in during["usage"]["archives"]}
+    assert reasons == {current_id: "project_baseline", active["id"]: "active_write"}
+    assert result["budgetedBytes"] == Path(active["archivePath"]).stat().st_size
     assert result["deleted"][0]["checkpointId"] == old["id"]
     assert during["delete"]["deletedCount"] == 0
     assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 0

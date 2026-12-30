@@ -1,6 +1,7 @@
 """Batch approvals use the live transaction owner, with only the Unity boundary simulated."""
 from copy import deepcopy
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -125,8 +126,11 @@ def test_capacity_is_not_a_split_point(tmp_path):
 
 @pytest.fixture
 def group(transaction_service, monkeypatch):
+    from backend.approval import transaction_recovery
     from backend.unity.batch_writes import compile_writes
     gateway, project = transaction_service
+    monkeypatch.setattr(transaction_recovery, "load_unity_mcp_core_connection",
+                        lambda root: SimpleNamespace(instance_id="first", project_id="project"))
     owner = gateway.approval_transactions
     steps = materials()
     args = compile_writes(steps, project)

@@ -56,7 +56,9 @@ def test_crash_allows_only_explicit_history_over_the_recorded_scope(tmp_path, ki
     owner = gateway.checkpoint_recovery
     checkpoint, = owner.list_checkpoints()["checkpoints"]
     item, = owner.checkpoint_archive_usage()["archives"]
-    assert not item["autoCleanupProtected"] and not item["protected"]
+    assert item["autoCleanupProtected"] and item["protected"]
+    assert item["protectionReason"] == "active_recovery"
+    assert owner.delete_checkpoint_archives([checkpoint["id"]])["deletedCount"] == 0
     params = {"checkpointId": checkpoint["id"]}
     assert owner.restore_checkpoint(params)["errorCode"] == "checkpoint_ownership_unknown"
     history = {**params, "restoreMode": "history"}

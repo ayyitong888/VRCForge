@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 from backend.application.recoveries import request_interrupted_recovery_restore
 from backend.host.gateway import AgentGateway
+from tests.test_checkpoint_restore_resume import restore_editor
 from tests.test_checkpoint_write_completion import _write
 from tests.test_operation_first_original_checkpoint import _unity_project
 
@@ -25,7 +26,7 @@ def _crash_after_write(root):
     _write(project, gateway, interrupted)
 
 
-def test_crash_reminder_previews_history_and_requires_approval_before_replacing_later_files(tmp_path):
+def test_crash_reminder_previews_history_and_requires_approval_before_replacing_later_files(tmp_path, restore_editor):
     script = ("from tests.test_interrupted_checkpoint_history import _crash_after_write; "
               "import sys; from pathlib import Path; _crash_after_write(Path(sys.argv[1]))")
     child = subprocess.run([sys.executable, "-c", script, str(tmp_path)], cwd=Path(__file__).resolve().parents[1],
@@ -38,6 +39,7 @@ def test_crash_reminder_previews_history_and_requires_approval_before_replacing_
     added.write_bytes(b"new")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     recovery = gateway.checkpoint_recovery
+    check = restore_editor(recovery)
     service = gateway.approval_transactions
     service.register_write_handler("vrcforge_restore_checkpoint", "Restore in the test project.", "high",
                                    recovery.restore_checkpoint)
@@ -57,5 +59,5 @@ def test_crash_reminder_previews_history_and_requires_approval_before_replacing_
     assert target.read_bytes() == b"later" and added.read_bytes() == b"new"
     service.approve(approval["id"])
     applied = service.apply_approved({"approval_id": approval["id"]})
-    assert applied["result"]["restored"], applied
+    check(applied["result"])
     assert target.read_bytes() == b"before" and not added.exists()

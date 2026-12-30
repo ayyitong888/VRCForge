@@ -23,7 +23,10 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
 from atomic_file_replace import replace_with_retry
-from backend.approval import ledger_compaction, offline_restore, restore_publication, restore_readback, restore_safety, snapshot_lifecycle
+from backend.approval import (
+    ledger_compaction, offline_restore, restore_attempt, restore_publication, restore_readback, restore_safety,
+    snapshot_lifecycle,
+)
 from backend.approval.audit import AuditService
 from backend.diagnostics.dispatch_timing import tool_interval
 from backend.approval.scene_precision import map_scene_precision_restore_result
@@ -35,6 +38,7 @@ from backend.approval.operation_undo import (
 from backend.approval.checkpoint_timing import (
     ShellSettleTimer,
     StatCachedApplyRecoveryReader,
+    append_recovery_line,
     finalize_archive_timing,
     merge_apply_recovery_entry,
     ms,
@@ -972,7 +976,7 @@ class AgentCheckpointRecoveryService:
         # A lightweight summary below the physical limit needs no ledger lookup.
         if limit and total_bytes > limit and protected_ids is None:
             records = snapshot_lifecycle.latest_records(self)
-            retained = snapshot_lifecycle.retained_ids(archives, records, self._active_checkpoint_ids)
+            retained = snapshot_lifecycle.retained_ids(archives, records)
             protected_ids = (snapshot_lifecycle.recovery_ids(self, records)
                              | self._original_archive_dependents(archives, records).keys()
                              | retained)
@@ -1001,7 +1005,7 @@ class AgentCheckpointRecoveryService:
         records = snapshot_lifecycle.latest_records(self)
         recovery_ids = snapshot_lifecycle.recovery_ids(self, records)
         original_ids = self._original_archive_dependents(archives, records).keys()
-        retained = snapshot_lifecycle.retained_ids(archives, records, self._active_checkpoint_ids)
+        retained = snapshot_lifecycle.retained_ids(archives, records)
         protected_ids = recovery_ids | original_ids | retained
         labels = self._checkpoint_archive_labels()
         items = [
@@ -1124,7 +1128,7 @@ class AgentCheckpointRecoveryService:
         # Only a recovery that uses an archive being moved can lose its rollback path.
         archives = [path for path in current_dir.rglob("*.zip") if path.is_file()]
         if archives:
-            protected = self._active_checkpoint_ids | self._recovery_checkpoint_archive_ids()
+            protected = snapshot_lifecycle.recovery_ids(self, snapshot_lifecycle.latest_records(self))
             if any(path.stem in protected for path in archives):
                 return {
                     "ok": False,
@@ -2094,6 +2098,9 @@ class AgentCheckpointRecoveryService:
         diagnostic = redact_restore_failure_diagnostic(result, proof)
         if recovery:
             latest = self._select_apply_recovery({"recoveryId": recovery.get("id")}, include_resolved=True) or recovery
+            if (latest.get("resolution") == "restore_attempt_prepared"
+                    and latest.get("restoreSafetyCheckpointId") != recovery.get("restoreSafetyCheckpointId")):
+                tentative_attempt = True
             try:
                 count = max(0, int(latest.get("restoreAttemptCount") or 0))
             except (TypeError, ValueError):
@@ -2544,10 +2551,6 @@ class AgentCheckpointRecoveryService:
         self, checkpoint: dict[str, Any], recovery: dict[str, Any], *, restore_links: dict | None = None,
     ) -> dict[str, Any]:
         """Persist a current-state safety checkpoint before an incident restore."""
-        try:
-            attempt_count = int(recovery.get("restoreAttemptCount") or 0)
-        except (TypeError, ValueError):
-            attempt_count = 0
         backup_record = restore_safety.safety_record(checkpoint, str(recovery.get("id") or ""))
         backup_id = backup_record["id"]
         strategy = str(checkpoint.get("strategy") or "")
@@ -2583,32 +2586,15 @@ class AgentCheckpointRecoveryService:
                 "recoveryId": str(recovery.get("id") or ""),
                 "safetyBackup": backup,
             }
-        updated = {
-            **recovery,
-            "restoreAttemptCount": attempt_count + 1,
-            "restoreSafetyCheckpointId": str(backup.get("id") or backup_id),
-            "restoreSafetyCheckpointIds": [
-                *[
-                    str(item).strip()
-                    for item in ensure_list(recovery.get("restoreSafetyCheckpointIds"))
-                    if str(item).strip()
-                ],
-                str(backup.get("id") or backup_id),
-            ],
-            "restoreSafetyCheckpoint": {
-                "id": str(backup.get("id") or backup_id),
-                "strategy": str(backup.get("strategy") or ""),
-                "archivePath": str(backup.get("archivePath") or ""),
-            },
-        }
+        attempt = restore_attempt.fields(recovery, backup, str(backup.get("id") or backup_id))
         saved = self._ports.approval.finish_apply_recovery(
-            updated,
+            {**recovery, **attempt},
             status="unknown",
             resolution="restore_attempt_prepared",
             note="Current state was checkpointed before this restore attempt; the safety checkpoint is retained in the recovery ledger.",
             result_summary={
-                "restoreAttemptCount": attempt_count + 1,
-                "safetyCheckpointId": str(backup.get("id") or backup_id),
+                "restoreAttemptCount": attempt["restoreAttemptCount"],
+                "safetyCheckpointId": attempt["restoreSafetyCheckpointId"],
             },
         )
         return {"ok": True, "recovery": saved, "safetyBackup": backup}
@@ -2695,6 +2681,8 @@ class AgentCheckpointRecoveryService:
             ) if self._checkpoint_restore_handler is not None else []
             payload = None if offline_restore.active() else self._archive_reload_scene_error(checkpoint, reload_scenes)
             if payload is None and "restorePublication" in checkpoint:
+                if offline_restore.active():
+                    restore_attempt.record_offline(self, checkpoint)
                 payload = restore_publication.resume(self, checkpoint, params, safety)
                 for name, row in checkpoint["restorePublication"]["files"].items():
                     (pending_restored if row["stage"] else pending_deleted).append(name)
@@ -4358,6 +4346,13 @@ class AgentCheckpointRecoveryService:
                 for name, expected in expected_current.items():
                     if shell_current_file(project_root, name)[1] != expected:
                         raise ValueError(f"File changed while undo was being prepared: {name}")
+            if reverse and offline_restore.active() and restore_attempt.record_offline(self, source_checkpoint, safety):
+                # History still needs a fresh history preview and approval. Journal
+                # scratch ownership against the original, unmodified checkpoint.
+                if (source_checkpoint.get("restoreMode") == "history"
+                        and "interruptedPublication" not in source_checkpoint and not original_members):
+                    source_checkpoint = self._load_checkpoint(source_checkpoint["id"])
+                    resumable = True
             if resumable and records:
                 pending = restore_publication.begin(self, source_checkpoint, safety, records, expected_current, archive)
             restore_publication.publish(records, expected_current)
@@ -5680,27 +5675,6 @@ class AgentCheckpointRecoveryService:
             ):
                 settled_attempts.add(attempt)
 
-    def _recovery_checkpoint_archive_ids(self) -> set[str]:
-        protected: set[str] = set()
-        for checkpoint in self._read_checkpoint_entries(limit=None):
-            pending = ensure_dict(checkpoint.get("restorePublication"))
-            if pending.get("safetyCheckpointId"):
-                protected.update((checkpoint["id"], pending["safetyCheckpointId"]))
-        for recovery in self._archive_retaining_apply_recoveries():
-            references = [
-                recovery.get("checkpointId"),
-                recovery.get("checkpoint_id"),
-                ensure_dict(recovery.get("checkpoint")).get("id"),
-                recovery.get("restoreSafetyCheckpointId"),
-                ensure_dict(recovery.get("restoreSafetyCheckpoint")).get("id"),
-                *ensure_list(recovery.get("restoreSafetyCheckpointIds")),
-            ]
-            protected.update(
-                reference.strip() for reference in references
-                if isinstance(reference, str) and reference.strip()
-            )
-        return protected
-
     def _remove_empty_checkpoint_archive_parents(self, start: Path) -> None:
         root = self._ports.checkpoint_store_dir().resolve()
         current = start
@@ -5805,17 +5779,15 @@ class AgentCheckpointRecoveryService:
             payload["createdAt"] = now
         log_path = self._ports.apply_recovery_log_path()
         line = json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
-        with ExitStack() as files:
-            with self._ports.state.apply_recovery_ledger_lock:
-                if expected is not None:
-                    latest = next((row for row in self._active_apply_recoveries() if row["id"] == entry.get("id")), None)
-                    if latest != expected:
-                        return None
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-                handle = files.enter_context(log_path.open("a", encoding="utf-8"))
-                handle.write(line)
-                handle.flush()
-            flush_and_fsync(handle)
+        with self._ports.state.apply_recovery_ledger_lock:
+            if expected is not None:
+                latest = next((row for row in self._active_apply_recoveries() if row["id"] == entry.get("id")), None)
+                if latest != expected:
+                    return None
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("a+b") as handle:
+                append_recovery_line(handle, line)
+                flush_and_fsync(handle)
         if payload.get("checkpointId") and not self._recovery_is_unsettled(payload):
             self.schedule_archive_prune()
         return payload

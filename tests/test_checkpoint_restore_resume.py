@@ -82,8 +82,31 @@ def _edit(root, exact):
     return project, checkpoint["id"]
 
 
+@pytest.fixture(params=["absent", "running"])
+def restore_editor(request, monkeypatch):
+    """Exercise both disk-only and Editor-confirmed completion on the reopened host."""
+    monkeypatch.setattr("backend.workspace.processes.project_editor_state", lambda root: request.param)
+
+    def prepare(owner):
+        if request.param == "running":
+            owner.checkpoint_restore_prepare_handler = lambda root, **kwargs: {"ok": True, "scenes": []}
+            owner.checkpoint_restore_handler = lambda root, context: {"ok": True}
+
+        def check(result):
+            assert result["ok"] and result["committed"], result
+            if request.param == "running":
+                assert result["restored"] and result["unityReload"]["ok"]
+            else:
+                assert result["diskRestored"] and result["diskVerified"] and result["unityReloadPending"]
+                assert result["status"] == "pending" and not result["restored"]
+
+        return check
+
+    return prepare
+
+
 @pytest.mark.parametrize("exact", [True, False])
-def test_restore_resumes_from_verified_files_even_after_second_exit(tmp_path, exact):
+def test_restore_resumes_from_verified_files_even_after_second_exit(tmp_path, exact, restore_editor):
     project, cid = _edit(tmp_path, exact)
     target = project / "Assets/target.asset"
     created = project / "Assets/created.asset"
@@ -97,6 +120,7 @@ def test_restore_resumes_from_verified_files_even_after_second_exit(tmp_path, ex
         rejected = reopened.checkpoint_recovery.restore_checkpoint({"checkpointId": cid, **extra})
         assert not rejected["ok"] and not rejected["mutationStarted"]
     reopened = _interrupt(tmp_path, cid, "Assets/target.asset")
+    check = restore_editor(reopened.checkpoint_recovery)
     assert not target.exists()
     unrelated = project / "Assets/.vrcforge-restore-user.tmp"
     unrelated.write_bytes(b"user")
@@ -104,7 +128,8 @@ def test_restore_resumes_from_verified_files_even_after_second_exit(tmp_path, ex
     duplicate = _request(reopened, cid)
     assert not target.exists()
     result = _apply(reopened, first)["result"]
-    assert result["restored"] and result["restoredFiles"] == ["Assets/target.asset"]
+    check(result)
+    assert result["restoredFiles"] == ["Assets/target.asset"]
     assert target.read_bytes() == b"original" and not created.exists()
     assert list(target.parent.glob("*.tmp")) == [unrelated]
     target.write_bytes(b"agent")
@@ -115,21 +140,49 @@ def test_restore_resumes_from_verified_files_even_after_second_exit(tmp_path, ex
     assert undone["ok"] and created.read_bytes() == b"created"
 
 
-@pytest.mark.parametrize("drift", ["target", "scratch"])
-def test_interrupted_restore_preserves_unknown_files(tmp_path, drift):
+@pytest.mark.parametrize("name, scratch", [
+    pytest.param("Assets/target.asset", None, id="target"),
+    pytest.param("Assets/target.asset", "stage", id="scratch"),
+    pytest.param("Assets/created.asset", "backup", id="moved"),
+])
+def test_interrupted_restore_preserves_unknown_files(tmp_path, name, scratch):
     project, cid = _edit(tmp_path, False)
     reopened = _interrupt(tmp_path, cid, "Assets/created.asset")
     approval = _request(reopened, cid)
-    target = project / "Assets/target.asset"
-    changed = target if drift == "target" else next(target.parent.glob(".vrcforge-restore-*.tmp"))
+    target = project / name
+    # The same temporary pattern also matches the renewable empty reservation.
+    row = reopened.checkpoint_recovery._load_checkpoint(cid)["restorePublication"]["files"][name]
+    changed = target.with_name(row[scratch]) if scratch else target
+    assert changed.is_file()
     changed.write_bytes(b"user")
     before = {p: p.read_bytes() for p in target.parent.iterdir()}
     result = _apply(reopened, approval)["result"]
     assert not result["ok"] and result["conflicts"] and not result["mutationStarted"]
+    assert result["conflicts"][0]["path"] == name
     assert {p: p.read_bytes() for p in target.parent.iterdir()} == before
 
 
-@pytest.mark.parametrize("operation", [None, {"terminal": False}, {"terminal": True}])
+def test_interrupted_restore_preserves_reservation_occupied_after_preview(tmp_path):
+    project, cid = _edit(tmp_path, False)
+    reopened = _interrupt(tmp_path, cid, "Assets/created.asset")
+    approval = _request(reopened, cid)
+    target = project / "Assets/target.asset"
+    files = reopened.checkpoint_recovery._load_checkpoint(cid)["restorePublication"]["files"]
+    reservation = target.with_name(files["Assets/target.asset"]["backup"])
+    assert reservation.read_bytes() == b""
+    reservation.write_bytes(b"user")
+    result = _apply(reopened, approval)["result"]
+    assert result["ok"] and result["committed"], result
+    assert target.read_bytes() == b"original" and not (project / "Assets/created.asset").exists()
+    assert reservation.read_bytes() == b"user"
+    assert list(target.parent.glob(".vrcforge-restore-*.tmp")) == [reservation]
+
+
+@pytest.mark.parametrize("operation", [
+    None, {"terminal": False}, {"terminal": True},
+    {"terminal": True, "missingCoreExecutionId": True},
+    {"terminal": True, "executionId": "original-core-id"},
+])
 def test_unfinished_transaction_blocks_other_checkpoint_on_same_project(tmp_path, operation):
     project, cid = _edit(tmp_path, False)
     owner = _gateway(tmp_path).checkpoint_recovery
@@ -141,7 +194,7 @@ def test_unfinished_transaction_blocks_other_checkpoint_on_same_project(tmp_path
     params = {"checkpointId": cid}
     assert owner.preview_restore_checkpoint(params)["ok"]
     result = owner.restore_checkpoint(params)
-    if operation and operation["terminal"]:
+    if operation and operation.get("executionId") and operation["terminal"]:
         assert result["ok"]
     else:
         assert not result["ok"] and not result["mutationStarted"]

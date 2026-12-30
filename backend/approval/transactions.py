@@ -78,7 +78,7 @@ from apply_recovery_recheck import is_scene_save_recovery, scene_save_receipt
 from backend.approval.recovery_targets import (
     _build_recovery_readback_hint, _extract_recovery_affected_targets, _extract_target_buckets_and_display, _norm_target_token,
 )
-from backend.approval import restore_authorization, transaction_recovery as groups
+from backend.approval import restore_authorization, transaction_dispatch, transaction_recovery as groups
 from backend.workspace.projects import extract_project_root
 from backend.external.catalog import external_mcp_typed_wrapper_allowed
 from tool_usage_contract import tool_usage_description
@@ -2076,6 +2076,10 @@ class AgentApprovalTransactionService:
                 owned_rollback=owned_rollback is not None,
                 restore_mode=arguments.get("restoreMode"),
             )
+            if target_tool == "vrcforge_resolve_interrupted_apply_recovery":
+                selected = self._matching_restore_recovery({"recoveryId": arguments.get("id"), **arguments})
+                if groups.missing_execution(selected):
+                    always_manual_reason = "Resolving a transaction without a Core execution ID requires explicit approval."
         if owned_rollback and not always_manual_reason:
             arguments[OWNED_ROLLBACK_ARGUMENT] = owned_rollback
         if auto_restore and execution_mode != "approval":
@@ -2843,6 +2847,7 @@ class AgentApprovalTransactionService:
         skip_info: dict[str, Any] = {}
         recovery: dict[str, Any] | None = None
         plan_progress: dict[str, Any] = {}
+        transaction_plan = None
         no_write_conflict = False
         core_call_audits: list[dict[str, Any]] = []
         request_trace: dict[str, Any] | None = None
@@ -2878,10 +2883,8 @@ class AgentApprovalTransactionService:
                 # A failed/unstable baseline is therefore a clean no-write
                 # failure, not an interrupted apply that blocks later writes.
                 failure_layer = "completion_verification_baseline"
-                verification_arguments = dict(arguments)
-                verification_arguments.pop("_vrcforge_approved_execution", None)
-                verification_baseline = ensure_dict(
-                    write_handler.verification_prepare_handler(verification_arguments)
+                verification_baseline = transaction_dispatch.verify_before_write(
+                    write_handler.verification_prepare_handler, arguments,
                 )
             failure_layer = "checkpoint"
             classification = ensure_dict(arguments.get("classification_snapshot"))
@@ -2970,7 +2973,17 @@ class AgentApprovalTransactionService:
                             self._observe_apply_lifecycle("checkpoint_created", approval, checkpoint=checkpoint)
                             self._observe_apply_lifecycle("handler_starting", approval, checkpoint=checkpoint,
                                                           arguments_digest=handler_arguments_digest)
-                            recovery = self._start_apply_recovery(approval, arguments, checkpoint)
+                            if target_tool == groups.NAME:
+                                capture_pending = False
+                                transaction_plan, recovery, _ = transaction_dispatch.register(
+                                    approval, arguments, checkpoint, approval.get("approvedUnityExecutionPlan"),
+                                    validate_approved_unity_execution_plan, create_approved_unity_execution_plan,
+                                    self._start_apply_recovery, self._ports.checkpoint.release_checkpoint,
+                                    start_index=plan_start_index,
+                                )
+                                capture_pending = True
+                            else:
+                                recovery = self._start_apply_recovery(approval, arguments, checkpoint)
                 if not checkpoint:
                     approval.update(skip_info)
                     call_trace.update(skip_info)
@@ -3004,6 +3017,7 @@ class AgentApprovalTransactionService:
                         approval=approval,
                         plan_start_index=plan_start_index,
                         plan_progress=plan_progress,
+                        execution_plan=transaction_plan,
                     )
                     capture_pending = False
                     checkpoint = self._record_write_return(
@@ -3343,7 +3357,9 @@ class AgentApprovalTransactionService:
                 verification_baseline=verification_baseline,
                 checkpoint=ensure_dict(checkpoint),
                 recovery=ensure_dict(recovery),
-                no_write_conflict=no_write_conflict,
+                no_write_conflict=no_write_conflict or (
+                    target_tool == groups.NAME and checkpoint is not None and recovery is None
+                ),
                 exception=exc,
                 core_call_audits=core_call_audits,
             )
@@ -3886,6 +3902,7 @@ class AgentApprovalTransactionService:
         plan_start_index: int = 0,
         plan_progress: dict[str, Any] | None = None,
         checkpoint_required: bool = True,
+        execution_plan=None,
     ) -> Any:
         handler_arguments = dict(arguments)
         handler_arguments.pop("_vrcforge_approved_execution", None)
@@ -3900,63 +3917,19 @@ class AgentApprovalTransactionService:
                     result = write_handler.handler(handler_arguments)
                 mutation["outcome"] = _domain_write_receipt(result)
             return result
-        checkpoint_id = str(ensure_dict(checkpoint).get("id") or "").strip()
-        if checkpoint_required and (not checkpoint or checkpoint.get("ok") is not True or not checkpoint_id):
-            raise AgentGatewayError(
-                "The Unity write cannot start without a successful bound checkpoint.",
-                status_code=409,
-                operation_kind="write", failure_layer="checkpoint", failure_phase="before_write_handler",
-                tool_routing_started=False, mutation_started=False, committed=False,
+        if execution_plan is None:
+            context = transaction_dispatch.approved_context(
+                target_tool, approval_id, checkpoint, checkpoint_required, handler_arguments, task_context,
             )
-        project_root = (
-            str(ensure_dict(checkpoint).get("projectRoot") or "").strip()
-            if checkpoint_required
-            else str(extract_project_root(handler_arguments) or "").strip()
-        )
-        if not project_root:
-            raise AgentGatewayError(
-                "The Unity write checkpoint is missing its exact project binding.",
-                status_code=409,
-                operation_kind="write", failure_layer="checkpoint", failure_phase="before_write_handler",
-                tool_routing_started=False, mutation_started=False, committed=False,
+            pending_setup = (target_tool == "vrcforge_add_outfit" and plan_start_index
+                             and ensure_dict((approval or {}).get("planProgress")).get("pendingSetup"))
+            execution_plan = transaction_dispatch.execution_plan(
+                context, frozen_execution_plan, validate_approved_unity_execution_plan,
+                create_approved_unity_execution_plan, start_index=plan_start_index + int(bool(pending_setup)),
             )
-        try:
-            persisted_calls = validate_approved_unity_execution_plan(frozen_execution_plan)
-        except Exception as exc:  # noqa: BLE001 - plan loss/corruption is a hard write boundary.
-            raise AgentGatewayError(
-                "The approved Unity execution plan is unavailable or invalid.",
-                status_code=409,
-                operation_kind="write", failure_layer="approved_execution_plan", failure_phase="before_write_handler",
-                tool_routing_started=False, mutation_started=False, committed=False,
-            ) from exc
-        check_import_scope(target_tool, frozen_execution_plan)
-        execution_context = {
-            "lane": "approved_write",
-            **groups.core_binding(target_tool, project_root),
-            "approvalId": str(approval_id),
-            "checkpointId": checkpoint_id,
-            "checkpointRequired": checkpoint_required,
-            "targetTool": str(target_tool),
-            "projectRoot": project_root,
-        }
-        for key, value in {
-            "chatId": task_context.get("parentChatId"),
-            "turnId": task_context.get("usageParentTurnId") or task_context.get("turnId"),
-            "clientTurnId": task_context.get("clientTurnId"),
-        }.items():
-            if value:
-                execution_context[key] = str(value)
-        for key in ("taskId", "sessionId", "actionId"):
-            value = str(task_context.get(key) or "").strip()
-            if value:
-                execution_context[
-                    "requestedActionId" if key == "actionId" else key
-                ] = value
-        execution_plan = create_approved_unity_execution_plan(
-            execution_context,
-            persisted_calls,
-            start_index=plan_start_index + int(bool(target_tool == "vrcforge_add_outfit" and plan_start_index and ensure_dict((approval or {}).get("planProgress")).get("pendingSetup"))),
-        )
+            project_root = context["projectRoot"]
+        else:
+            project_root = execution_plan.project_root
         if plan_start_index and target_tool == "vrcforge_add_outfit":
             execution_plan.pending_setup = copy.deepcopy(ensure_dict(ensure_dict((approval or {}).get("planProgress")).get("pendingSetup")))
             execution_plan.completed_receipts = copy.deepcopy(ensure_dict((approval or {}).get("planProgress")).get("receipts") or [])
@@ -3968,15 +3941,12 @@ class AgentApprovalTransactionService:
                            "taskContext": task_context, "approvedUnityExecutionPlan": frozen_execution_plan},
                 handler_arguments, checkpoint=checkpoint,
             )
-            if target_tool == groups.NAME:
-                groups.bind_operation(self._ports.checkpoint, recovery, execution_plan, arguments, task_context)
             with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
                 with self._scan_mutation(project_root, target_tool, recovery) as mutation:
-                    result = write_handler.handler(handler_arguments)
-                    if target_tool == groups.NAME:
-                        result = groups.observe(self._ports.checkpoint, recovery, result, execution_plan.consumed)
-                    if journal_writer is not None and isinstance(result, dict) and result.get("ok") is False:
-                        journal_writer({"handlerResult": result, "handlerFinishedAt": utc_now_iso()})
+                    result = transaction_dispatch.dispatch(
+                        target_tool, write_handler.handler, handler_arguments, execution_plan,
+                        recovery, self._ports.checkpoint, journal_writer,
+                    )
                     mutation["outcome"] = _domain_write_receipt(result)
         finally:
             if plan_progress is not None:
@@ -4660,6 +4630,8 @@ class AgentApprovalTransactionService:
         approval: dict[str, Any],
         arguments: dict[str, Any],
         checkpoint: dict[str, Any],
+        *,
+        transaction_operation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         target_tool = str(approval.get("targetTool") or "")
         recovery_id = f"recovery_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"
@@ -4707,6 +4679,7 @@ class AgentApprovalTransactionService:
             "avatarPath": str(arguments.get("avatarPath") or arguments.get("avatar_path") or ""),
             "checkpointId": str(checkpoint.get("id") or ""),
             "checkpoint": checkpoint,
+            **({"transactionOperation": transaction_operation} if transaction_operation is not None else {}),
             **({"restoreOwner": restore_owner} if restore_owner is not None else {}),
             "argumentsSummary": summarize_params(arguments),
             "incidentKind": self._ports.checkpoint.classify_apply_recovery_incident(error_text, target_tool),
@@ -5201,7 +5174,7 @@ class AgentApprovalTransactionService:
                 raise _write_rejection(tool, groups.block_reason(entry), 409)
 
     def _recheck_transaction(self, recovery, *, manual=False):
-        project = recovery["projectRoot"]
+        project = recovery.get("projectRoot")
         key, acquired = self._try_acquire_project_write(project)
         saved = None
         settled = False
@@ -5209,14 +5182,14 @@ class AgentApprovalTransactionService:
         try:
             if acquired and not self._recovery_in_flight(recovery):
                 proof = groups.readback(recovery, ports=self._ports.checkpoint, manual=manual)
-                checkpoint = proof.pop("checkpoint", recovery["checkpoint"])
+                checkpoint = proof.pop("checkpoint", recovery.get("checkpoint"))
                 status = proof["status"]
                 check = {"checkedAt": utc_now_iso(), **proof}
                 terminal = status in {"done", "not_executed", "rolled_back"}
                 if terminal:
                     saved = self._finish_apply_recovery(
                         {**recovery, "checkpoint": checkpoint, "lastRecheck": check,
-                         "transactionOperation": {**recovery["transactionOperation"], "terminal": True}},
+                         "transactionOperation": groups.stopped_operation(recovery, proof["readback"])},
                         status=status, resolution="transaction_readback",
                         readback=proof["readback"], result_summary=summarize_params(proof["readback"]),
                         needs_user_attention=False, expected=recovery,
@@ -5228,7 +5201,7 @@ class AgentApprovalTransactionService:
                     update = {"id": recovery["id"], "createdAt": recovery.get("createdAt"),
                               "lastRecheck": check, "transactionObservation": proof, "needsUserAttention": True}
                     if proof["readback"].get("terminal"):
-                        update["transactionOperation"] = {**recovery["transactionOperation"], "terminal": True}
+                        update["transactionOperation"] = groups.stopped_operation(recovery, proof["readback"])
                     saved = self._ports.checkpoint.append_apply_recovery_entry(update, expected=recovery)
                     if saved:
                         saved = {**recovery, **saved}
@@ -6407,6 +6380,7 @@ class AgentApprovalTransactionService:
         arguments: dict[str, Any],
         frozen_execution_plan: Mapping[str, Any],
         recovery: dict[str, Any] | None = None,
+        execution_plan=None,
     ) -> Any:
         """Run one external handler with only the shared exact Core authority."""
 
@@ -6421,59 +6395,14 @@ class AgentApprovalTransactionService:
                 )):
                     return write_handler.handler(handler_arguments)
 
-        project_root = extract_project_root(handler_arguments)
-        if project_root is None or not project_root.is_dir():
-            raise AgentGatewayError(
-                "The external Unity write is missing its exact project binding. Pass the exact existing Unity project root as arguments.projectPath on this tool call.",
-                status_code=409,
-                cause_code="external_mcp_project_binding_missing",
-                failure_layer="external_mcp_project_binding",
-                failure_phase="before_unity_core_call",
-                operation_kind="write",
-                tool=target_tool,
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-                commit_state="not_started",
-                details={
-                    "requiredArgument": "projectPath",
-                    "acceptedAliases": ["projectPath", "projectRoot", "project_path", "project_root"],
-                    "selectedProjectIsNotAuthority": True,
-                },
+        if execution_plan is None:
+            context = transaction_dispatch.external_context(target_tool, operation_id, arguments)
+            execution_plan = transaction_dispatch.execution_plan(
+                context, frozen_execution_plan, validate_approved_unity_execution_plan, create_approved_unity_execution_plan,
             )
-        try:
-            persisted_calls = validate_approved_unity_execution_plan(
-                frozen_execution_plan
-            )
-        except AgentGatewayError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - plan loss/corruption fails before Core mutation.
-            raise AgentGatewayError(
-                "The external Unity execution plan is unavailable or invalid.",
-                status_code=409,
-                cause_code="external_mcp_execution_plan_invalid",
-                failure_layer="external_mcp_execution_plan",
-                failure_phase="before_unity_core_call",
-                operation_kind="write",
-                tool=target_tool,
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-                commit_state="not_started",
-            ) from exc
-
-        check_import_scope(target_tool, frozen_execution_plan)
-        execution_plan = create_approved_unity_execution_plan(
-            {
-                "lane": "external_mcp_write",
-                **groups.core_binding(target_tool, project_root),
-                "operationId": operation_id,
-                "targetTool": target_tool,
-                "projectRoot": str(project_root),
-                "executionTarget": execution_target if isinstance(execution_target, Mapping) else None,
-            },
-            persisted_calls,
-        )
+            project_root = context["projectRoot"]
+        else:
+            project_root = execution_plan.project_root
         result: Any = None
         from prepared_outfit_import_workflow_service import bind_import_operation_journal
         journal_writer = self._prepare_import_operation_journal(
@@ -6482,18 +6411,15 @@ class AgentApprovalTransactionService:
                        "executionLane": "external_mcp_write", "authorizedAt": utc_now_iso()},
             handler_arguments, checkpoint=(recovery or {}).get("checkpoint"),
         )
-        if target_tool == groups.NAME:
-            groups.bind_operation(self._ports.checkpoint, recovery, execution_plan, arguments, {})
         with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
             with bind_operation_context(operation_id, execution_target if isinstance(execution_target, Mapping) else None):
                 with (nullcontext() if arguments.get("preview") is True else self._scan_mutation(
                     project_root, target_tool, recovery
                 )) as mutation:
-                    result = write_handler.handler(handler_arguments)
-                    if target_tool == groups.NAME:
-                        result = groups.observe(self._ports.checkpoint, recovery, result, execution_plan.consumed)
-                    if journal_writer is not None and isinstance(result, dict) and result.get("ok") is False:
-                        journal_writer({"handlerResult": result, "handlerFinishedAt": utc_now_iso()})
+                    result = transaction_dispatch.dispatch(
+                        target_tool, write_handler.handler, handler_arguments, execution_plan,
+                        recovery, self._ports.checkpoint, journal_writer,
+                    )
                     if isinstance(mutation, dict):
                         mutation["outcome"] = _domain_write_receipt(result)
         result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
@@ -6648,6 +6574,7 @@ class AgentApprovalTransactionService:
         core_call_audits: list[dict[str, Any]] = []
         failure_layer = "external_mcp_transaction"
         handler_started = False
+        transaction_plan = None
         capture_started = False
         checkpoint: dict[str, Any] | None = None
         recovery: dict[str, Any] | None = None
@@ -6697,19 +6624,21 @@ class AgentApprovalTransactionService:
                         checkpoint = None
                         checkpoint_skip_receipt = unity_undo_receipt()
                     else:
-                        recovery = self._start_apply_recovery(
-                            {
-                                "id": operation_id,
-                                "executionId": execution_id,
-                                "operationId": operation_id,
-                                "targetTool": target_tool,
-                                "riskLevel": (prepared["riskLevel"] if target_tool == "vrcforge_execute_transaction"
-                                              else str(write_handler.risk_level or "")),
-                                "executionTarget": arguments.get("executionTarget"),
-                            },
-                            arguments,
-                            checkpoint,
-                        )
+                        owner = {
+                            "id": operation_id, "executionId": execution_id, "operationId": operation_id,
+                            "targetTool": target_tool, "executionTarget": arguments.get("executionTarget"),
+                            "riskLevel": (prepared["riskLevel"] if target_tool == groups.NAME
+                                          else str(write_handler.risk_level or "")),
+                        }
+                        if target_tool == groups.NAME:
+                            transaction_plan, recovery, verification_baseline = transaction_dispatch.register(
+                                owner, arguments, checkpoint, frozen_execution_plan,
+                                validate_approved_unity_execution_plan, create_approved_unity_execution_plan,
+                                self._start_apply_recovery, self._ports.checkpoint.release_checkpoint,
+                                external=True, verify=write_handler.verification_prepare_handler,
+                            )
+                        else:
+                            recovery = self._start_apply_recovery(owner, arguments, checkpoint)
             if checkpoint_policy is not None and (arguments.get("preview") is not True or not write_handler.effect_declared):
                 checkpoint_skip_receipt = {
                     "checkpointSkipped": True,
@@ -6722,12 +6651,10 @@ class AgentApprovalTransactionService:
                     **checkpoint_policy,
                     **checkpoint_skip_receipt,
                 })
-            if write_handler.verification_prepare_handler is not None:
+            if transaction_plan is None and write_handler.verification_prepare_handler is not None:
                 failure_layer = "completion_verification_baseline"
-                verification_arguments = dict(arguments)
-                verification_arguments.pop("_vrcforge_approved_execution", None)
-                verification_baseline = ensure_dict(
-                    write_handler.verification_prepare_handler(verification_arguments)
+                verification_baseline = transaction_dispatch.verify_before_write(
+                    write_handler.verification_prepare_handler, arguments,
                 )
 
             failure_layer = "external_mcp_write_execution"
@@ -6741,6 +6668,7 @@ class AgentApprovalTransactionService:
                     arguments,
                     frozen_execution_plan,
                     recovery=recovery,
+                    **({"execution_plan": transaction_plan} if transaction_plan is not None else {}),
                 )
             source_tool_result = result
             capture_started = True
@@ -6976,7 +6904,8 @@ class AgentApprovalTransactionService:
             exception_text = str(exc)
             legacy_exception_details = external_exception_details(exc)
             exception_raw_result = external_exception_raw_result(legacy_exception_details)
-            if not capture_started and should_record_write_return_on_error(checkpoint, checkpoint_skip_receipt, started=handler_started):
+            if (not capture_started and (target_tool != groups.NAME or handler_started)
+                    and should_record_write_return_on_error(checkpoint, checkpoint_skip_receipt, started=handler_started)):
                 checkpoint = self._record_write_return(
                     checkpoint, exception_raw_result, recovery,
                     undo_ctx={"skip_receipt": checkpoint_skip_receipt, "target_tool": target_tool,

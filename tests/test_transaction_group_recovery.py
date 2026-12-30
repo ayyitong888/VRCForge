@@ -11,6 +11,9 @@ from unity_mcp_core_client import UnityMcpCoreClient
 
 
 def _lost(group, monkeypatch):
+    monkeypatch.setattr(UnityMcpCoreClient, "core_info", lambda self: {
+        "projectPath": str(group["project"]), "projectId": "project", "instanceId": "first",
+    })
     seen = []
     def disconnect(name, params, plan):
         execution = current_approved_unity_execution()

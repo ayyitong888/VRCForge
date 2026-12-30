@@ -30,7 +30,7 @@ def test_default_budget_ignores_old_count_and_keeps_existing_size_setting(tmp_pa
     assert all(path.exists() for path in paths)
 
 
-def test_explicit_selection_may_delete_an_archive_referenced_by_an_unsettled_recovery(tmp_path):
+def test_explicit_selection_must_wait_for_recovery_to_settle(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     service = gateway.checkpoint_recovery
     path, unselected = make_archives(gateway, 2)
@@ -39,10 +39,13 @@ def test_explicit_selection_may_delete_an_archive_referenced_by_an_unsettled_rec
     assert archive["protected"] is True
 
     result = service.delete_checkpoint_archives([path.stem])
-    assert result["deletedCount"] == 1
-    assert result["deletedReferencedCheckpointIds"] == [path.stem]
-    assert not path.exists() and unselected.exists()
+    assert result["deletedCount"] == 0
+    assert result["deletedReferencedCheckpointIds"] == []
+    assert path.exists() and unselected.exists()
     assert service._active_apply_recoveries()[0]["id"] == "incident"
+    service._append_apply_recovery_entry({"id": "incident", "status": "resolved"})
+    assert service.delete_checkpoint_archives([path.stem])["deletedCount"] == 1
+    assert not path.exists() and unselected.exists()
 
 
 def test_auto_cleanup_history_keeps_every_deleted_id_outside_the_general_audit(tmp_path):
