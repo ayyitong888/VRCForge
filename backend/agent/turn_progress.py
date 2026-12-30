@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import re
 import sys
-from urllib.parse import urlsplit
-from credential_redaction import redact_persistence_text
 import time
-from typing import Any
-from backend.agent import observe as runtime_observation
+from dataclasses import dataclass, field
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from credential_redaction import redact_persistence_text
+from backend.agent import events as runtime_events, observe as runtime_observation
+from backend.common.values import ensure_dict, summarize_text, utc_now_iso
+from backend.tasks import goal_recovery
 
 
 def tool_targets(arguments):
@@ -160,3 +164,131 @@ def timeline_publisher(
     from backend.diagnostics.request_details import bind_visible_timeline
     bind_visible_timeline(append_timeline_event if visible else None)
     return append_timeline_event
+
+
+def start_turn(*, state, runs, notify, identity, session_id, turn_id, client_turn_id,
+               agent_name, project_root, params, goal_delivery_id, read_only, attachment_count):
+    """Open the runtime ledger before the first visible status."""
+    state.set_stream_context(
+        {
+            **identity,
+            "sessionId": session_id,
+            "turnId": turn_id,
+            "clientTurnId": client_turn_id,
+        }
+    )
+    started = runs.append(
+        {
+            "event": "runtime_turn_started",
+            **identity,
+            "status": "running",
+            "agent": agent_name,
+            "sessionId": session_id,
+            "turnId": turn_id,
+            "clientTurnId": client_turn_id,
+            **goal_recovery.run_identity(params, goal_delivery_id, read_only=read_only),
+            "attachmentCount": attachment_count,
+            "provider": params.get("provider") or "",
+            "providerLabel": params.get("providerLabel") or params.get("provider_label") or "",
+            "model": params.get("model") or "",
+            "projectRoot": project_root,
+            "computerUseVisualTheme": str(params.get("_computerUseVisualTheme") or "light"),
+            "computerUseVisualAccent": runs.normalize_visual_accent(
+                params.get("_computerUseVisualAccent")
+            ),
+        }
+    )
+
+    params["_runtimeTurnStarted"] = True
+    runtime_events.emit_runtime_status(
+        state, notify, "preparing",
+        session_id=session_id,
+        turn_id=turn_id,
+        client_turn_id=client_turn_id,
+        started_at=str(started.get("startedAt") or ""),
+    )
+    return started
+
+
+@dataclass(kw_only=True)
+class TurnProgress:
+    """Publish status and timeline changes for one admitted turn."""
+    state: Any
+    notify: Callable
+    session_id: str
+    turn_id: str
+    client_turn_id: str
+    timeline: list[dict[str, Any]]
+    append_event: Callable
+    context_usage: dict[str, Any]
+    retry_id: str = ""
+    published_model_ids: set[str] = field(default_factory=set)
+    last_usage_snapshot: dict[str, Any] = field(default_factory=dict)
+    usage_snapshot_sequence: int = 0
+
+    def _status(self, phase, **details):
+        runtime_events.emit_runtime_status(
+            self.state, self.notify, phase,
+            session_id=self.session_id, turn_id=self.turn_id, client_turn_id=self.client_turn_id, **details,
+        )
+
+    def running_tool(self, tool):
+        self._status("running_tool", running_tool=tool)
+
+    def publish_retry(self, retry):
+        self.retry_id = self.retry_id or f"retry-{len(self.timeline)}"
+        self._status("waiting_for_model", provider_retry=retry)
+        if not retry.get("terminal"):
+            self.append_event(
+                "phase", phase="provider_retry", action_id=self.retry_id, status="retrying",
+                label=str(retry.get("reason") or ""), summary=str(retry["attempt"]),
+            )
+
+    def finish_retry(self, native_turn, plan):
+        if self.retry_id:
+            if not native_turn.cancelled():
+                failed = plan.get("plannerFailed") or plan.get("hardError") or plan.get("plannerFailure")
+                self.append_event("phase", phase="provider_retry", action_id=self.retry_id,
+                                  status="failed" if failed else "recovered")
+            self.retry_id = ""
+
+    def publish_model_messages(self, messages, *, final_status="done"):
+        for event in runtime_events.unpublished_model_events(messages, self.published_model_ids, final_status=final_status):
+            self.append_event(**event)
+
+    def publish_context_usage(self) -> None:
+        context_usage = self.context_usage
+        snapshot = {key: context_usage[key] for key in (
+            "provider", "model", "contextLimit", "workBudgetTokens", "windowId",
+            "lastInputTokens", "lastUsageExact", "peakInputTokens", "cumulativeInputTokens", "exact",
+            "cacheReadTokens", "cacheUsageComplete", "cacheUsageRequestCount", "requestCount", "cacheStats",
+        ) if key in context_usage}
+        if snapshot == self.last_usage_snapshot:
+            return
+        self.last_usage_snapshot = snapshot
+        self.usage_snapshot_sequence += 1
+        self._status("", context_usage={
+            **snapshot, "snapshotSequence": self.usage_snapshot_sequence, "updatedAt": utc_now_iso(),
+        })
+
+
+def record_vision_step(steps, vision_payload):
+    """Vision usage belongs to its own step, outside the conversation window."""
+    steps.append(
+        {
+            "index": 0,
+            "kind": "vision",
+            "tool": "vision_analysis",
+            "summary": summarize_text(str(vision_payload.get("text") or vision_payload.get("notice") or ""), 240),
+            "status": vision_payload.get("status") or "",
+            "provider": vision_payload.get("provider") or "",
+            "providerLabel": vision_payload.get("providerLabel") or "",
+            "model": vision_payload.get("model") or "",
+            "source": vision_payload.get("source") or "",
+            "usage": ensure_dict(vision_payload.get("usage")),
+            "imageCount": vision_payload.get("imageCount") or 0,
+            "errorType": vision_payload.get("errorType") or "",
+            "retryable": bool(vision_payload.get("retryable")),
+            "retainImages": bool(vision_payload.get("retainImages")),
+        }
+    )

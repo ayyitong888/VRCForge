@@ -7,7 +7,7 @@ from functools import partial
 from typing import Any, Callable, Mapping
 
 from backend.common.values import ensure_dict
-from backend.compaction import legacy, native
+from backend.compaction import budget, handoff, legacy, native
 from backend.compaction.summary import RuntimePlannerCompactor
 from backend.context import instructions as context_instructions
 from backend.context import native as native_context
@@ -216,3 +216,97 @@ class LegacyCompaction(legacy.LegacyBudget):
 
     def compact(self, **options):
         return _complete(self.propose(available=self.compactor is not None, **options), self.compactor)
+
+
+@dataclass(kw_only=True)
+class TurnWindow:
+    """One turn's model window. Executed steps stay in the unabridged journal."""
+    history: list[dict[str, Any]]
+    loop_state: list[dict[str, Any]]
+    context_usage: dict[str, Any]
+    timeline: list[dict[str, Any]]
+    message: str
+    params: dict[str, Any]
+    observe: dict[str, Any]
+    native_binding: Any
+    result: dict[str, Any] | None = None
+    attempted: bool = False
+    compacted_steps: int = 0
+    usage_checkpoint: dict[str, Any] | None = None
+
+    def adopt_handoff(self, planner, exposure_layer, manual_pressure_send):
+        if self.native_binding or not any(model_handoff_payload(row) is not None for row in self.history):
+            return None
+        self.history, adoption, blocked = planner.legacy_compaction.compact(
+            message=self.message, params=self.params, observe=self.observe, history=self.history, loop_state=[],
+            context_usage=self.context_usage, runtime_exposure_layer=exposure_layer, adopt_handoff=True,
+        )
+        if adoption and adoption.get("pressure"):
+            self.attempted = True
+            self.result = adoption
+            if not blocked and not manual_pressure_send:
+                return budget.context_pressure_pause_plan()
+        if blocked:
+            self.result = adoption
+            return {
+                "businessStatus": {
+                    "code": "context_compaction_required",
+                    "message": "VRCForge kept the handoff and paused before sending it. A model with a larger "
+                               "verified context window can continue from it.",
+                },
+                "planner": "runtime",
+                "shellNeeded": False,
+                "nextStep": "context_compaction_required",
+            }
+        return None
+
+    def compact(self, planner, compaction_observe, *, exposure_layer, rejected_input_tokens,
+                turn_recovery, native_turn, on_context_compaction):
+        usage_before_compaction = dict(self.context_usage)
+        self.history, compacted, blocked = planner.legacy_compaction.compact(
+            message=self.message, params=self.params,
+            observe={**compaction_observe, "_handoffLastPublicReply": next(
+                (text for event in reversed(self.timeline) if event.get("kind") == "assistant"
+                 and isinstance(text := ensure_dict(event.get("payload")).get("summary"), str)), None,
+            )},
+            history=self.history, loop_state=self.loop_state[self.compacted_steps:], context_usage=self.context_usage,
+            attempt_compaction=not self.attempted or rejected_input_tokens is not None,
+            runtime_exposure_layer=exposure_layer, rejected_input_tokens=rejected_input_tokens,
+            on_context_compaction=on_context_compaction,
+        )
+        if compacted is not None:
+            self.attempted = (
+                not compacted.get("applied") or compacted.get("afterTokens", 0) >= compacted["triggerTokens"]
+            )
+            if compacted.get("applied"):
+                self.compacted_steps += int(compacted.get("compactedLoopStepCount") or 0)
+                if compacted.get("recovery"):
+                    recovery = [turn_recovery.retain_compaction_recovery_catalog(native_turn.recovery_index())]
+                    self.observe["compactionRecoveryInformation"] = recovery
+                    compaction_observe["compactionRecoveryInformation"] = recovery
+                if self.usage_checkpoint is None:
+                    self.usage_checkpoint = usage_before_compaction
+                self.result = compacted
+            elif self.result is None or not self.result.get("applied"):
+                self.result = compacted
+            elif blocked:
+                self.result = {**self.result, "blocked": True}
+        return compacted, blocked
+
+    def discard_for_cancel(self) -> None:
+        if self.native_binding:
+            # Native compaction has already committed.
+            return
+        if self.usage_checkpoint is not None:
+            # Cancellation restores the prompt window, never already billed
+            # compaction requests (including attempts with unknown usage).
+            for key in ("lastInputTokens", "lastOutputTokens", "lastTotalTokens",
+                        "peakInputTokens", "peakTotalTokens", "lastPromptCharacterCount",
+                        "lastPromptEstimatedTokens", "lastUsageExact", "preCompactionPeakInputTokens",
+                        "compactionCount", "windowId"):
+                if key in self.usage_checkpoint:
+                    self.context_usage[key] = self.usage_checkpoint[key]
+                else:
+                    self.context_usage.pop(key, None)
+        if self.result is not None:
+            self.result = handoff.runtime_compaction_cancelled_view(self.result)

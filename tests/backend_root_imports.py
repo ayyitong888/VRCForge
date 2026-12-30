@@ -37,7 +37,7 @@ ROOT_IMPORTS = {
         "agent_runtime_skill_executor", "agent_runtime_turn_identity", "agent_subagent_runtime",
         "agent_task_loop", "agent_tool_result_contract", "agent_tool_result_reader", "agent_tool_wait",
         "agent_visual_capture_evidence", "background_goal_runtime", "chat_attachment_vault",
-        "chat_display_projection", "checkpoint_unity_evidence", "checkpoint_user_policy",
+        "chat_display_projection", "checkpoint_unity_evidence",
         "context_compaction", "external_tool_result_contract", "stage1_atomic_writes", "sub_agent_delegate",
         "tool_effect",
     },

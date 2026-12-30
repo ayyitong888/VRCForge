@@ -1,0 +1,148 @@
+"""Assemble turn observations and retry a rejected legacy planning request."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from backend.agent import failures as planner_failures
+from backend.common.values import ensure_dict, summarize_text
+from backend.context import knowledge
+from backend.tasks import questions as question_tasks
+
+
+def add_task_context(
+    observe, task_loop, checkpoint_choice, approvals, questions,
+    continuation, prior_question_answers, visual_feedback,
+):
+    observe["checkpointChoice"] = {
+        "mode": checkpoint_choice.get("mode", "require") if checkpoint_choice else "require"
+    }
+    # Host-owned current scope, including activation/exit and approval resume.
+    task_loop.reconcile_shell_approvals(approvals.shell_completion_outcomes)
+    task_scope = task_loop.planner_projection()
+    observe["skillPolicy"] = task_scope["skillPolicy"]
+    observe["skillContext"] = task_scope["skillContext"]
+    if continuation.get("source") == "question_answered":
+        observe["questionTask"] = {
+            "objective": str(continuation.get("previousObjective") or task_loop.objective),
+            "priorAnswers": prior_question_answers,
+            "unmetActions": task_loop.pending_obligations(),
+        }
+    if visual_feedback or observe.get("questionTask"):
+        observe["questionTask"] = {
+            **ensure_dict(observe.get("questionTask")),
+            "openVisualFeedback": questions.model_visual_feedback(visual_feedback),
+        }
+    # Budget enforcement and the terminal user notice belong to the host.
+    observe.pop("modelTurnBudget", None)
+
+
+def add_native_questions(observe, questions, scope, binding, child_read_only, turn_goals):
+    observe["skippedNativeQuestions"] = questions.skipped_native_questions(
+        session_id=scope.session_id, project_root=scope.project_root, binding=binding,
+    )
+    if not child_read_only:
+        observe["pendingQuestions"] = question_tasks.pending_question_context(
+            questions, scope.session_id, scope.project_root,
+        )
+        observe["outstandingGoalChecks"] = turn_goals()[1]
+
+
+@dataclass
+class KnowledgeCursor:
+    """Remember the context delivered for the current task and the last observed step."""
+
+    focus: tuple | None = None
+    step_count: int = 0
+    related: dict = field(default_factory=dict)
+    blocker: dict | None = None
+
+    def observe(
+        self, observation, latest_feedback, steps, human_input, resumed_write_id,
+        scope, sessions, project_knowledge, resolve_knowledge, stop,
+    ) -> bool:
+        investigation, live_todos, owner, questions, focus = knowledge.todo_knowledge_focus(
+            latest_feedback, observation["activeTodo"], steps, human_input,
+        )
+        observation["investigationContext"] = investigation
+        intent = focus[0]
+        fresh_steps = knowledge.fresh_knowledge_steps(steps[self.step_count:], resumed_write_id)
+        if intent or questions or fresh_steps or self.related:
+            target = [focus[1], [view.get("targetRefs", []) for view in questions]]
+            prior = self.related if focus == self.focus else {}
+            stored = sessions.todo_knowledge_source(scope.session_id, scope.project_root, live_todos, owner)
+            if stored.get("target") == target:
+                prior = {**prior, "sources": stored["sources"]}
+            related, blocker = resolve_knowledge(
+                project_knowledge(scope.project_root), intent, questions, fresh_steps,
+                prior, self.blocker if focus == self.focus else None,
+            )
+            delivered = {"target": target, "sources": related["sources"]}
+            if owner and related["sources"] and stored != delivered:
+                sessions.todo_knowledge_source(
+                    scope.session_id, scope.project_root, live_todos, owner, delivered=delivered,
+                )
+            self.related, self.blocker = related, blocker
+            if stop.take():
+                return False
+        self.focus, self.step_count = focus, len(steps)
+        if self.related:
+            observation["relatedContext"] = self.related
+        return True
+
+
+def add_recoveries(observe, scope, task_loop, approvals, recovery, unresolved_completion_outcomes):
+    settled = approvals.consume_settled_recovery_notices(
+        project_root=scope.project_root, session_id=scope.session_id,
+    )
+    if settled:
+        observe["settledRecoveries"] = settled
+        for notice in settled:
+            if resolved := task_loop.reconcile_write_notice(notice):
+                action_id, current_outcome = resolved
+                if action_id in unresolved_completion_outcomes:
+                    unresolved_completion_outcomes[action_id] = current_outcome
+    if scope.project_root:
+        project_recoveries = recovery.active_project_recovery_summary(
+            project_root=scope.project_root, session_id=scope.session_id, limit=5,
+        )
+        if project_recoveries:
+            observe["projectRecoveries"] = project_recoveries
+
+
+def plan_with_overflow_retry(request_plan, observe, native_turn, compact_history, publish_context_usage):
+    """Retry once against the history and prompt window updated by compaction."""
+    retry = None
+    while True:
+        plan = request_plan(retry)
+        rejected = plan.pop("_legacyOverflowRetry", None)
+        if not rejected or retry is not None or native_turn.cancelled():
+            return plan
+        compacted, blocked = compact_history(observe, rejected_input_tokens=rejected[0])
+        if native_turn.cancelled():
+            return plan
+        if compacted and (not compacted.get("applied") or blocked):
+            return planner_failures.blocked_compaction_plan(
+                compacted, phase=plan["plannerFailure"]["phase"], planner_label=plan.get("plannerLabel", ""),
+            )
+        if not compacted:
+            return plan
+        publish_context_usage()
+        retry = rejected
+
+
+def publish_truncation_notices(native_turn, task_loop, finished_native_calls, tool_call_trace, append_timeline_event):
+    for issue in native_turn.output_truncation.notices:
+        call_id = str(issue.get("id") or "")
+        trace = None
+        if call_id not in finished_native_calls:
+            trace = tool_call_trace(issue["name"], call_id=call_id, ordinal=task_loop.model_turns_used or None)
+            trace.update(endedAt=trace["startedAt"], dispatchStarted=False)
+        append_timeline_event(
+            "tool_result", label=issue["name"], tool=issue["name"], status=issue.get("status", "not_executed"),
+            call_trace=trace,
+            summary=(
+                f"工具：{summarize_text(issue['name'], 80)}；参数：{summarize_text(issue['arguments'], 400)}；"
+                f"原因：{summarize_text(issue['reason'], 180)}建议：{summarize_text(issue['suggestion'], 180)}"
+            ),
+        )
+    native_turn.output_truncation.notices.clear()

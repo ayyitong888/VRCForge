@@ -1,4 +1,4 @@
-"""Buffer and settle independent native reads in their original call order."""
+"""Buffer native reads in call order and retain turn-scoped result pages."""
 from __future__ import annotations
 
 import contextvars
@@ -9,7 +9,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from agent_memory_tools import MEMORY_TOOL_NAMES
-from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool
+from agent_tool_result_reader import (
+    TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool,
+    result_continuation, retain_model_information,
+)
+from backend.context import assembly as context_assembly, observations as planner_observations
 from backend.common.values import ensure_dict, utc_now_iso
 from backend.diagnostics.dispatch_timing import dispatch_clock, tool_interval
 from backend.compaction.inspection_scope import inspection_request
@@ -32,6 +36,136 @@ def result_context(session_id, turn_id, project_root, steps, tool_results, recov
         archive_lookup=recovery.read_archive if native_binding else None,
         receipt_lookup=recovery.current_history_receipts,
     )
+
+
+@dataclass(frozen=True)
+class TurnResultPages:
+    """Retain raw and projected pages in the same turn and project scope."""
+
+    session_id: str
+    turn_id: str
+    project_root: str
+
+    def retain_result(self, step, loop_state):
+        retained_result = result_continuation(
+            self.session_id, self.turn_id, self.project_root, step, planner_observations.sanitize_planner_observation_text,
+        )
+        if retained_result:
+            step["resultRead"] = retained_result
+            if loop_state:
+                loop_state[-1]["resultRead"] = retained_result
+        return retained_result
+
+    def retain_projection(
+        self, step, observation, planner, task_loop, planned_definition, outcome,
+        *, activation_text, native_binding, retained_read,
+    ):
+        # Both planner paths receive the complete model projection even if
+        # the raw result is ineligible for paging.
+        model_information = retain_model_information(
+            self.session_id, self.turn_id, self.project_root, step,
+            {
+                "text": activation_text if activation_text is not None else
+                    context_assembly.complete_model_information(
+                        planner.projection, observation, native_contract=bool(native_binding),
+                    ),
+                "sourceCompleteness": planner_observations.model_source_completeness(observation),
+            },
+            planner_observations.sanitize_planner_observation_text,
+            brief_read=(
+                retained_read and planned_definition.effective_effect is ToolEffect.READ
+                and outcome.get("status") == "ok" and planner.catalog_view.allows(RESULT_READER_TOOL)
+                and not task_loop.skill_policy_block_reason(RESULT_READER_TOOL)
+            ),
+        )
+        step.update(model_information)
+        observation.update(model_information)
+
+    def retain_scan(
+        self, step, observation, tool_results, execution_arguments, scan_generation, private_material_scan_result,
+    ):
+        step_tool = step["tool"]
+        snapshot_step = step
+        private_result_read: dict[str, Any] = {}
+        if step_tool == "vrcforge_scan_materials" and private_material_scan_result is not None:
+            snapshot_step = {**step, "result": private_material_scan_result}
+            private_result_read = result_continuation(
+                self.session_id, self.turn_id, self.project_root, snapshot_step,
+                planner_observations.sanitize_planner_observation_text,
+            )
+            if private_result_read:
+                snapshot_step["resultRead"] = private_result_read
+        try:
+            scan_snapshot = tool_results.scan_store.capture(
+                self.session_id, self.turn_id, self.project_root, snapshot_step, execution_arguments,
+                expected_generation=scan_generation,
+            )
+        except (OSError, ValueError) as exc:
+            # A failed local capture must not discard a successful read.
+            # It grants no durable freshness or cross-turn authority.
+            scan_snapshot = {
+                "persisted": False, "scope": "current_turn", "freshness": "unverified",
+                "storageError": type(exc).__name__,
+                "scanScope": {"tool": step_tool, "dependencyCoverage": "unverified"},
+            }
+        step["scanSnapshot"] = scan_snapshot
+        observation["scanSnapshot"] = scan_snapshot
+        if step_tool == "vrcforge_scan_materials" and private_result_read:
+            _publish_material_page(step, observation, private_result_read, scan_snapshot)
+
+
+def _publish_material_page(step, observation, private_result_read, scan_snapshot):
+    public_result = ensure_dict(step.get("result"))
+    paging = ensure_dict(public_result.get("paging"))
+    read_hints = ensure_dict(public_result.get("readHints"))
+    if scan_snapshot.get("persisted") is True:
+        offset = paging.get("offset")
+        returned = paging.get("returned")
+        total = paging.get("total")
+        next_offset = offset + returned if type(offset) is int and type(returned) is int else None
+        paging.pop("nextOffset", None)
+        if (type(next_offset) is int and type(total) is int and 0 <= next_offset < total
+                and isinstance(private_result_read.get("resultRef"), str)):
+            reader_request = {
+                "tool": RESULT_READER_TOOL,
+                "arguments": {
+                    "resultRef": private_result_read["resultRef"],
+                    "jsonPointer": "/index",
+                    "offset": next_offset,
+                    "limit": 20,
+                },
+            }
+            # Keep the exact control envelope at top level for
+            # the bounded scan projection, and adjacent to the
+            # source paging facts for direct tool consumers.
+            paging["nextRequest"] = reader_request
+            public_result["nextRequest"] = reader_request
+            # This owner-generated continuation is retained
+            # verbatim for the model; generic path redaction
+            # must not rewrite its validated JSON pointer.
+            private_result_read = {**private_result_read, "nextRequest": reader_request}
+        else:
+            paging.pop("nextRequest", None)
+            public_result.pop("nextRequest", None)
+        step["resultRead"] = private_result_read
+        observation["resultRead"] = private_result_read
+        read_hints["discovery"] = (
+            "The full index is retained with this result. Follow the exact nextRequest in "
+            "resultContinuation; do not call the source scan for later offsets. "
+            "A stale page identifies when its contents were captured."
+        )
+    else:
+        paging.pop("nextOffset", None)
+        paging.pop("nextRequest", None)
+        public_result.pop("nextRequest", None)
+        read_hints["discovery"] = (
+            "The complete index is unavailable, unverified, or expired for this result. Only the returned "
+            "page is readable; start a fresh scan to obtain more rows."
+        )
+    public_result["paging"] = paging
+    public_result["readHints"] = read_hints
+    step["result"] = public_result
+    observation["result"] = public_result
 
 
 @dataclass

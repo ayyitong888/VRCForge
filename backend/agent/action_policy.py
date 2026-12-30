@@ -6,7 +6,15 @@ from typing import Any, Mapping
 from backend.common.values import ensure_dict, ensure_list
 from agent_task_loop import reportable_pre_mutation_write_failure
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES
-from checkpoint_user_policy import bind_session_checkpoint_skip, bind_checkpoint_skip_for_correction, bind_continued_checkpoint_skip, bind_user_checkpoint_skip, checkpoint_skip_authority_from_policy
+from checkpoint_user_policy import (
+    bind_checkpoint_skip_for_correction,
+    bind_continued_checkpoint_skip,
+    bind_session_checkpoint_skip,
+    bind_user_checkpoint_choice,
+    bind_user_checkpoint_skip,
+    checkpoint_skip_authority_for_context,
+    checkpoint_skip_authority_from_policy,
+)
 
 
 @dataclass
@@ -14,6 +22,80 @@ class TurnCheckpointPolicy:
     authority: dict[str, Any] | None = None
     correction_block_reason: str = ""
     correction_retryable: bool = False
+
+    def restore(self, task_loop, continuation_source, continuation_context, sessions, *, session_id, project_root):
+        if (
+            continuation_source in {
+                "question_answered",
+                "approval_finished",
+                "approval_revision_requested",
+                "shell_finished",
+                "sub_agent_finished",
+            }
+            and task_loop.session_id == session_id
+            and task_loop.project_root == project_root
+        ):
+            self.authority = checkpoint_skip_authority_for_context(
+                continuation_context.get("checkpointSkipAuthority"),
+                {
+                    "taskId": task_loop.task_id,
+                    "sessionId": task_loop.session_id,
+                    "turnId": task_loop.turn_id,
+                    "clientTurnId": task_loop.client_turn_id,
+                    "projectRoot": task_loop.project_root,
+                },
+            )
+        saved_checkpoint_choice = sessions.checkpoint_choice(session_id)
+        if saved_checkpoint_choice and saved_checkpoint_choice.get("mode") == "require":
+            self.authority = None
+
+    def attach_authority(self, seed, checkpoint_user_policy):
+        if checkpoint_user_policy:
+            seed["operationId"] = checkpoint_user_policy["operationId"]
+            seed["checkpointUserPolicy"] = dict(checkpoint_user_policy)
+            if self.authority is None:
+                self.authority = checkpoint_skip_authority_from_policy(
+                    checkpoint_user_policy, seed,
+                )
+        if self.authority is not None:
+            self.authority = checkpoint_skip_authority_for_context(
+                self.authority, seed,
+            )
+            if self.authority is not None:
+                seed["checkpointSkipAuthority"] = dict(self.authority)
+
+    def apply_session_choice(self, plan, params, task_loop, project_root, sessions, audit):
+        """A quoted choice also applies when the reply proposes no write."""
+        setting_choice = plan.get("checkpointChoice")
+        if not isinstance(setting_choice, Mapping):
+            setting_choice = ensure_dict(plan.get("writeParams")).get("checkpointChoice")
+        if not isinstance(setting_choice, Mapping):
+            return
+        owner_source = params.get("_humanUserMessageSource")
+        if not isinstance(owner_source, Mapping):
+            return
+        validated_choice = bind_user_checkpoint_choice(
+            owner_source,
+            setting_choice,
+            session_id=task_loop.session_id,
+            turn_id=task_loop.turn_id,
+            client_turn_id=task_loop.client_turn_id,
+            project_root=project_root,
+        )
+        if validated_choice is None or str(owner_source.get("message") or "") != str(params.get("message") or ""):
+            return
+        sessions.set_checkpoint_choice(
+            task_loop.session_id, validated_choice,
+        )
+        audit.append({
+            "event": "checkpoint_session_choice_changed",
+            "sessionId": task_loop.session_id,
+            "mode": validated_choice["mode"],
+            "sourceQuote": validated_choice["quote"],
+            "source": "user_message",
+        })
+        if validated_choice["mode"] == "require":
+            self.authority = None
 
     def bind(
         self,
