@@ -5,6 +5,7 @@ import json
 import ntpath
 import re
 
+from backend.compaction.batch_history import iter_history
 from outfit_import_planner import IMPORT_PLAN_SCHEMA
 from outfit_import_receipt import package_preview_receipt
 
@@ -125,35 +126,24 @@ def _package_scope(arguments, selected_package):
 
 
 def native_package_preflight_evidence(messages):
-    calls = {}
+    return list(package_preflights(iter_history(messages)).values())
+
+
+def package_preflights(history):
+    """Index the newest verified plan per exact scope by its original receipt coordinates."""
     rows = {}
-    for message in messages:
-        if message.get("role") == "assistant":
-            for call in message.get("tool_calls") or ():
-                fn = call.get("function") or {}
-                try:
-                    arguments = json.loads(fn.get("arguments") or "{}")
-                except (ValueError, TypeError):
-                    continue
-                if not isinstance(arguments, dict):
-                    continue
-                name = arguments.get("tool", fn.get("name"))
-                if name not in _PLAN_TOOLS:
-                    continue
-                if arguments.get("tool"):
-                    arguments = arguments.get("arguments")
-                if not isinstance(arguments, dict) or not isinstance(arguments.get("packagePath"), str):
-                    continue
-                calls[call["id"]] = {key: value for key, value in arguments.items() if isinstance(value, str)}
+    for item in history:
+        if item.not_executed or item.tool not in _PLAN_TOOLS or not item.arguments:
             continue
-        identity = message.get("tool_call_id")
-        if message.get("role") != "tool" or identity not in calls:
+        arguments = {key: value for key, value in item.arguments.items() if isinstance(value, str)}
+        if not arguments.get("packagePath", "").strip():
             continue
-        arguments = calls[identity]
         try:
-            result = json.loads(message.get("content") or "{}")
-            payload = next((parsed for observation in result.get("observations", ())
-                            if (parsed := _owner_preflight(observation)) is not None), None)
+            observation = item.observation
+            status = (observation.get("outcome") or {}).get("status") or observation.get("status")
+            if status != "ok":
+                continue
+            payload = _owner_preflight(observation)
             if payload is None:
                 continue
             preflight, ref = payload
@@ -177,9 +167,10 @@ def native_package_preflight_evidence(messages):
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
         scope = _package_scope({**arguments, "dependencyMode": mode}, selected_package)
-        rows[scope] = {"callId": identity, "packagePreflight": {
+        rows[scope] = item.key, {"callId": item.call_id, **item.selector, "packagePreflight": {
             "scopeKey": scope,
-            "receiptId": identity,
+            "receiptId": item.call_id,
+            **item.selector,
             "ready": ready,
             "blockingIssueCount": count,
             "packageName": ntpath.basename(arguments["packagePath"]),
@@ -189,4 +180,4 @@ def native_package_preflight_evidence(messages):
             **{key: arguments[key] for key in ("selectedPrefab", "baseAvatarName", "targetFolder") if key in arguments},
             **({"resultRef": ref} if isinstance(ref, str) and re.fullmatch(r"result_[0-9a-f]{32}", ref) else {}),
         }}
-    return list(rows.values())
+    return dict(rows.values())

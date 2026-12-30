@@ -5,6 +5,8 @@ from datetime import datetime
 import json
 from typing import Mapping
 
+from backend.compaction.operation_sources import operation_key
+
 
 RUNTIME_READ = "vrcforge_gesture_manager_status"
 _HEADER = "Confirmed capability state (data, supersedes older blockers for the same avatar and capability only): "
@@ -139,16 +141,25 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _original_receipt(receipt_id, row):
+    # Any member identifies the same grouped receipt. The reader takes a single stepId.
+    group = row.get("stepIds")
+    step = row.get("stepId") or (group[0] if isinstance(group, list) and group else None)
+    return {"executionId": receipt_id, **({"stepId": step} if step else {})}
+
+
 def receipt_evidence(observation, receipt_id, object_budget):
     """The summarizer receives whole action objects or the original receipt reference."""
     evidence = {"receiptId": receipt_id, **{
-        key: observation[key] for key in ("kind", "runtimeTool", "actionId", "status", "outcome", "handoffReceipt")
+        key: observation[key] for key in (
+            "stepId", "stepIds", "kind", "runtimeTool", "actionId", "status", "outcome", "handoffReceipt",
+        )
         if observation.get(key) is not None
     }}
     receipt = evidence.get("handoffReceipt")
     if isinstance(receipt, dict) and isinstance(action := receipt.get("nextAction"), dict) and len(_json(action)) > object_budget:
         evidence["handoffReceipt"] = {key: value for key, value in receipt.items() if key != "nextAction"}
-        evidence["originalReceipt"] = {"executionId": receipt_id}
+        evidence["originalReceipt"] = _original_receipt(receipt_id, observation)
     return evidence
 
 
@@ -173,9 +184,12 @@ def handoff_next_action_section(operations, retained_tail, jobs, object_budget, 
     for operation in operations:
         call = operation.get("callId")
         if call and call not in live and isinstance(action := operation.get("nextAction"), dict) and action not in host_queries:
-            pointers[call] = ({"sourceCallId": call, "sourceTool": operation.get("tool"),
-                               "sourceState": operation.get("state"),
-                               "originalReceipt": {"executionId": call}}, action)
+            pointer = {"sourceCallId": call, "sourceTool": operation.get("tool"),
+                       "sourceState": operation.get("state"),
+                       "originalReceipt": _original_receipt(call, operation)}
+            if operation.get("stepIds"):
+                pointer["stepIds"] = operation["stepIds"]
+            pointers[operation_key(operation)] = (pointer, action)
     rows = []
     remaining = section_budget - len(_next_action_section([]))
     for pointer, action in reversed(tuple(pointers.values())):

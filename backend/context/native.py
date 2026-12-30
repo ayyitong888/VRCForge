@@ -564,6 +564,7 @@ def build_native_plan_request(
     # messages/tools payload above.
     request["_requestMetadata"] = request_tool_metadata([*dispatch_tools, *navigation, *dispatchers])
     request["_requestMetadata"]["webSearchAllowed"] = search_allowed
+    request.dispatch_catalog = catalog
     return request, [*dispatch_tools, *dispatchers]
 
 

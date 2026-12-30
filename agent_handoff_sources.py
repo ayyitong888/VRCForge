@@ -1,8 +1,11 @@
 """Bind continuity graph nodes to the records that own their meaning."""
 
+from collections import Counter
 from collections.abc import Mapping
 import ntpath
 from hashlib import sha256
+
+from backend.compaction.operation_sources import correction_pairs, node_identity, operation_key, source_tasks
 
 
 HOST_NODE_OWNERSHIP = {
@@ -16,6 +19,7 @@ HOST_NODE_FIELDS = HOST_NODE_OWNERSHIP | {
     "settledIndexed", "settledPage", "settledIndexVersion", "keyOutputs",
 }
 _OPERATION_HANDLES = ("callId", "id", "jobId", "executionId", "checkpointId", "approvalId")
+_OPERATION_FIELDS = (*_OPERATION_HANDLES, "kind", "tool", "state", "stepId", "stepIds")
 
 
 def handoff_job_status(operations, session_id, project_root):
@@ -82,23 +86,6 @@ def _node_id(prefix, identity):
     return prefix + "-" + sha256(identity.encode("utf-8")).hexdigest()[:32]
 
 
-def _source_tasks(graph):
-    nodes = graph.get("nodes", {})
-    by_call = {}
-    for node_id, node in nodes.items():
-        if node.get("kind") != "task":
-            continue
-        operation = node.get("operationRef")
-        for call_id in (operation.get("callId") if isinstance(operation, Mapping) else None, node.get("correctionOriginCallId"),
-                        node.get("correctionReceiptId"), (node.get("toolTask") or {}).get("callId")):
-            if call_id:
-                by_call[call_id] = node_id
-    for source, relation, target, *_ in graph.get("edges", ()):
-        if relation == "attempt_of" and (call_id := nodes.get(source, {}).get("attemptReceiptId")):
-            by_call.setdefault(call_id, target)
-    return by_call
-
-
 def _tool_states(row):
     """Classify the exact operation and its invocation separately."""
     state = row.get("state")
@@ -153,7 +140,8 @@ def _tool_evidence(row):
 
 def _tool_fields(row):
     return {key: row[key] for key in (
-        "callId", "actionId", "tool", "scopeId", "selectors", "sourceRead", "operationKind",
+        "callId", "stepId", "stepIds", "actionId", "tool", "scopeId", "selectors", "sourceRead", "sourceOrigin",
+        "operationKind",
         "resultRef", "persistenceState", "outcomeStatus", "settlementCallId", "failureReason",
         "executionId", "checkpointId", "jobId",
     ) if row.get(key)}
@@ -188,13 +176,8 @@ def _tool_task(row):
     }
     if (row["state"] in {"awaiting_approval", "executing", "readback_pending", "receipt_pending"}
             and task_state not in {"verified", "failed"}):
-        task.update(status="in_progress", operationRef={key: row[key]
-                    for key in (*_OPERATION_HANDLES, "kind", "tool", "state") if row.get(key)})
+        task.update(status="in_progress", operationRef={key: row[key] for key in _OPERATION_FIELDS if row.get(key)})
     return task
-
-
-def _tool_task_id(row):
-    return _node_id("tool-task", row["scopeId"])
 
 
 def bind_goal_acceptance(graph, records, *, todo_items=None):
@@ -226,21 +209,6 @@ def registered_goal_nodes(task_inputs, bindings):
                             "goalSourceId": source["id"],
                             "evidence": [{"type": "message", "id": source["id"]}]}
             for row in bindings if (source := sources.get(row.get("messageId")))}
-
-
-def _correction_pairs(operations):
-    """Pair an explicit correction with a unique earlier failed action."""
-    seen = {}
-    for row in operations:
-        call_id, action_id = row.get("callId"), row.get("actionId")
-        if not call_id or not action_id:
-            continue
-        candidates = seen.get(row.get("correctsActionId"), {})
-        if len(candidates) == 1 and row.get("outcomeStatus") in {"ok", "failed"}:
-            failure = next(iter(candidates.values()))
-            if failure.get("outcomeStatus") == "failed" and failure["callId"] != call_id:
-                yield failure, row
-        seen.setdefault(action_id, {})[call_id] = row
 
 
 def _correction_task(failure, correction, previous):
@@ -298,7 +266,7 @@ def source_nodes(task_inputs, operations, prior=None, *, live_call_ids=None):
     nodes = {}
     prior = prior or {}
     old_nodes = prior.get("nodes", {})
-    previous_operations = _source_tasks(prior)
+    previous_operations = source_tasks(prior)
     scope_tasks = {proof["scopeId"]: node_id for node_id, node in old_nodes.items()
                    if (proof := node.get("toolTask")) and proof.get("scopeId")}
     for row in task_inputs:
@@ -325,23 +293,31 @@ def source_nodes(task_inputs, operations, prior=None, *, live_call_ids=None):
             nodes[node_id] = {**old, "text": _user_reply_text(
                 question.removeprefix("Referenced question or proposal:\n"), answer)}
     paired_calls = set()
-    for failure, correction in _correction_pairs(operations):
-        failure_call, corrected_call = failure["callId"], correction["callId"]
+    for failure, correction in correction_pairs(operations):
+        failure_call, corrected_call = operation_key(failure), operation_key(correction)
         node_id = (previous_operations.get(failure_call) or previous_operations.get(corrected_call)
-                   or _node_id("correction", failure_call))
+                   or _node_id("correction", node_identity(failure, failure["callId"])))
         previous = nodes.get(node_id, old_nodes.get(node_id, {}))
         nodes[node_id] = _correction_task(failure, correction, previous)
         previous_operations.update({failure_call: node_id, corrected_call: node_id})
         paired_calls.update((failure_call, corrected_call))
+    siblings = Counter((row["callId"], row["scopeId"]) for row in operations
+                       if row.get("stepId") and row.get("scopeId") and not row.get("sourceOrigin"))
     for row in operations:
         kind, identity = row.get("kind"), row.get("id")
-        if (row.get("callId") in paired_calls or kind not in {"execution", "preview", "receipt"}
+        key = operation_key(row)
+        if (key in paired_calls or kind not in {"execution", "preview", "receipt"}
                 or not isinstance(identity, str) or not identity):
             continue
         if _scoped_tool_row(row):
-            old_operation = previous_operations.get(row["callId"])
-            node_id = scope_tasks.setdefault(row["scopeId"], old_operation or _tool_task_id(row))
-            previous_operations[row["callId"]] = node_id
+            scope = row["scopeId"]
+            node_id = previous_operations.get(operation_key(row.get("sourceOrigin") or row))
+            if not node_id and siblings[row["callId"], scope] > 1:
+                node_id = _node_id("tool-task", node_identity(row, scope))
+            if not node_id:
+                node_id = scope_tasks.get(scope) or _node_id("tool-task", scope)
+            scope_tasks[scope] = node_id
+            previous_operations[key] = node_id
             previous = nodes.get(node_id, old_nodes.get(node_id, {}))
             task = _tool_task(row)
             # An unsuccessful repeat does not undo an already verified outcome.
@@ -349,7 +325,7 @@ def source_nodes(task_inputs, operations, prior=None, *, live_call_ids=None):
             if fresh_coverage or task["status"] == "done" or previous.get("toolTask", {}).get("state") != "verified":
                 nodes[node_id] = task
             continue
-        node_id = previous_operations.get(row.get("callId")) or _node_id("operation", f"{kind}:{identity}")
+        node_id = previous_operations.get(key) or _node_id("operation", node_identity(row, f"{kind}:{identity}"))
         state = row.get("state")
         task_state, _ = _tool_states(row)
         if task_state == "failed":
@@ -360,9 +336,9 @@ def source_nodes(task_inputs, operations, prior=None, *, live_call_ids=None):
             state = "done"
         if state == "done" and node_id not in old_nodes and task_state != "verified":
             continue
-        operation = {key: row[key] for key in (*_OPERATION_HANDLES, "kind", "tool", "state") if key in row}
+        operation = {key: row[key] for key in _OPERATION_FIELDS if key in row}
         operation["state"] = state
-        operation = {key: value for key, value in operation.items() if isinstance(value, str)}
+        operation = {key: value for key, value in operation.items() if isinstance(value, str) or key == "stepIds"}
         evidence = [{"type": kind, "id": identity}]
         if row.get("settlementCallId"):
             evidence.append({"type": "receipt", "id": row["settlementCallId"]})
@@ -390,7 +366,7 @@ def source_nodes(task_inputs, operations, prior=None, *, live_call_ids=None):
 
 
 def source_attempt_edits(nodes, operations):
-    task_by_call = _source_tasks({"nodes": nodes})
+    task_by_call = source_tasks({"nodes": nodes})
     scope_tasks = {proof["scopeId"]: node_id for node_id, node in nodes.items()
                    if (proof := node.get("toolTask")) and proof.get("scopeId")}
     attempts = {}
@@ -398,25 +374,26 @@ def source_attempt_edits(nodes, operations):
 
     def add_attempt(row, task_id, status, reason):
         call_id = row["callId"]
-        node_id = _node_id("attempt", call_id)
+        node_id = _node_id("attempt", node_identity(row, call_id))
         evidence = [{"type": "receipt", "id": call_id}]
         if row.get("resultRef"):
             evidence.append({"type": "scan", "id": row["resultRef"]})
         selector = row.get("correctedSelector") or {}
         if selector.get("messageId"):
             evidence.append({"type": "message", "id": selector["messageId"]})
+        scoped = _scoped_tool_row(row) or row.get("stepId") or row.get("stepIds")
         attempts[node_id] = {"kind": "attempt", "status": status, "reason": reason,
                              "text": row.get("tool") or "Tool call", "evidence": evidence,
                              "attemptReceiptId": call_id,
-                             **({"toolAttempt": _tool_fields(row)} if _scoped_tool_row(row) else {}),
+                             **({"toolAttempt": _tool_fields(row)} if scoped else {}),
                              **({"attemptActionId": row["actionId"]} if row.get("actionId") else {}),
                              **({"requestedSelector": selector} if selector else {}),
                              **({"resultPage": row["resultPage"]} if row.get("resultPage") else {})}
         edges.append([node_id, "attempt_of", task_id])
         return node_id
 
-    for failure, correction in _correction_pairs(operations):
-        failed_call, corrected_call = failure["callId"], correction["callId"]
+    for failure, correction in correction_pairs(operations):
+        failed_call, corrected_call = operation_key(failure), operation_key(correction)
         task_id = task_by_call.get(failed_call) or task_by_call.get(corrected_call)
         if not task_id:
             continue
@@ -434,8 +411,8 @@ def source_attempt_edits(nodes, operations):
     for row in operations:
         if _scoped_tool_row(row):
             call_id = row["callId"]
-            task_id = scope_tasks.get(row["scopeId"])
-            attempt_id = _node_id("attempt", call_id)
+            task_id = task_by_call.get(operation_key(row)) or scope_tasks.get(row["scopeId"])
+            attempt_id = _node_id("attempt", node_identity(row, call_id))
             if task_id in nodes and attempt_id not in attempts:
                 task_state, attempt_state = _tool_states(row)
                 attempts[attempt_id] = {
@@ -447,9 +424,9 @@ def source_attempt_edits(nodes, operations):
                 }
                 edges.append([attempt_id, "attempt_of", task_id])
             continue
-        if (row.get("outcomeStatus") == "failed" and row.get("failureReason") and row.get("callId") in task_by_call
-                and _node_id("attempt", row["callId"]) not in attempts):
-            add_attempt(row, task_by_call[row["callId"]], "failure", row["failureReason"])
+        if (row.get("outcomeStatus") == "failed" and row.get("failureReason") and operation_key(row) in task_by_call
+                and _node_id("attempt", node_identity(row, row["callId"])) not in attempts):
+            add_attempt(row, task_by_call[operation_key(row)], "failure", row["failureReason"])
     return {"nodes": attempts, "edges": edges}
 
 

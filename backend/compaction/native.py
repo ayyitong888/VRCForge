@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 from backend.common import values
 from backend.common.values import ensure_dict
 from backend.compaction import handoff as compaction_handoff
+from backend.compaction.batch_history import iter_history
 from backend.compaction.skill_reattachment import boundary_guidance
 from backend.context import budget as context_budget
 from backend.compaction.tool_retention import fit_tools, fresh_inventory, project_inventory, inventory_snapshot
@@ -249,10 +250,7 @@ class NativeBudget:
                             current_context.append(native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX
                                 + json.dumps(scope, ensure_ascii=False, separators=(",", ":"))))
                         break
-            from agent_handoff_operations import (
-                native_handoff_operations,
-                native_handoff_package_selector_archive,
-            )
+            import agent_handoff_operations as operations
             skeleton = copy_native_request(request, {"messages": [*current_context, *runtime_messages]})
             base_tokens = context_budget.native_context_guard(self.current_turn_metadata, self.work_context_budget, skeleton, context_usage=context_usage)["beforeTokens"]
             text_budget = max(0, fit_limit - base_tokens)
@@ -372,6 +370,7 @@ class NativeBudget:
             if on_context_compaction is not None and not force:
                 announced_compaction = True
                 on_context_compaction("started")
+            history = tuple(iter_history(handoff_snapshot["messages"]))
             result = yield tuple(entries), {
                 "trigger": metadata["trigger"], "phase": metadata["phase"],
                 "inputMode": "native",
@@ -382,13 +381,14 @@ class NativeBudget:
                 "hasTodo": has_todo or bool(ensure_dict(request.get("_diagnosticOrigin")).get("hasTodo")),
                 "_recoveryHistory": recovery_entries if recovery_entries != entries else None,
                 "_handoffArchiveIndices": handoff_archive_indices,
-                "_retainedEvidence": compaction_handoff.native_handoff_retained_evidence(snapshot["messages"]),
+                "_retainedEvidence": compaction_handoff.native_handoff_retained_evidence(handoff_snapshot["messages"], history=history),
                 "_handoffTailMessages": [*retained_tail, *current_context],
                 "_priorGuidance": continuation.get("archivedGuidanceReads", ()),
                 "_handoffTaskInputs": blocks["taskInputs"],
                 "_handoffTodo": todo_items,
-                "_outstandingOperations": native_handoff_operations(handoff_snapshot, session_id=native_turn.session_id, current_updates_only=True,
-                                                                   live_call_ids=pending_call_ids, prior_graph=prior_graph),
+                "_outstandingOperations": operations.native_handoff_operations(
+                    handoff_snapshot, session_id=native_turn.session_id, current_updates_only=True,
+                    live_call_ids=pending_call_ids, prior_graph=prior_graph, history=history),
                 "_liveCallIds": pending_call_ids,
                 "_handoffOwnerScope": {"sessionId": native_turn.session_id, "projectRoot": project_root},
                 "_projectMemoryAllowed": not child_read_only,
@@ -414,7 +414,7 @@ class NativeBudget:
                 metadata.update(compaction_handoff.runtime_compaction_failure(result))
                 raise ValueError("empty_summary")
             recovery = normalize_compaction_recovery(result["recovery"]) if "recovery" in result else None
-            package_archive = native_handoff_package_selector_archive(handoff_snapshot)
+            package_archive = operations.native_handoff_package_selector_archive(handoff_snapshot, history=history)
             narrative = result.get("handoffNarrative") is True
             if not narrative:
                 continuation.pop("recentUserExchange", None)
@@ -507,7 +507,8 @@ class NativeBudget:
                 if required_reduction:
                     limit = min(limit, guard["beforeTokens"] - required_reduction)
                 eligible = {} if child_read_only else {n: selected[n] for n in state["availableToolNames"] if n in selected}
-                retained, observation = fit_tools(projected, snapshot, eligible, limit - after_tokens, added, pending_call_ids)
+                retained, observation = fit_tools(projected, snapshot, eligible, limit - after_tokens, added, pending_call_ids,
+                                                  tools=dispatch, catalog=getattr(projected, "dispatch_catalog", None))
                 if observation:
                     current_context.append(observation)
                     dropped.difference_update(name for names in retained.values() for name in names)

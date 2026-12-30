@@ -5,6 +5,7 @@ import re
 from typing import Mapping, Sequence
 from backend.common import values
 from backend.common.values import ensure_dict
+from backend.compaction.batch_history import iter_history
 from backend.context import observations
 from backend.providers.errors import upstream_detail
 from agent_runtime_input import RuntimeInputSource
@@ -37,23 +38,11 @@ def _handoff_task_inputs(entries: Sequence[tuple[RuntimeInputSource, str, object
 
 def _handoff_tool_group(group: list[dict[str, object]]) -> list[dict[str, object]]:
     """The authoritative TODO list is supplied verbatim outside the handoff."""
-    calls = group[0]["tool_calls"]
-    kept = []
-    for call in calls:
-        function = call["function"]
-        name = function["name"]
-        if name == "call_tool":
-            try:
-                requested = json.loads(function["arguments"])
-            except (TypeError, ValueError):
-                requested = {}
-            if isinstance(requested, dict):
-                name = requested.get("tool", name)
-        if not _handoff_excludes_tool(name):
-            kept.append(call)
+    # A mixed batch is a single wire transaction. Keep it intact for exact recovery.
+    ids = {row.call_id for row in iter_history(group[:1]) if not _handoff_excludes_tool(row.tool)}
+    kept = [call for call in group[0]["tool_calls"] if call["id"] in ids]
     if not kept:
         return []
-    ids = {call["id"] for call in kept}
     return [{**group[0], "tool_calls": kept}, *[item for item in group[1:] if item.get("tool_call_id") in ids]]
 
 
@@ -83,65 +72,53 @@ def native_removed_check_entries(group):
                 yield summary, message.get("tool_call_id")
 
 
-def native_handoff_retained_evidence(messages: list[dict[str, object]]) -> list[dict[str, object]]:
-    """Project tool-owned scope and outcome without copying the recent transcript."""
-    from agent_handoff_package_preflight import native_package_preflight_evidence
+def native_handoff_retained_evidence(messages, *, history=None):
+    """Keep each settled result with its own request, including older verified package plans."""
+    from agent_handoff_package_preflight import package_preflights
 
+    history = tuple(iter_history(messages)) if history is None else history
+    preflights = package_preflights(history)
     calls = {}
-    for entry in messages:
-        assistant_text = entry.get("content") if entry.get("role") == "assistant" else None
-        for call in values.ensure_list(entry.get("tool_calls")):
-            function = ensure_dict(call.get("function"))
-            name = str(function.get("name") or "")
-            try:
-                request = ensure_dict(json.loads(str(function.get("arguments") or "{}")))
-            except ValueError:
-                request = {}
-            if name == "call_tool":
-                name = str(request.get("tool") or name)
-                request = ensure_dict(request.get("arguments"))
-            if not name or _handoff_excludes_tool(name):
-                continue
+    narrated = set()
+    for item in history:
+        if not item.call or _handoff_excludes_tool(item.tool):
+            continue
+        if item.key not in calls:
             selectors = {}
-            for key, value in request.items():
+            for key, value in (item.arguments or {}).items():
                 if (len(selectors) < 6 and isinstance(value, str)
                         and re.fullmatch(r"[A-Za-z]+(?:Path|Name|Guid|Id|Package|Prefab|Mode|Target)", key)
                         and not re.search(r"(?:auth|secret|token|session|credential|password|projectPath)", key, re.I)):
                     if ntpath.isabs(value):
                         value = ntpath.basename(value)
                     selectors[key] = observations.sanitize_planner_observation_text(value, 160)
-            row = {"callId": str(call.get("id")), "tool": name, "selectors": selectors}
-            if isinstance(assistant_text, str) and assistant_text.strip():
+            name = item.tool or ensure_dict(item.call.get("function")).get("name")
+            row = {"callId": item.call_id, **item.selector, "tool": name, "selectors": selectors}
+            assistant_text = messages[item.assistant_index].get("content")
+            if item.assistant_index not in narrated and isinstance(assistant_text, str) and assistant_text.strip():
                 row["assistantText"] = assistant_text
-                assistant_text = None  # One narration for the whole parallel call group.
-            calls[str(call.get("id"))] = row
-        if entry.get("role") != "tool" or str(entry.get("tool_call_id")) not in calls:
+                narrated.add(item.assistant_index)
+            calls[item.key] = row
+        row = calls[item.key]
+        if item.pending or item.not_executed:
+            row["status"] = "pending" if item.pending else "not_executed"
             continue
-        row = calls[str(entry["tool_call_id"])]
-        try:
-            result = ensure_dict(json.loads(str(entry.get("content") or "{}")))
-        except ValueError:
-            continue
-        outcomes = []
-        for observation in values.ensure_list(result.get("observations")):
-            item = ensure_dict(observation)
-            outcome = ensure_dict(item.get("outcome"))
-            fields = {key: str(value)[:160] for key, value in {
-                "tool": item.get("runtimeTool"), "actionId": item.get("actionId"),
-                "status": outcome.get("status") or item.get("status"), "persistenceState": outcome.get("persistenceState"),
-                "reason": outcome.get("reason"), "errorCode": outcome.get("errorCode"),
-                "resultRef": ensure_dict(item.get("resultRead")).get("resultRef") or ensure_dict(item.get("result")).get("resultRef"),
-            }.items() if value}
-            if fields:
-                outcomes.append(fields)
-        if outcomes:
-            row["outcomes"] = outcomes[:6]
-        elif isinstance(result.get("status"), str):
-            row["status"] = observations.sanitize_planner_observation_text(result["status"], 80)
-    preflights = {row["callId"]: row for row in native_package_preflight_evidence(messages)}
+        observation = item.observation
+        outcome = ensure_dict(observation.get("outcome"))
+        fields = {key: str(value)[:160] for key, value in {
+            "tool": observation.get("runtimeTool"), "actionId": observation.get("actionId"),
+            "status": outcome.get("status") or observation.get("status"), "persistenceState": outcome.get("persistenceState"),
+            "reason": outcome.get("reason"), "errorCode": outcome.get("errorCode"),
+            "resultRef": ensure_dict(observation.get("resultRead")).get("resultRef")
+                         or ensure_dict(observation.get("result")).get("resultRef"),
+        }.items() if value}
+        if fields and len(row.get("outcomes", ())) < 6:
+            row.setdefault("outcomes", []).append(fields)
+        elif not fields and isinstance(item.receipt.get("status"), str):
+            row["status"] = observations.sanitize_planner_observation_text(item.receipt["status"], 80)
     latest = set(list(calls)[-16:])
-    return [{**row, **preflights.get(call_id, {})} for call_id, row in calls.items()
-            if call_id in latest or call_id in preflights]
+    return [{**row, **preflights.get(key, {})} for key, row in calls.items()
+            if key in latest or key in preflights]
 
 
 def runtime_compaction_failure(result: Mapping[str, object]) -> dict[str, object]:

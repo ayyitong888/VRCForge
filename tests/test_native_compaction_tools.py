@@ -1,5 +1,6 @@
 import json
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -225,6 +226,41 @@ def test_planner_first_response_can_call_without_reload_or_stale_selection(tmp_p
     saved = NativeHistoryStore(tmp_path).load("s", "b")["selections"]
     assert saved == state.internal_tool_selections("s")
     assert {name for group in saved.values() for name in group} == expected | ({"fresh"} if added else set())
+
+
+@pytest.mark.parametrize("shadow_after_summary", [False, True])
+def test_compaction_resolves_aliases_against_the_refreshed_dispatch_catalog(tmp_path, shadow_after_summary):
+    class LiveCatalog(Catalog):
+        shadow = False
+
+        def read(self, layer, **kwargs):
+            base = super().read(layer, **kwargs)
+            tools = [replace(tool, runtime_name="registered_read") if tool.name == "unused" else tool
+                     for tool in base.visible_tools]
+            if self.shadow:
+                # A visible owner in an unselected block still makes the alias ambiguous.
+                tools.append(PlannerTool("other", "Read", "read", "registered_read", block="third", write=False))
+            return replace(base, visible_tools=tuple(tools))
+
+    catalog = LiveCatalog()
+    state, planner, model, turn, compactor = prepare(tmp_path, catalog)
+    # prepare() has one executed "unused" read. This alias is its second use.
+    state.append_native_assistant("s", binding="b", message={
+        "role": "assistant", "content": None, "tool_calls": [{
+            "id": "alias", "type": "function", "function": {"name": "call_tool",
+            "arguments": json.dumps({"tool": "registered_read", "arguments": {}})}}]})
+    state.settle_native_call("s", binding="b", call_id="alias", content='{"status":"ok"}')
+    compactor.hook = lambda: setattr(catalog, "shadow", shadow_after_summary)
+    with planner.turn_scope.bind({}):
+        planner.begin_catalog_dispatch("execution", True, queued=False)
+        planner.plan_agent_turn("Continue checking", {
+            "_internalToolBlocks": sorted(state.internal_tool_blocks("s")),
+            "_internalToolSelections": state.internal_tool_selections("s"),
+        }, {}, native_turn=turn, exposure_layer="execution")
+    assert turn.compaction["applied"]
+    expected = ["inspect"] if shadow_after_summary else ["inspect", "unused"]
+    assert state.internal_tool_selections("s")["first"] == expected
+    assert ("unused" in retained_tool_definitions(model.requests[0]["messages"])) is not shadow_after_summary
 
 
 def test_manual_compaction_uses_new_selection_and_current_planning_catalog(tmp_path):

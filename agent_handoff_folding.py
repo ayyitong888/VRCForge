@@ -209,18 +209,19 @@ def pack_native_handoff(summary: str, archive: dict, *, character_budget: int = 
         if key in settled:
             status = node["status"]
             previous_status, ref = lines.get(key, (None, f"operation:{key}"))
-            changed_correction = False
-            if node.get("correctionReceiptId") and ref in archive:
+            changed_evidence = False
+            # A completed preflight stays "done" even when its new result blocks import.
+            if (node.get("correctionReceiptId") or node.get("packagePreflight")) and ref in archive:
                 previous_node = archived_operation(archive, key, ref)
-                changed_correction = any(previous_node.get(field) != node.get(field)
-                                         for field in ("correctionReceiptId", "correctionResult"))
-            if node.get("settledIndexed") != status or changed_correction:
+                changed_evidence = any(previous_node.get(field) != node.get(field)
+                                       for field in ("correctionReceiptId", "correctionResult", "packagePreflight"))
+            if node.get("settledIndexed") != status or changed_evidence:
                 archived_count = len(archive)
-                if ref not in archive or previous_status != status or changed_correction:
+                if ref not in archive or previous_status != status or changed_evidence:
                     ref = _store(archive, f"operation:{key}", {"id": key, "node": node, "edges": linked[key]})
                 # A replay can surface the same receipt after it has dropped
                 # out of the visible window. Keep its existing page and order.
-                if changed_correction or (previous_status != status and (previous_status is not None or len(archive) != archived_count)):
+                if changed_evidence or (previous_status != status and (previous_status is not None or len(archive) != archived_count)):
                     lines.pop(key, None)
                     lines[key] = (status, ref)
             if key not in protected:

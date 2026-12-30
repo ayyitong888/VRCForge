@@ -14,6 +14,7 @@ from typing import Any, Callable, Collection, Mapping, Sequence
 
 from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, avatar_descriptor_binding_facts, extract_receipt_facts
 from backend.compaction import completion_facts
+from backend.compaction.batch_history import history_object, iter_history
 from backend.compaction.scene_receipt_facts import current_receipt_facts, matches_project, receipt_text
 from backend.providers import errors as provider_errors
 from backend.providers.request_context import DispatchAttempts
@@ -264,13 +265,9 @@ def _handoff_native_transaction(text: str, *, archive_id: str = "") -> list[dict
         if item.get("role") == "assistant" and isinstance(item.get("tool_calls"), list):
             for call in item["tool_calls"]:
                 function = call.get("function") if isinstance(call, dict) else None
-                if not isinstance(function, dict) or not isinstance(function.get("arguments"), str):
+                if not isinstance(function, dict):
                     continue
-                try:
-                    arguments = json.loads(function["arguments"])
-                except ValueError:
-                    continue
-                if isinstance(arguments, dict):
+                if (arguments := history_object(function.get("arguments"))) is not None:
                     function["arguments"] = arguments
                     name = arguments.get("tool") if function.get("name") == "call_tool" else function.get("name")
                     if (isinstance(name, str) and name.removeprefix("vrcforge_") in {
@@ -679,19 +676,30 @@ def _structured_observation(observation: Mapping[str, Any]) -> tuple[dict[str, A
     return None, text if isinstance(text, str) else ""
 
 
-def _receipt_arguments(transaction: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    requests = {}
-    for row in transaction:
-        calls = row.get("tool_calls")
-        for call in calls if isinstance(calls, list) else ():
-            if not isinstance(call, dict) or not isinstance(call.get("id"), str):
-                continue
-            function = call.get("function")
-            arguments = function.get("arguments") if isinstance(function, dict) else None
-            if isinstance(arguments, dict):
-                requests[call["id"]] = (arguments.get("arguments", arguments)
-                                        if function.get("name") in {"call_tool", "vrcforge_call_tool"} else arguments)
-    return requests
+def _narrative_receipts(transaction):
+    """Share the same request projection for historical and retained receipts."""
+    seen = set()
+    for row in iter_history(transaction):
+        if row.pending or not (row.observation or row.batch or row.not_executed):
+            continue
+        observation = row.observation or row.selector or row.receipt
+        receipt = completion_facts.receipt_evidence(observation, row.call_id, _HANDOFF_OBSERVATION_EXCERPT_CHARS)
+        if row.batch and row.call_id not in seen:
+            seen.add(row.call_id)
+            common = {key: value for key, value in row.envelope.items() if key != "steps"}
+            if common:
+                receipt["batchArguments"] = common
+        if row.not_executed:
+            receipt["status"] = "not_executed"
+        if row.batch and not row.request_steps:
+            receipt["requestUnresolved"] = True
+            receipt["originalReceipt"] = {"executionId": row.call_id}
+        elif row.request_steps and (row.arguments is None or row.not_executed):
+            # Keep a write group intact. A reference describes a request, never a resolved value.
+            receipt["requestedSteps"] = list(row.request_steps)
+        elif row.arguments:
+            receipt["arguments"] = row.arguments
+        yield observation, receipt
 
 
 def _narrative_source(entry: dict[str, Any]) -> dict[str, Any] | None:
@@ -704,35 +712,22 @@ def _narrative_source(entry: dict[str, Any]) -> dict[str, Any] | None:
         reference = entry["sourceRef"]["id"]
         return {"role": entry["role"], "text": text[:900] + "\n[Excerpt]\n" + text[-300:],
                 "original": f'Read the full entry with vrcforge_read_tool_result(archiveId="{reference}").'}
-    extracts = []
+    extracts = [row["content"] for row in entry["transaction"] if row.get("role") == "assistant"
+                and isinstance(row.get("content"), str) and row["content"].strip()]
     observations_with_source = []
-    requests = _receipt_arguments(entry["transaction"])
-    for row in entry["transaction"]:
-        if row.get("role") == "assistant" and isinstance(row.get("content"), str) and row["content"].strip():
-            extracts.append(row["content"])
-        result = row.get("content")
-        if row.get("role") != "tool" or not isinstance(result, dict):
-            continue
-        observations = result.get("observations")
-        for observation in observations if isinstance(observations, list) else ():
-            if not isinstance(observation, dict):
-                continue
-            extracts.extend(value for key in ("what", "why")
-                            if isinstance(value := observation.get(key), str) and value.strip())
-            evidence, observation_text = _structured_observation(observation)
-            if observation_text:
-                extracts.append(observation_text)
-            receipt_id = row.get("tool_call_id")
-            receipt = completion_facts.receipt_evidence(observation, receipt_id, _HANDOFF_OBSERVATION_EXCERPT_CHARS)
-            if isinstance(receipt_id, str) and isinstance(arguments := requests.get(receipt_id), dict) and arguments:
-                receipt["arguments"] = arguments
-            for key in ("readback", "readbackEvidence", "references"):
-                if observation.get(key):
-                    receipt[key] = observation[key]
-            if evidence is not None:
-                receipt["structuredEvidence"] = evidence
-            if len(receipt) > 1:
-                observations_with_source.append(receipt)
+    for observation, receipt in _narrative_receipts(entry["transaction"]):
+        extracts.extend(value for key in ("what", "why")
+                        if isinstance(value := observation.get(key), str) and value.strip())
+        evidence, observation_text = _structured_observation(observation)
+        if observation_text:
+            extracts.append(observation_text)
+        for key in ("readback", "readbackEvidence", "references"):
+            if observation.get(key):
+                receipt[key] = observation[key]
+        if evidence is not None:
+            receipt["structuredEvidence"] = evidence
+        if len(receipt) > 1:
+            observations_with_source.append(receipt)
     if not extracts and not observations_with_source:
         return None
     text = "\n".join(dict.fromkeys(extracts))
@@ -752,23 +747,10 @@ def _retained_tail_receipts(messages: Sequence[Mapping[str, Any]], redactor: _Re
         [row for row in messages if row.get("role") == "tool" or row.get("tool_calls")], ensure_ascii=False,
     )
     transaction = _handoff_native_transaction(_redact_entry_text(text, "tool", redactor)) or ()
-    requests = _receipt_arguments(transaction)
-    for row in transaction:
-        result = row.get("content")
-        if row.get("role") != "tool" or not isinstance(result, dict):
-            continue
-        observations = result.get("observations")
-        for observation in observations if isinstance(observations, list) else ():
-            if not isinstance(observation, dict):
-                continue
-            receipt_id = row.get("tool_call_id")
-            receipt = completion_facts.receipt_evidence(observation, receipt_id, _HANDOFF_OBSERVATION_EXCERPT_CHARS)
-            arguments = requests.get(receipt_id)
-            if isinstance(arguments, dict) and arguments:
-                receipt["arguments"] = arguments
-            if receipt_id and len(receipt) > 1:
-                yield {"role": "tool", "text": "Receipt retained in the continuation tail", "retainedTail": True,
-                       "observationBody": [receipt]}
+    for _, receipt in _narrative_receipts(transaction):
+        if receipt["receiptId"] and len(receipt) > 1:
+            yield {"role": "tool", "text": "Receipt retained in the continuation tail", "retainedTail": True,
+                   "observationBody": [receipt]}
 
 
 def _fit_observation_excerpt(row: dict[str, Any], fits: Callable[[Sequence[dict[str, Any]]], bool],
@@ -793,7 +775,8 @@ def _fit_observation_excerpt(row: dict[str, Any], fits: Callable[[Sequence[dict[
 
     def excerpts():
         for receipt in body:
-            identity = {key: receipt[key] for key in ("receiptId", "runtimeTool", "actionId", "kind", "status") if key in receipt}
+            identity = {key: receipt[key] for key in ("receiptId", "stepId", "stepIds", "runtimeTool", "actionId",
+                                                      "kind", "status") if key in receipt}
             linked = any(identity.get(key) in related_receipts for key in ("receiptId", "actionId"))
             for key, value in receipt.items():
                 if key not in identity:
@@ -1266,39 +1249,21 @@ def native_project_memory_steps(history: Sequence[Mapping[str, Any]], project_ro
         if entry.get("role") != "tool" or not isinstance(entry.get("text"), str):
             continue
         group = _handoff_native_transaction(entry["text"]) or ()
-        requests = _receipt_arguments(group)
-        corrections = {}
-        for row in group:
-            if row.get("role") != "assistant":
+        for row in iter_history(group):
+            observation = row.observation
+            if not observation or not row.call_id or row.not_executed or (row.batch and row.arguments is None):
                 continue
-            for call in row.get("tool_calls") or ():
-                function = call.get("function") if isinstance(call, dict) else None
-                if not isinstance(function, dict) or function.get("name") not in {"runtime_action", "vrcforge_runtime_action"}:
-                    continue
-                args = function.get("arguments")
-                if (isinstance(call.get("id"), str) and isinstance(args, dict) and args.get("action") == "correct"
-                        and isinstance(args.get("correction_for_action_id"), str)):
-                    corrections[call.get("id")] = args["correction_for_action_id"]
-        for row in group:
-            receipt_id = row.get("tool_call_id")
-            content = row.get("content")
-            if row.get("role") != "tool" or not receipt_id or not isinstance(content, dict):
+            structured, _ = _structured_observation(observation)
+            receipt = observation.get("handoffReceipt")
+            receipt = receipt if isinstance(receipt, dict) else {}
+            data = structured.get("data") if isinstance(structured, dict) else {}
+            if not matches_project(observation.get("runtimeTool"), row.arguments, data, project_root):
                 continue
-            for observation in content.get("observations") or ():
-                if not isinstance(observation, dict):
-                    continue
-                structured, _ = _structured_observation(observation)
-                receipt = observation.get("handoffReceipt")
-                receipt = receipt if isinstance(receipt, dict) else {}
-                data = structured.get("data") if isinstance(structured, dict) else {}
-                if not matches_project(observation.get("runtimeTool"), requests.get(receipt_id), data, project_root):
-                    continue
-                steps.append({**{key: observation[key] for key in ("actionId", "status", "outcome", "readback") if key in observation},
-                              "tool": observation.get("runtimeTool"), "receiptId": receipt_id,
-                              "request": requests.get(receipt_id),
-                              "installedPackageSources": receipt.get("installedPackageSources"),
-                              "capabilityFacts": receipt.get("capabilityFacts"), "result": data,
-                              "correctionForActionId": corrections.get(receipt_id)})
+            steps.append({**{key: observation[key] for key in ("actionId", "status", "outcome", "readback") if key in observation},
+                          "tool": observation.get("runtimeTool"), "receiptId": row.call_id, **row.selector,
+                          "request": row.arguments, "installedPackageSources": receipt.get("installedPackageSources"),
+                          "capabilityFacts": receipt.get("capabilityFacts"), "result": data,
+                          "correctionForActionId": row.correction_for_action_id})
     return steps
 
 

@@ -6,85 +6,60 @@ import json
 
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, NATIVE_RUNTIME_STATE_PREFIX, native_runtime_observation
 from backend.common.values import ensure_dict, ensure_list
+from backend.compaction.batch_history import iter_history
 from backend.context.budget import estimate_runtime_context_tokens
 from backend.context.native import retained_tool_definitions
-from backend.context.selection import native_call_name
+from backend.context.selection import model_operation, native_call_name
 from native_request_composition import copy_native_request
 
 
-def _not_executed(content):
-    if not isinstance(content, str) or "not_executed" not in content:
-        return False
-    try:
-        result = ensure_dict(json.loads(content))
-    except (ValueError, RecursionError):
-        return False
-    return result.get("status") == "not_executed" or any(
-        ensure_dict(ensure_dict(row).get("outcome")).get("status") == "not_executed"
-        for row in ensure_list(result.get("observations")))
-
-
-def _just_loaded(snapshot, eligible):
-    # A settled load deserves one opportunity in the immediately following
-    # request. A handoff snapshot or an older batch is not a new load.
-    receipts = {}
-    for message in reversed(snapshot["messages"][snapshot["activeTurnStart"]:]):
-        if message["role"] == "tool":
-            receipts[message["tool_call_id"]] = message.get("content")
-        elif message["role"] == "assistant":
-            for call in message.get("tool_calls") or ():
-                if native_call_name(call["function"]) != "load_internal_tool_block":
-                    continue
-                try:
-                    payload = json.loads(receipts.get(call["id"]))
-                except (TypeError, ValueError, RecursionError):
-                    continue
-                for row in ensure_list(ensure_dict(payload).get("observations")):
-                    for definition in ensure_list(ensure_dict(row).get("loadedToolDefinitions")):
-                        name = ensure_dict(definition).get("name")
-                        if isinstance(name, str) and name in eligible:
-                            yield name
-            break
-
-
-def _recent_in_turn(snapshot, eligible, directory, pending):
-    # Count separate settled assistant batches. Parallel calls in a single
-    # batch do not imply that another request needs the schema.
-    settled = set()
-    recent = {}
+def _recent_in_turn(snapshot, eligible, directory, pending, tools, catalog):
+    messages = snapshot["messages"]
+    start = snapshot["activeTurnStart"]
+    last = next((i for i in range(len(messages) - 1, start - 1, -1) if messages[i]["role"] == "assistant"), None)
+    latest = {}
     reused = set()
     in_flight = []
-    previews = []
-    for index in range(len(snapshot["messages"]) - 1, -1, -1):
-        message = snapshot["messages"][index]
-        if message["role"] == "tool" and not _not_executed(message.get("content")):
-            settled.add(message["tool_call_id"])
-        if message["role"] != "assistant":
+    loaded = []
+    for row in iter_history(messages, tools=tools, catalog=catalog, resolve=model_operation):
+        if row.not_executed or row.assistant_index < 0:
             continue
-        batch = {}
-        for call in reversed(message.get("tool_calls") or []):
-            name = native_call_name(call["function"])
+        if row.pending:
+            if row.call_id in pending:
+                in_flight.extend(name for name in row.tools if name in eligible)
+            continue
+        # A freshly loaded definition gets one request even before its first use.
+        if (row.assistant_index == last and "loadedToolDefinitions" in row.observation
+                and native_call_name(row.call["function"]) == "load_internal_tool_block"):
+            for definition in ensure_list(row.observation["loadedToolDefinitions"]):
+                name = ensure_dict(definition).get("name")
+                if isinstance(name, str) and name in eligible:
+                    loaded.append((row.request_order, name))
+        result = row.observation if row.batch else row.observation or row.receipt
+        status = ensure_dict(result.get("outcome")).get("status") or result.get("status")
+        if status not in ("ok", "done", "completed", "success", "empty", "truncated"):
+            continue
+        # Replies determine reuse. Request order, never arrival order, breaks
+        # budget ties between tools and determines the latest preview mode.
+        for member, name in enumerate(row.tools):
             if name not in eligible:
                 continue
-            if call["id"] in pending:
-                in_flight.append(name)
-            elif call["id"] in settled:
-                batch.setdefault(name, call["function"])
-        for name in batch:
-            if name in recent:
+            order = (*row.request_order, member)
+            previous = latest.get(name)
+            if previous and previous[0][0] != row.assistant_index:
                 reused.add(name)
-            elif index >= snapshot["activeTurnStart"]:
-                recent[name] = None
-                function = batch[name]
-                try:
-                    args = ensure_dict(json.loads(function.get("arguments", "")))
-                except (TypeError, ValueError, RecursionError):
-                    continue
-                if function["name"] in ("call_tool", "vrcforge_runtime_action"):
-                    args = ensure_dict(args.get("arguments"))
-                if args.get("mode") == "preview":
-                    previews.append(name)
-    return in_flight, previews, [name for name in recent if name in reused or name in directory]
+            if not previous or order > previous[0]:
+                latest[name] = (order, ensure_dict(row.arguments).get("mode") == "preview")
+    previews = []
+    recent = []
+    for name in sorted(latest, key=latest.get, reverse=True):
+        order, preview = latest[name]
+        if order[0] >= start:
+            if preview:
+                previews.append(name)
+            if name in reused or name in directory:
+                recent.append(name)
+    return reversed(in_flight), previews, [name for _, name in sorted(loaded, key=lambda item: item[0])], recent
 
 
 def _json(value):
@@ -95,7 +70,7 @@ def _observation(definitions):
     return native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + _json({"loadedToolDefinitions": definitions}))
 
 
-def fit_tools(request, snapshot, candidates, remaining, added=(), pending=()):
+def fit_tools(request, snapshot, candidates, remaining, added=(), pending=(), *, tools=None, catalog=None):
     if not candidates or remaining <= 0:
         return {}, None
     # Use the actual projected descriptions and parameter schemas, including
@@ -105,8 +80,8 @@ def fit_tools(request, snapshot, candidates, remaining, added=(), pending=()):
     kept = []
     remaining -= estimate_runtime_context_tokens(_json(_observation([])) + ",")
     directory = request.get("_diagnosticOrigin", {}).get("directoryToolNames", ())
-    in_flight, previews, recent = _recent_in_turn(snapshot, candidates, directory, pending)
-    for name in dict.fromkeys([*in_flight, *previews, *added, *_just_loaded(snapshot, candidates), *recent]):
+    in_flight, previews, loaded, recent = _recent_in_turn(snapshot, candidates, directory, pending, tools, catalog)
+    for name in dict.fromkeys([*in_flight, *previews, *added, *loaded, *recent]):
         if name not in definitions:
             continue
         block = candidates[name]

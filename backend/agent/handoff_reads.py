@@ -3,6 +3,7 @@
 import json
 
 from credential_redaction import redact_credential_text
+from backend.compaction.operation_sources import operation_key
 
 
 def corrective_readback(observation):
@@ -62,10 +63,12 @@ def _handoff_records(nodes, recent, archive):
 def _source_fact(task, archive):
     from agent_handoff_operations import archived_package_selector_receipt
 
-    saved = archived_package_selector_receipt({"handoffArchive": archive}, task["callId"])
+    origin = task.get("sourceOrigin") or task
+    saved = archived_package_selector_receipt({"handoffArchive": archive}, origin["callId"], origin.get("stepId", ""))
     selectors = saved["sourceSelector"] if saved else task.get("selectors") or {}
     package = selectors.get("packagePath") or selectors.get("package_path")
     return {"sourceCallId": task["callId"], "sourceTool": task["tool"],
+            **{key: task[key] for key in ("stepId", "stepIds") if task.get(key)},
             **({"packagePath": package} if isinstance(package, str) and len(package) <= 320
                and not any(marker in package for marker in ("{{", "[REDACTED", "<path redacted>")) else {}),
             **{k: task["sourceRead"][k] for k in ("status", "countUnit", "processedCount", "totalCount",
@@ -90,12 +93,18 @@ def handoff_read_facts(graph, view, recent, archive, read_tail_operations):
     nodes = graph["nodes"]
     reads = {key: nodes[key]["toolTask"] for key in view.get("resumeReads", {})}
     corrections = {}
-    current_source = None
+    # Updating a task in place does not move it after its older siblings.
+    # Its newest attempt, however, is appended in receipt order.
+    sources = {}
+    order = {}
     for key, node in _handoff_records(nodes, recent, archive):
         task = node.get("toolTask") or {}
-        if current_source is None and task.get("sourceRead") and task.get("outcomeStatus") in {"ok", "done"}:
-            current_source = key
-            reads[key] = task
+        if node.get("attemptReceiptId") and (attempt := node.get("toolAttempt")) and attempt.get("sourceRead"):
+            order[operation_key(attempt, node["attemptReceiptId"])] = None
+        if task.get("sourceRead") and task.get("outcomeStatus") in {"ok", "done"}:
+            identity = operation_key(task)
+            order[identity] = None
+            sources[identity] = key, task
         if not node.get("hostCorrection") or len(corrections) == 4:
             continue
         origin, receipt = node.get("correctionOriginCallId"), node.get("correctionReceiptId")
@@ -115,6 +124,8 @@ def handoff_read_facts(graph, view, recent, archive, read_tail_operations):
             **{k: result[k] for k in ("text", "truncated", "status", "resultRef") if k in result},
         })
 
+    latest_call = next((identity[0] for identity in order if identity in sources), None)
+    reads.update((key, task) for key, task in sources.values() if task["callId"] == latest_call)
     # A page read after the handoff supersedes exactly the cursor it consumed.
     # A fresh inspection of the same scope can also establish new coverage.
     if (reads or any(scope for scope, _ in corrections.values())) and (live_operations := read_tail_operations()):
@@ -124,26 +135,26 @@ def handoff_read_facts(graph, view, recent, archive, read_tail_operations):
             for origin, (scope, fact) in list(corrections.items()):
                 if scope and scope == row.get("scopeId") and row.get("callId") != fact["correctedCallId"]:
                     del corrections[origin]
-            if coverage := row.get("sourceRead"):
-                current_source = None
+            if row.get("sourceRead"):
+                latest_call = row["callId"]
                 for key, task in list(reads.items()):
                     request = task["sourceRead"].get("nextRequest")
                     consumed = (request and row["tool"] == request["tool"] and
                                 row.get("sourceCursor") == request["arguments"]["archiveCursor"])
                     package = _source_fact(task, archive).get("packagePath")
                     row_package = (row.get("selectors") or {}).get("packagePath")
-                    if (not consumed and row.get("scopeId") != task["scopeId"]
-                            and not (package and row_package == package)):
+                    if not consumed and (row.get("sourceCursor") or (
+                            row.get("scopeId") != task["scopeId"] and not (package and row_package == package))):
                         continue
-                    reads[key] = {**task, "tool": row["tool"], "callId": row["callId"], "sourceRead": coverage,
+                    reads[key] = {**row, "scopeId": task["scopeId"],
                                   "selectors": {"packagePath": row_package or package}}
-                    current_source = key
     pending = {key: task for key, task in reads.items() if task["sourceRead"].get("nextRequest")}
     if pending or "resumeReads" in view:
         view["resumeReads"] = {key: task["sourceRead"]["nextRequest"] for key, task in pending.items()}
     pages = [_source_fact(task, archive) for task in list(pending.values())[-4:]]
-    latest = reads.get(current_source, {})
-    completed = _source_fact(latest, archive) if latest.get("sourceRead", {}).get("status") == "complete" else {}
+    completed = [_source_fact(task, archive) for task in reads.values()
+                 if task["callId"] == latest_call and task["sourceRead"].get("status") == "complete"]
+    completed = [fact for fact in completed if fact.get("packagePath")][:4]
     return {**({"correctedAttempts": [fact for _, fact in corrections.values()]} if corrections else {}),
-            **({"completedSourceReads": [completed]} if completed.get("packagePath") else {}),
+            **({"completedSourceReads": completed} if completed else {}),
             **({"unfinishedSourceReads": pages} if pages else {})}

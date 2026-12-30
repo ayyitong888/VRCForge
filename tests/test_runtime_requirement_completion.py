@@ -39,9 +39,13 @@ def test_native_completion_claim_returns_user_quote_and_stays_unverified(tmp_pat
 
 def test_native_scope_checks_current_linked_todo_before_certifying(tmp_path):
     tool = "vrcforge_progress_create"
+    reader = "vrcforge_read_text_file"
     gateway, model, _ = setup_gateway(tmp_path, [
-        call("link", tool, {"title": "Adjust the figure", "requirementIds": ["fit"]}),
-        call("verify", "vrcforge_read_text_file", {"path": "verification.txt"}), finish,
+        call("link", tool, {
+            "title": "Read the figure adjustment report", "requirementIds": ["fit"],
+            "completionChecks": [{"tool": reader, "arguments": {"path": "verification.txt"}}],
+        }),
+        call("verify", reader, {"path": "verification.txt"}), finish,
     ])
     gateway.register_tool(tool, "When to use: add a TODO. When NOT to use: edit Unity.",
                           "plan/preview", gateway.progress_writes.create, write=False)
@@ -52,6 +56,8 @@ def test_native_scope_checks_current_linked_todo_before_certifying(tmp_path):
     assert len(model.requests) == 3
     progress, = gateway.progress.list(session_id="native-session", project_root=str(tmp_path))["items"]
     assert progress["requirementIds"] == ["fit"]
+    assert progress["status"] == "completed"
+    assert progress["completionEvidence"] == {"0": result["plan"]["steps"][1]["actionId"]}
     assert result["plan"]["nextStep"] == "done"
 
 

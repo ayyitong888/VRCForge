@@ -14,10 +14,15 @@ from agent_tool_result_reader import INPUT_SCHEMA, PAGE_SCHEMA, TOOL_NAME
 from credential_redaction import redact_credential_text
 from outfit_package_inspector import ARCHIVE_CURSOR_PATTERN, INSPECTION_SCHEMA
 from agent_handoff_legacy_receipt import legacy_write_receipt_fields
+from backend.compaction.batch_history import iter_history
 from backend.compaction.scene_receipt_facts import visibility_notice
+from backend.compaction.operation_sources import (
+    archive_scopes, current_operations, cursor_scope, operation_key, settled_receipts,
+)
 from backend.context.receipt_lookup import batch_for_call
 from backend.compaction.inspection_scope import inspection_scope
-from backend.agent.handoff_reads import corrective_readback, retire_corrected_readbacks
+from backend.agent.handoff_reads import archived_operation, corrective_readback, retire_corrected_readbacks
+from agent_handoff_folding import settled_operation_rows
 from agent_handoff_sources import retire_historical_next_actions
 from backend.unity.job_status import collect_job_readback, job_status_identity
 
@@ -200,54 +205,34 @@ def _archived_messages(snapshot):
 
 
 def _receipts(messages):
-    for message in messages:
-        if not isinstance(message, Mapping) or message.get("role") != "tool":
-            continue
-        call_id = message.get("tool_call_id")
-        result = _object(_read_json(message.get("content")))
-        observations = result.get("observations") or ()
-        for value in observations:
-            receipt = _object(value)
-            if receipt:
-                yield call_id, receipt
-        if not observations and isinstance(result.get("status"), str):
-            yield call_id, {key: result[key] for key in ("status", "outcome", "reason") if key in result}
+    for row, receipt in settled_receipts(iter_history(messages)):
+        yield row.call_id, receipt
 
 
-def _call_context(messages):
-    calls = {}
-    for message in messages:
-        if not isinstance(message, Mapping) or message.get("role") != "assistant":
-            continue
-        for call in message.get("tool_calls") or ():
-            function = _object(call.get("function"))
-            args = _object(_read_json(function.get("arguments")))
-            tool_args = _object(args.get("arguments")) if "tool" in args and "arguments" in args else args
-            ref = tool_args.get("resultRef")
-            correction = args.get("correction_for_action_id")
-            is_correction = (isinstance(correction, str) and correction
-                             and function.get("name") in {"vrcforge_runtime_action", "runtime_action"}
-                             and args.get("action") == "correct")
-            selector = {}
-            if is_correction and args.get("tool") in {TOOL_NAME, "read_tool_result"}:
-                pointer = tool_args.get("jsonPointer")
-                pointer_schema = INPUT_SCHEMA["properties"]["jsonPointer"]
-                if _is_result_ref(ref) and (pointer is None or (
-                    isinstance(pointer, str) and len(pointer) <= pointer_schema["maxLength"]
-                    and re.fullmatch(pointer_schema["pattern"], pointer)
-                )):
-                    selector = {"resultRef": ref, **({"jsonPointer": pointer} if pointer is not None else {})}
-                elif isinstance(message_id := tool_args.get("messageId"), str) and message_id.strip():
-                    selector = {"messageId": message_id}
-            cursor = tool_args.get("archiveCursor")
-            calls[call["id"]] = {
-                **({"archiveCursor": cursor} if isinstance(cursor, str) and re.fullmatch(ARCHIVE_CURSOR_PATTERN, cursor) else {}),
-                **_tool_scope(args.get("tool", function.get("name")), tool_args),
-                **({"resultRef": ref} if _is_result_ref(ref) else {}),
-                **({"correctsActionId": correction} if is_correction else {}),
-                **({"correctedSelector": selector} if selector else {}),
-            }
-    return calls
+def _request_context(row):
+    args = row.arguments or {}
+    ref = args.get("resultRef")
+    correction = row.correction_for_action_id
+    selector = {}
+    if correction and row.tool in {TOOL_NAME, "read_tool_result"}:
+        pointer = args.get("jsonPointer")
+        pointer_schema = INPUT_SCHEMA["properties"]["jsonPointer"]
+        if _is_result_ref(ref) and (pointer is None or (
+            isinstance(pointer, str) and len(pointer) <= pointer_schema["maxLength"]
+            and re.fullmatch(pointer_schema["pattern"], pointer)
+        )):
+            selector = {"resultRef": ref, **({"jsonPointer": pointer} if pointer is not None else {})}
+        elif isinstance(message_id := args.get("messageId"), str) and message_id.strip():
+            selector = {"messageId": message_id}
+    cursor = args.get("archiveCursor")
+    return {
+        **row.selector,
+        **({"archiveCursor": cursor} if isinstance(cursor, str) and re.fullmatch(ARCHIVE_CURSOR_PATTERN, cursor) else {}),
+        **_tool_scope(row.tool, args),
+        **({"resultRef": ref} if _is_result_ref(ref) else {}),
+        **({"correctsActionId": correction} if correction else {}),
+        **({"correctedSelector": selector} if selector else {}),
+    }
 
 
 def _receipt_fields(observation):
@@ -256,12 +241,13 @@ def _receipt_fields(observation):
 
 def native_archive_read_successors(messages):
     """Index later successful pages by the exact cursor submitted by their owner."""
-    calls = _call_context(messages)
     successors = {}
-    for call_id, observation in _receipts(messages):
+    for row, observation in settled_receipts(iter_history(messages)):
         if observation.get("runtimeTool") != _PACKAGE_INSPECT or _object(observation.get("outcome")).get("status") != "ok":
             continue
-        cursor = calls.get(call_id, {}).get("archiveCursor")
+        if row.not_executed:
+            continue
+        cursor = _request_context(row).get("archiveCursor")
         coverage = _object(_receipt_fields(observation).get("sourceRead"))
         if cursor and coverage.get("status") == "complete":
             successors[_PACKAGE_INSPECT, cursor] = None
@@ -303,25 +289,24 @@ def _state(observation, fields, awaiting_consumer):
     return "done" if status in {"ok", "done", "empty", "success", "executed", "completed", "applied"} else "failed"
 
 
-def _open_historical_next_action(operation):
-    return operation.get("nextAction") and operation["state"] in {
-        "executing", "readback_pending", "receipt_pending", "unknown", "partial",
-    }
-
-
-def native_handoff_operations(snapshot, *, session_id=None, current_updates_only=False, live_call_ids=(), prior_graph=None):
+def native_handoff_operations(snapshot, *, session_id=None, current_updates_only=False, live_call_ids=(),
+                              prior_graph=None, history=None):
     messages = snapshot.get("messages", ())
-    historical = list(_receipt_messages({**snapshot, "messages": ()}))
-    call_context = _call_context(chain(historical, messages))
+    historical = iter_history(_receipt_messages({**snapshot, "messages": ()}))
+    if history is None:
+        history = iter_history(messages)
+    receipts = [(row, observation, _request_context(row))
+                for row, observation in settled_receipts(chain(historical, history)) if not row.not_executed]
     last_assistant = next((index for index in range(len(messages) - 1, -1, -1)
                            if messages[index].get("role") == "assistant"), len(messages))
-    unconsumed = {call_id for call_id, _ in _receipts(messages[last_assistant + 1:])}
+    unconsumed = {m.get("tool_call_id") for m in messages[last_assistant + 1:] if m.get("role") == "tool"}
     operations = {}
     readbacks = {}
     job_readbacks = {}
-    archive_scopes = {}
-    correction_targets = {row.get("correctsActionId") for row in call_context.values() if row.get("correctsActionId")}
-    for call_id, observation in chain(_receipts(historical), _receipts(messages)):
+    scopes = archive_scopes(prior_graph)
+    correction_targets = {request["correctsActionId"] for _, _, request in receipts if request.get("correctsActionId")}
+    for row, observation, request in receipts:
+        call_id = row.call_id
         fields = _receipt_fields(observation)
         kind, identity = _identity(call_id, observation, fields)
         if not isinstance(identity, str) or not identity:
@@ -329,9 +314,8 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
         tool = observation.get("runtimeTool")
         outcome = _object(observation.get("outcome"))
         result_page = _observed_result_page(observation)
-        request = dict(call_context.get(call_id, {}))
         if current_cursor := request.pop("archiveCursor", None):
-            request.update(archive_scopes.get(current_cursor, {}))
+            request.update(scopes.get(current_cursor, {}))
         # A legacy page is input from the actual reader receipt, and its
         # resultRef must agree with the request when the latter is retained.
         if result_page and request.get("resultRef", result_page["resultRef"]) != result_page["resultRef"]:
@@ -367,12 +351,15 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
             if match:
                 legacy_result_ref = match[1]
         next_cursor = _object(_object(source_read.get("nextRequest")).get("arguments")).get("archiveCursor")
-        if next_cursor and "scopeId" in request:
-            archive_scopes[next_cursor] = {key: request[key] for key in ("scopeId", "selectors")}
+        if next_cursor and "scopeId" in request and outcome.get("status") == "ok":
+            scopes[next_cursor] = cursor_scope(request, call_id)
         preserve_attempt = request.get("scopeId") or request.get("correctsActionId") or action_id in correction_targets
-        operations[kind, identity, call_id if preserve_attempt else None] = {
+        state = _state(observation, fields, call_id in unconsumed)
+        if row.batch and not row.request_steps and state == "done":
+            state = "unknown"
+        operations[kind, identity, row.key if row.batch or preserve_attempt else None] = {
                                       "id": identity, "kind": kind, "callId": call_id, "tool": tool,
-                                      "state": _state(observation, fields, call_id in unconsumed), **request,
+                                      "state": state, **request,
                                       **({"jobStatusReceipt": job_status} if job_status else {}),
                                       **({"nextAction": value} if (value := _object(fields.get("nextAction"))) else {}),
                                       **({"resultPage": result_page} if result_page else {}),
@@ -435,27 +422,11 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
     # in the compacted message prefix yet.  The owner supplies those exact
     # call/job handles so a historical operation is not lost merely because
     # its latest receipt lives outside the prefix.
-    live_calls = ({call_id for call_id, _ in _receipts(messages)} | {dispatch_id}) - {None}
+    live_calls = {m["tool_call_id"] for m in messages if m.get("role") == "tool" and m.get("tool_call_id")}
+    if dispatch_id:
+        live_calls.add(dispatch_id)
     live_calls.update(live_call_ids)
-    live_calls.update(row["callId"] for row in operations.values()
-                      if (row.get("correctiveReadback") or {}).get("supersededBy") in live_calls)
-    prior_calls = {proof["callId"] for key, node in (prior_graph or {}).get("nodes", {}).items()
-                   if key.startswith(("operation-", "tool-task-")) and node.get("status") == "in_progress"
-                   for proof in (node.get("operationRef") or {}, node.get("toolTask") or {}) if proof.get("callId")}
-    corrected_actions = {call_context.get(call_id, {}).get("correctsActionId") for call_id in live_calls} - {None}
-    # Archived inputs still settle outstanding jobs and bind resumed cursor pages.
-    # Only transitions supported by a current receipt go back into the graph.
-    current = [row for row in operations.values() if row["callId"] in live_calls
-            or (row.get("operationKind") == "write" and row.get("jobStatusReceipt") and (
-                row["state"] in {"executing", "readback_pending"} or row["jobStatusReceipt"].get("statusCallId") in live_calls
-            ))
-            or row.get("settlementCallId") in live_calls
-            or (row["callId"] in prior_calls and row["state"] in {"done", "failed"})
-            or row.get("actionId") in corrected_actions
-            or any(row.get(key) in live_calls for key in ("jobId", "executionId", "checkpointId", "approvalId"))]
-    current_calls = {row["callId"] for row in current}
-    return current + [{key: row[key] for key in ("callId", "tool", "state", "nextAction")}
-                      for row in operations.values() if row["callId"] not in current_calls and _open_historical_next_action(row)]
+    return current_operations(operations.values(), live_calls, prior_graph)
 
 
 def legacy_handoff_operations(steps):
@@ -507,10 +478,10 @@ def lookup_native_handoff_receipt(snapshot, execution_id):
         if execution_id in (identity, call_id):
             exact = {**observation, "id": identity, "kind": kind, "callId": call_id}
         elif execution_id == observation.get("actionId"):
-            aliases[call_id] = {**observation, "id": identity, "kind": kind, "callId": call_id}
+            aliases[operation_key(observation, call_id)] = {**observation, "id": identity, "kind": kind, "callId": call_id}
     result = exact if exact is not None else next(iter(aliases.values())) if len(aliases) == 1 else None
     if result is not None:
-        saved = archived_package_selector_receipt(snapshot, result["callId"])
+        saved = archived_package_selector_receipt(snapshot, result["callId"], result.get("stepId", ""))
         selector = (saved.get("sourceSelector") if saved and _package_selector_tool(saved.get("runtimeTool"))
                     == _package_selector_tool(result.get("runtimeTool")) and _object(result.get("outcome")).get("status") == "ok"
                     else None) or _package_source_selector(messages, result)
@@ -532,34 +503,34 @@ def lookup_native_handoff_receipt(snapshot, execution_id):
     return None
 
 
-def _package_selector_archive_id(call_id):
+def _package_selector_archive_id(call_id, step_id=""):
+    if step_id:
+        return "package-step:" + json.dumps([call_id, step_id], separators=(",", ":"))
     return f"package-selector:{call_id}"
 
 
-def archived_package_selector_receipt(snapshot, call_id):
-    if not isinstance(call_id, str) or not call_id:
+def archived_package_selector_receipt(snapshot, call_id, step_id=""):
+    if not isinstance(call_id, str) or not call_id or not isinstance(step_id, str):
         return None
-    record = _object(snapshot.get("handoffArchive", {}).get(_package_selector_archive_id(call_id)))
+    record = _object(snapshot.get("handoffArchive", {}).get(_package_selector_archive_id(call_id, step_id)))
     saved = _object(_read_json(record.get("text")))
-    if (record.get("source") == "tool" and saved.get("callId") == call_id
+    if (record.get("source") == "tool" and saved.get("callId") == call_id and saved.get("stepId", "") == step_id
             and _package_selector_tool(saved.get("runtimeTool")) and _object(saved.get("sourceSelector")).get("packagePath")):
         return saved
     return None
 
 
-def native_handoff_package_selector_archive(snapshot):
+def native_handoff_package_selector_archive(snapshot, *, history=None):
     """Keep only exact successful inspection/plan selectors in the owned source archive."""
-    messages = tuple(snapshot.get("messages", ()))
     archive = {}
-    for call_id, observation in _receipts(messages):
-        owner = {"callId": call_id, **observation}
-        selector = _package_source_selector(messages, owner)
+    for item in iter_history(snapshot.get("messages", ())) if history is None else history:
+        selector = _owned_selector(item)
         if not selector:
             continue
-        record_id = _package_selector_archive_id(call_id)
-        receipt = {"sourceSelector": selector, "runtimeTool": observation["runtimeTool"],
-                   "outcome": {"status": "ok"}, "id": call_id, "callId": call_id, "kind": "receipt"}
-        if isinstance(action_id := observation.get("actionId"), str) and action_id:
+        record_id = _package_selector_archive_id(item.call_id, item.step_id)
+        receipt = {"sourceSelector": selector, "runtimeTool": item.observation["runtimeTool"], **item.selector,
+                   "outcome": {"status": "ok"}, "id": item.call_id, "callId": item.call_id, "kind": "receipt"}
+        if isinstance(action_id := item.observation.get("actionId"), str) and action_id:
             receipt["actionId"] = action_id
         archive[record_id] = {"id": record_id, "source": "tool",
                               "text": json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))}
@@ -569,16 +540,20 @@ def native_handoff_package_selector_archive(snapshot):
 def native_handoff_package_inputs(snapshot, graph):
     """Resolve each verified package preflight to its original owner arguments."""
     inputs = {}
-    for node_id, node in graph["nodes"].items():
-        if node.get("archivedOperation"):
-            record = snapshot.get("handoffArchive", {}).get(f"operation:{node_id}", {})
-            node = _object(_object(_read_json(record.get("text"))).get("node"))
+    nodes = graph["nodes"]
+    index = next((node for node in nodes.values() if node.get("settledOperationIndex")), {})
+    refs = {row["id"]: row["messageId"] for row in settled_operation_rows(index) if row["status"] == "done"}
+    for node_id in dict.fromkeys((*nodes, *refs)):
+        node = nodes.get(node_id)
+        if node is None or node.get("archivedOperation"):
+            ref = refs.get(node_id, f"operation:{node_id}")
+            node = archived_operation(snapshot.get("handoffArchive", {}), node_id, ref)
         proof = _object(node.get("packagePreflight"))
         receipt_id = proof.get("receiptId")
         if (node.get("status") != "done" or proof.get("ready") is not True
                 or {"type": "receipt", "id": receipt_id} not in node.get("evidence", ())):
             continue
-        receipt = archived_package_selector_receipt(snapshot, receipt_id)
+        receipt = archived_package_selector_receipt(snapshot, receipt_id, proof.get("stepId", ""))
         if not receipt or _package_selector_tool(receipt["runtimeTool"]) != "plan_outfit_import":
             continue
         selector = receipt["sourceSelector"]
@@ -588,7 +563,7 @@ def native_handoff_package_inputs(snapshot, graph):
                        for key in ("selectedPrefab", "selectedUnityPackage", "dependencyMode") if key in selector)):
             continue
         inputs[node_id] = {"receiptId": receipt_id, "packagePath": path,
-                           **{key: proof[key] for key in ("selectedUnityPackage", "selectedPrefab", "dependencyMode",
+                           **{key: proof[key] for key in ("stepId", "selectedUnityPackage", "selectedPrefab", "dependencyMode",
                                                          "baseAvatarName", "targetFolder") if key in proof}}
     return inputs
 
@@ -612,32 +587,26 @@ def _package_selector_tool(name):
 
 
 def _package_source_selector(messages, receipt):
-    tool = _package_selector_tool(receipt.get("runtimeTool"))
-    call_id = receipt.get("callId")
-    if not tool or not call_id or _object(receipt.get("outcome")).get("status") != "ok":
+    if not _package_selector_tool(receipt.get("runtimeTool")):
         return {}
-    for message in reversed(messages):
-        if not isinstance(message, Mapping) or message.get("role") != "assistant":
-            continue
-        for call in message.get("tool_calls") or ():
-            if call.get("id") != call_id:
-                continue
-            function = _object(call.get("function"))
-            name = function.get("name")
-            arguments = _object(_read_json(function.get("arguments")))
-            if name == "call_tool" or (
-                    name in {"vrcforge_runtime_action", "runtime_action"} and arguments.get("action") == "correct"
-            ):
-                name, arguments = arguments.get("tool"), _object(arguments.get("arguments"))
-            if _package_selector_tool(name) != tool:
-                return {}
-            selectors = ("packagePath",) if tool == "inspect_outfit_package" else (
-                "packagePath", "selectedUnityPackage", "selectedPrefab", "dependencyMode",
-            )
-            result = {key: value for key in selectors if isinstance(value := arguments.get(key), str)
-                      and value.strip() and redact_credential_text(value) == value
-                      and not any(marker in value for marker in ("{{path:", "{{project:", "[REDACTED", "<path redacted>"))}
-            if result.get("dependencyMode") not in {"auto", "selected_only"}:
-                result.pop("dependencyMode", None)
-            return result if "packagePath" in result else {}
-    return {}
+    matches = [item for item in iter_history(messages) if item.call_id == receipt.get("callId")
+               and item.step_id == receipt.get("stepId", "") and item.observation.get("runtimeTool") == receipt["runtimeTool"]
+               and item.observation.get("actionId") == receipt.get("actionId")]
+    return _owned_selector(matches[-1]) if matches else {}
+
+
+def _owned_selector(item):
+    tool = _package_selector_tool(item.tool)
+    if (not tool or item.not_executed or not item.arguments
+            or _package_selector_tool(item.observation.get("runtimeTool")) != tool
+            or _object(item.observation.get("outcome")).get("status") != "ok"):
+        return {}
+    selectors = ("packagePath",) if tool == "inspect_outfit_package" else (
+        "packagePath", "selectedUnityPackage", "selectedPrefab", "dependencyMode",
+    )
+    result = {key: value for key in selectors if isinstance(value := item.arguments.get(key), str)
+              and value.strip() and redact_credential_text(value) == value
+              and not any(marker in value for marker in ("{{path:", "{{project:", "[REDACTED", "<path redacted>"))}
+    if result.get("dependencyMode") not in {"auto", "selected_only"}:
+        result.pop("dependencyMode", None)
+    return result if "packagePath" in result else {}
