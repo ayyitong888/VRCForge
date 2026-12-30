@@ -1,7 +1,7 @@
 """Existing runtime imports of top-level business modules. Remove edges as ownership moves."""
 
 ROOT_IMPORTS = {
-    "backend.agent.action_policy": {"agent_task_loop", "checkpoint_user_policy", "external_tool_result_contract"},
+    "backend.agent.action_policy": {"checkpoint_user_policy"},
     "backend.agent.batch_arguments": {
         "agent_tool_result_reader", "planner_structured_tool_evidence", "tool_effect",
     },
@@ -45,7 +45,6 @@ ROOT_IMPORTS = {
         "agent_command_safety", "agent_shell_service", "agent_tool_result_contract",
         "automatic_memory_pipeline", "chat_resource_image", "memory_consolidation_sources",
     },
-    "backend.agent.parameter_receipts": {"parameter_bit_packing"},
     "backend.agent.planner": {
         "agent_output_truncation", "agent_tool_result_reader", "internal_tool_blocks",
         "native_request_composition", "native_tool_images", "project_instruction_context",

@@ -41,6 +41,7 @@ class ProgressTurn:
     completion_receipts: tuple[dict[str, Any], ...] = ()
     user_inputs: tuple[tuple[str, str], ...] = ()
     task_id: str = ""
+    decision_work: tuple[tuple[str, str], ...] = ()
 
     def binding_for(self, session_id: str, project_root: str) -> str:
         if bool(project_root) != bool(self.project_root):
@@ -154,7 +155,6 @@ class AgentProgressDomain:
         self.journal = journal
         self.log_path = log_path
         self.changed = changed
-        self.visual_answers: Callable = tuple
         self._retained = lru_cache(maxsize=1)(self._replay)
         self._current = lru_cache(maxsize=1)(self._project_current)
         self.turn: ContextVar[ProgressTurn | None] = ContextVar("progress_turn", default=None)
@@ -377,10 +377,10 @@ class AgentProgressDomain:
             and _project_key(item.get("projectRoot")) == normalized_root
         ]
 
-    def accepted_reviews(self, session_id, project_root):
+    def withdrawn_reviews(self, session_id, project_root):
         with self._lock:
-            accepted = self._journal_projection()[3]
-            return set(accepted.get((session_id, _project_key(project_root)), ()))
+            withdrawn = self._journal_projection()[3]
+            return set(withdrawn.get((session_id, _project_key(project_root)), ()))
 
     def settle_trial(self, session_id, project_root, receipt=None, *, question=None):
         with self._lock:
@@ -423,11 +423,8 @@ class AgentProgressDomain:
         if not session_id:
             return
         with self._lock:
-            # Match the real receipt before applying the answer's user-acceptance projection.
-            visual = any(receipt.get("visualAcceptance") for receipt in receipts)
-            items = self.scoped_todos(session_id, project_root, projected=(
-                list(self.project(include_answers=False).values()) if visual else None))
-            routed = todo_progress_state.scoped_completion_receipts(receipts, items, settles_visual_question_id)
+            items = self.scoped_todos(session_id, project_root)
+            routed = todo_progress_state.scoped_completion_receipts(receipts, items)
             for item in items:
                 scoped_receipts = routed[item["progressId"]]
                 if not scoped_receipts:
@@ -453,10 +450,12 @@ class AgentProgressDomain:
                 pages = dict(previous_pages)
                 evidence = matched_checks(checks, previous, fresh_receipts, page_coverage=pages,
                                           rechecked_questions=rechecked_questions if review_settled else ())
-                todo_milestones.settle_checks(checks, evidence, added_milestones)
+                todo_milestones.settle_checks(checks, evidence, added_milestones,
+                                              received={receipt["id"] for receipt in fresh_receipts})
                 if evidence == previous and pages == previous_pages and not review_settled and not milestones_changed:
                     continue
-                complete = checks and len(evidence) == len(checks) and not remaining_reviews
+                reviewed = any(receipt.get("visualAcceptance") for receipt in fresh_receipts)
+                complete = (checks or reviewed) and len(evidence) == len(checks) and not remaining_reviews
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated",
                     "progressId": item["progressId"],
@@ -571,7 +570,7 @@ class AgentProgressDomain:
 
     def project(
         self, *, include_deleted: bool = False, include_replacement_tombstones: bool = False,
-        omitted_trials: dict | None = None, mark_unlisted: bool = False, include_answers: bool = True,
+        omitted_trials: dict | None = None, mark_unlisted: bool = False,
     ) -> dict[str, dict[str, Any]]:
         with self._lock:
             progress, deleted, detached = deepcopy(self._journal_projection()[:3])
@@ -586,17 +585,12 @@ class AgentProgressDomain:
                 item.pop("investigation", None)
             if "visualFeedbackHistory" in item:
                 todo_progress_state.project_legacy_visual_feedback(item)
-        if include_answers and progress:
-            for todo_id, answer in self.visual_answers():
-                scope = str(answer.get("sessionId") or "") + "\0" + _project_key(answer.get("projectRoot")) + "\0"
-                item = progress.get(scope + todo_id)
-                if (not item or item["status"] not in todo_gates.UNCHECKED_TODO_STATUSES
-                        or item.get("pendingVisualReviewIds") or item.get("userAcceptance")
-                        or str(item.get("createdAt") or "") > str(answer.get("createdAt") or "")):
-                    continue
-                todo_progress_state.apply_acceptance(item, item, {
-                    "inputId": answer["questionId"], "quote": answer.get("answer") or "",
-                })
+            if evidence := item.get("completionEvidence"):
+                for slot, ref in list(evidence.items()):
+                    if str(ref).startswith("user-acceptance:"):
+                        del evidence[slot]
+                        if item["status"] == "completed":
+                            item["status"] = "in_progress"
         if include_deleted:
             return progress
         return {
@@ -611,7 +605,7 @@ class AgentProgressDomain:
         return self._retained(revisions)
 
     def _replay(self, revisions, initial=None):
-        progress, deleted, omitted_trials, accepted = initial or ({}, set(), {}, {})
+        progress, deleted, omitted_trials, withdrawn = initial or ({}, set(), {}, {})
 
         progress_events = (event for path, *_ in revisions for event in self.journal.read(path, limit=0))
         for event in progress_events:
@@ -620,6 +614,9 @@ class AgentProgressDomain:
             project_root = str(event.get("projectRoot") or "")
             normalized_root = _project_key(project_root)
             scope = f"{session_id}\0{normalized_root}\0"
+            for row in event.get("items", ()) if event_name == "progress_replaced" else (event,):
+                for review in row.get("withdrawnVisualReviews", ()):
+                    withdrawn.setdefault((session_id, normalized_root), set()).add((review["questionId"], row["progressId"]))
             if event_name == "progress_replaced":
                 active_before = {}
                 for existing_key, existing in progress.items():
@@ -677,13 +674,12 @@ class AgentProgressDomain:
                 "createdAt": previous.get("createdAt") or event.get("createdAt"),
                 "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
             }
-            source = event.get("userAcceptance")
-            if source and source != previous.get("userAcceptance"):
-                # An accepted review stays closed even when its TODO is replaced or removed.
-                for question_id in previous.get("pendingVisualReviewIds", ()):
-                    accepted.setdefault((session_id, normalized_root), set()).add((question_id, progress_id))
-                if "pendingVisualReviewIds" not in event:
-                    todo_progress_state.apply_acceptance(progress[item_key], previous, source)
+            if (event.get("userAcceptance") and event["userAcceptance"] != previous.get("userAcceptance")
+                    and previous.get("pendingVisualReviewIds")):
+                # Older quote events could erase a failure without a linked verdict.
+                progress[item_key]["pendingVisualReviewIds"] = previous["pendingVisualReviewIds"]
+                if progress[item_key]["status"] == "completed":
+                    progress[item_key]["status"] = "in_progress"
             if item_key in deleted and progress[item_key].get("pendingTrial"):
                 omitted_trials[item_key, progress[item_key].get("instanceId")] = progress[item_key]
-        return progress, deleted, omitted_trials, accepted
+        return progress, deleted, omitted_trials, withdrawn

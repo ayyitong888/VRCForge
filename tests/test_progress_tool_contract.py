@@ -332,11 +332,14 @@ def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp
         "status": "done", "outcome": verified, "result": {"target": "body", "committed": True},
     })
     assert set(gateway.progress.list(session_id="owner")["items"][0]["completionEvidence"]) == {"0", "1"}
+    previous = ""
     for resolution in ("fail", "pass"):
         question = gateway.questions.create({
             **scope, "kind": "visual_checkpoint", "question": "Appearance accepted?",
+            "reviewedTodoIds": ["inspect"], **({"rechecksQuestionId": previous} if previous else {}),
             "_runtimeTaskSeed": {"requestedTool": "vrcforge_ask_user", "requestedArguments": {}},
         })["question"]
+        previous = question["questionId"]
         gateway.questions.answer(question["questionId"], {**scope, "answer": resolution, "resolution": resolution, "settleOnly": True})
         status = gateway.progress.list(session_id="owner")["items"][0]["status"]
         assert status == ("completed" if resolution == "pass" else "in_progress")

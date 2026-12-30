@@ -188,8 +188,14 @@ def _matches(trial, step):
     observed = named_paths(data, "rendererPath", "gameObjectPath", "materialAssetPath", "clipPath")
     for row in rows(data, "renderers", "blendshapes", "nonZeroByRenderer", "clips"):
         observed.update(named_paths(row, "rendererPath", "clipPath"))
-    return all(observed.intersection(part.get("targets", ())) or part.get("materialAssetPath") in observed
-               or part.get("clipPath") in observed for part in _members(trial))
+    for part in _members(trial):
+        if part.get("materialAssetPath") and data.get("materialAssetPath"):
+            if part["materialAssetPath"] != data["materialAssetPath"]:
+                return False
+        elif not (observed.intersection(part.get("targets", ())) or part.get("materialAssetPath") in observed
+                  or part.get("clipPath") in observed):
+            return False
+    return True
 
 
 def _newer(at, previous):
@@ -198,8 +204,19 @@ def _newer(at, previous):
     return observed is not None and (not previous or since is not None and observed > since)
 
 
+def _reported_writes(steps):
+    """A verified progress mutation can assign a write. Merely listing TODOs cannot."""
+    for row in steps:
+        data = ensure_dict(row.get("result"))
+        if data.get("readbackVerified") is not True or not _success(row):
+            continue
+        for item in (data.get("progress"), *ensure_list(data.get("items"))):
+            if trial := ensure_dict(ensure_dict(item).get("pendingTrial")):
+                yield from _members(trial)
+
+
 def bind_attempt(entry, turn, scope):
-    """Bind an investigation to the writes since its last progress report, in commit order."""
+    """Bind an investigation to unassigned writes evidenced by its observation, in commit order."""
     investigation = ensure_dict(entry.get("investigation"))
     attempt = ensure_dict(investigation.get("lastAttempt"))
     ref, verdict = attempt.get("actionRef"), str(attempt.get("disposition") or "").strip().lower()
@@ -211,25 +228,25 @@ def bind_attempt(entry, turn, scope):
                   and _success(steps[i])), None)
     if index is None:
         return
-    if any(row.get("tool", "").startswith("vrcforge_progress_") and _success(row) for row in steps[index + 1:]):
-        return
     step = steps[index]
     observed = step.get("tool") in _OBSERVATIONS
     if not observed and step.get("tool") not in PROBES:
         return
     pending = entry.get("pendingTrial") or {}
     members = _members(pending) if pending else []
+    reported = list(_reported_writes(steps))
+    later_writes = [write for row in steps[index + 1:] if (write := _probe(row))]
     # Only writes cited by this attempt or evidenced by its observation belong to it.
     candidates = []
     for position in range(index, -1, -1):
         row = steps[position]
-        if row.get("tool", "").startswith("vrcforge_progress_") and _success(row):
-            break
         write = _probe(row)
         if write and observed and step["tool"] in _CAPTURES:
             write["view"] = next(_camera_views(_data(step)), None)
         if write and (position == index or observed and _matches(write, step)):
-            if not any(restored(write, later) for later in steps[position + 1:]):
+            if (not any(_same_write(write, prior) for prior in reported)
+                    and not any(_same_trial_target(write, newer) for newer in later_writes)
+                    and not any(restored(write, later) for later in steps[position + 1:])):
                 candidates.append(write)
     for write in reversed(candidates):
         if not any(_same_write(write, member) for member in members):
@@ -237,6 +254,8 @@ def bind_attempt(entry, turn, scope):
     at = step.get("harnessObservedAt") or ""
     observation = step.get("receiptId") or ref
     for member in members:
+        if any(_same_trial_target(member, newer) for newer in later_writes):
+            continue
         if observed:
             if not _matches(member, step) or not _newer(at, member.get("observedAt")):
                 continue

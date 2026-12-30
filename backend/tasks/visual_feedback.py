@@ -85,22 +85,7 @@ def acceptance_error(question, displayed, questions, normalize_path, runtime):
     return ""
 
 
-def latest_passes(answers, normalize_path):
-    latest = {}
-    for answer in answers:
-        if (answer.get("kind") != "visual_checkpoint" or answer.get("status") != "answered"
-                or answer.get("selectedOptionId") == "skip"):
-            continue
-        for todo_id in answer.get("reviewedTodoIds", ()):
-            key = (answer.get("sessionId"), normalize_path(answer.get("projectRoot") or ""), todo_id)
-            if answer.get("answeredAt", "") > latest.get(key, {}).get("answeredAt", ""):
-                latest[key] = answer
-    for (_, _, todo_id), answer in latest.items():
-        if answer.get("resolution") == "pass":
-            yield todo_id, answer
-
-
-def open_issues_for(questions, session_id, project_root, normalize_path, accepted_reviews):
+def open_issues_for(questions, session_id, project_root, normalize_path, withdrawn_reviews):
     project = normalize_path(project_root)
     answers = sorted((question for question in questions
                       if question.get("sessionId") == session_id
@@ -119,8 +104,8 @@ def open_issues_for(questions, session_id, project_root, normalize_path, accepte
             continue
         if answer.get("resolution") == "pass":
             issue = open_issues.get(issue_id, {})
-            targets = answer.get("reviewedTodoIds")
-            remaining = [owner for owner in issue.get("reviewedTodoIds", ()) if targets and owner not in targets]
+            targets = answer.get("reviewedTodoIds") or ()
+            remaining = [owner for owner in issue.get("reviewedTodoIds", ()) if owner not in targets]
             if remaining:
                 issue["reviewedTodoIds"] = remaining
             else:
@@ -131,17 +116,17 @@ def open_issues_for(questions, session_id, project_root, normalize_path, accepte
                 "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "reviewedTodoIds",
                 "reviewedVisualReceiptIds", "reviewedCaptures",
             ) if key in answer}
-    if open_issues and accepted_reviews:
-        accepted = accepted_reviews(session_id, project_root)
+    if open_issues and withdrawn_reviews:
+        withdrawn = withdrawn_reviews(session_id, project_root)
         for key, issue in list(open_issues.items()):
             owners = issue.get("reviewedTodoIds") or ()
             if owners:
-                remaining = [owner for owner in owners if (issue["questionId"], owner) not in accepted]
+                remaining = [owner for owner in owners if (issue["questionId"], owner) not in withdrawn]
                 if not remaining:
                     del open_issues[key]
                 else:
                     issue["reviewedTodoIds"] = remaining
-            elif any(qid == issue["questionId"] for qid, _ in accepted):
+            elif any(qid == issue["questionId"] for qid, _ in withdrawn):
                 del open_issues[key]
     return list(open_issues.values())
 
@@ -187,8 +172,6 @@ def reopen_updates(items, question):
         ):
             continue
         revoked = set() if unassessed else question_checks | {slot for slot, action in evidence.items() if action in visual_actions}
-        if not unassessed and item.get("userAcceptance"):
-            revoked.update(slot for slot, ref in evidence.items() if ref.startswith("user-acceptance:"))
         if item.get("status") == "completed" and (unassessed or checks and not revoked and harness is None
                                                   and not item.get("userAcceptance")):
             # This answer raises a new discrepancy. The receipts that

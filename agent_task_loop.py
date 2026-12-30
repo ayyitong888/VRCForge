@@ -88,14 +88,7 @@ _VERIFICATION_PROFILES: dict[str, tuple[tuple[str, Any], ...]] = {
     # read actions and host Shell commands that have no stronger postcondition.
     "canonical_tool_result": (),
     "core_upgrade_ready": (),
-    "persisted_scene_write": (
-        ("persistedReadback", True),
-        ("sceneSaved", True),
-    ),
-    "persisted_scene_write_console": (
-        ("persistedReadback", True),
-        ("sceneSaved", True),
-    ),
+    **scene_save_receipts.PROFILES,
     "unity_asset_write_console": (),
     "multi_angle_visual": (
         ("visualVerified", True),
@@ -475,7 +468,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "references",
         "referencesTruncated",
         "affectedFiles",
-        "consoleErrors",
+        "consoleErrors", "consoleVerification", "editedScene",
         "ready",
         "blockingReasons",
         "errorCode",
@@ -979,18 +972,12 @@ def apply_declared_verification(
             "verification": {"state": "failed", "checks": [{"kind": "targetAssessable", "state": "unknown"}]},
         }
 
+    if profile in scene_save_receipts.PROFILES:
+        if edit := scene_save_receipts.memory_readback(_mapping_views(raw_result), write_project):
+            return {**bounded, **edit}
     checks: list[dict[str, str]] = []
     failed: list[str] = []
-    in_memory_verified = (
-        profile in {"persisted_scene_write", "persisted_scene_write_console"}
-        and _field_value(raw_result, "sceneSaved") is False
-        and _field_value(raw_result, "inMemoryReadback") is True
-        and _field_value(raw_result, "readbackVerified") is True
-    )
     for field_name, expected in requirements:
-        if in_memory_verified and field_name in {"persistedReadback", "sceneSaved"}:
-            checks.append({"kind": field_name, "state": "passed"})
-            continue
         actual = _field_value(raw_result, field_name)
         state = (
             "passed"
@@ -1920,7 +1907,7 @@ class AgentTaskLoop:
                 import_receipts.observe_import(self._actions.values(), current, views)
             args = context.get("requestedArguments") or {}
             if current["tool"] == scene_save_receipts.TOOL:
-                corrected = scene_save_receipts.observe(self._actions.values(), current, views, args)
+                corrected = scene_save_receipts.observe(self._actions.values(), current, views)
                 self._supersede(corrected, current["actionId"])
             self._supersede(observe_write(self._actions.values(), current, args, views, canonical_action_id), current["actionId"])
             self._actions[current["actionId"]] = current
@@ -2158,6 +2145,8 @@ class AgentTaskLoop:
         )
         if kind == "shell":
             record_process_exit(effective, raw_result)
+            if effective.get("status") == "awaiting_approval" and effective.get("approvalId"):
+                self.require_action(kind=kind, tool=tool, action_id=action_id, target=target)
         outcome_status = _status(effective.get("status"))
         if outcome_status in {"awaiting_approval", "needs_user_action"} and tool in {"vrcforge_ask_user", "vrcforge_call_user"}:
             for view in _mapping_views(raw_result):
@@ -2360,7 +2349,7 @@ class AgentTaskLoop:
         views = _mapping_views(raw_result)
         corrected_ids = []
         if tool == scene_save_receipts.TOOL and kind == "write":
-            corrected_ids = scene_save_receipts.observe(self._actions.values(), record, views, arguments)
+            corrected_ids = scene_save_receipts.observe(self._actions.values(), record, views)
         elif kind == "shell" and correction_id and lifecycle == "completed" and effective.get("exitCode") == 0:
             prior = self._actions.get(correction_id)
             if (prior and prior["kind"] == kind and prior["tool"] == tool and prior["status"] == "failed"
@@ -2450,10 +2439,11 @@ class AgentTaskLoop:
         generation: int = 0,
         target: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        effective_profile = _bounded_text(verification_profile, 80) or _TOOL_DEFAULT_VERIFICATION_PROFILE.get(
-            str(tool or "").strip(),
-            "canonical_tool_result" if _status(kind) == "skill" else "",
+        default = _TOOL_DEFAULT_VERIFICATION_PROFILE.get(
+            str(tool or "").strip(), "canonical_tool_result" if _status(kind) == "skill" else "",
         )
+        # A tool's edit readback does not implicitly request a separate save.
+        effective_profile = _bounded_text(verification_profile, 80) or ("" if default in scene_save_receipts.PROFILES else default)
         requirement = _bounded_requirement(
             {
                 "kind": kind,
@@ -2560,6 +2550,8 @@ class AgentTaskLoop:
                        and all((action["outcome"].get("coreReadyBinding") or {}).get(k) == v
                                for k, v in expected.items()) for action in candidates)
         def verified(action):
+            if scene_save_receipts.awaiting_persistence(action, requirement):
+                return False
             if action.get("childReceipt") and action["tool"] in SUB_AGENT_TASK_TOOLS:
                 action = self._actions.get(action.get("completionReadActionId"), {})
             return self._action_completion_confirmed(action)
@@ -2615,7 +2607,10 @@ class AgentTaskLoop:
         receipts = []
         for action in self._actions.values():
             status, outcome = action["status"], action["outcome"]
-            if status == "running":
+            if action["kind"] == "shell" and outcome.get("status") == "awaiting_approval" and outcome.get("approvalId"):
+                receipts.append(dict(action))
+            elif status == "running" or any(scene_save_receipts.awaiting_persistence(action, requirement)
+                                          for requirement in self._requirements.values()):
                 receipts.append(dict(action))
             elif action["kind"] == "write" or self._requires_execution_resolution(action):
                 if status in {"pending", "unknown", "partial", "rollback_failed"} or (

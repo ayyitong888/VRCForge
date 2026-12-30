@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event, runtime_user_action_summary
 from agent_task_loop import AgentTaskLoop, merge_provider_usage, pending_question_plan
 from agent_tool_result_contract import completion_gate_plan
-from backend.agent import completion_feedback, events as runtime_events, menu_receipts, parameter_receipts, unconfirmed
+from backend.agent import completion_feedback, events as runtime_events, menu_receipts, unconfirmed
 from backend.agent.cancellation import cancelled_runtime_plan
 from backend.sessions.turn_history import without_dialogue
 from backend.tasks import goal_recovery
@@ -502,7 +502,6 @@ def settle_public_reply(
                     mid = f"{turn_id}:visual-review"
                     model_messages[mid] = {"id": mid, "phase": "final_answer", "text": notice}
         notices = {"unverified-menus": menu_receipts.unverified_notice(task_loop.snapshot()["actions"])}
-        notices["parameter-budget"] = parameter_receipts.over_budget_notice(top_plan.get("steps"))
         if reported := ensure_dict(top_plan.get("task")).get("unconfirmedActions"):
             notices["unconfirmed-actions"] = unconfirmed.notice(reported, top_plan["task"]["actions"])
         for suffix, notice in notices.items():

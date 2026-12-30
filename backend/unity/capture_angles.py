@@ -22,8 +22,9 @@ def normalize_capture_angles(raw_angles: Any) -> list[str]:
         angle = raw_angle.strip().lower()
         if angle not in ANGLE_CAMERA_ROTATIONS:
             raise RuntimeError(f"Unsupported screenshot capture angle: {angle or '<empty>'}.")
-        if angle not in normalized:
-            normalized.append(angle)
+        if angle in normalized:
+            raise RuntimeError(f"Duplicate screenshot capture angle: {angle}.")
+        normalized.append(angle)
     if len(normalized) > 5:
         raise RuntimeError("Screenshot capture supports at most five unique angles.")
     return normalized

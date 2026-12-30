@@ -24,6 +24,55 @@ def _gateway(root: Path) -> AgentGateway:
     return AgentGateway(root / "config.json", root / "audit")
 
 
+@pytest.mark.parametrize("change", ["", "new_asset", "new_target", "preview_only", "new_operation", "edited", "closed"])
+def test_custom_answer_cannot_extend_an_existing_asset_assignment(tmp_path, change):
+    gateway = _gateway(tmp_path)
+    service = gateway.approval_transactions
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "roslyn_full_auto"
+    config.enabled = True
+    gateway.external_config.save_config(config)
+    writes, reviews = [], []
+    service.auto_approval_reviewer = lambda record: reviews.append(record) or "manual"
+    service.register_write_handler("fixture_edit", "Edit a project asset.", "low",
+                                   lambda args: writes.append(args) or {"ok": True}, pre_write_checkpoint_required=False)
+    root = tmp_path.as_posix()
+    owner = {"projectPath": root, "objectPath": "A"}
+    target = {**owner, "assetPath": "Assets/original.asset"}
+    request = {"inputId": "question-answer:q", "questionKind": "decision", "selectedOptionId": "custom",
+               "text": "Adjust this one", "question": "Which one?", "assignmentObjective": "Edit the set",
+               "assignmentTaskId": "active", "answerTaskId": "active",
+               "openWork": [{"progressId": "one", "instanceId": "a", "title": "Adjust", "status": "in_progress"}]}
+    completed = {"kind": "write", "status": "completed", "outcome": {"status": "done"}, "target": owner}
+    actions = [
+        {**completed, "actionId": "create", "tool": "create", "outcome": {
+            "status": "done", "verification": {"state": "passed"}, "references": {"assetPath": target["assetPath"]}}},
+        {**completed, "actionId": "edit", "tool": "fixture_edit"},
+        {**completed, "actionId": "inspect", "kind": "skill", "tool": "preview", "target": target},
+    ]
+    arguments = {**target, "value": 12}
+    if change == "new_asset":
+        arguments["assetPath"] = "Assets/other.asset"
+        actions[-1]["target"] = {**target, "assetPath": arguments["assetPath"]}
+    elif change == "new_target":
+        arguments["objectPath"] = "B"
+    elif change == "preview_only":
+        actions[0]["kind"] = "skill"
+    elif change == "new_operation":
+        actions[1]["tool"] = "different"
+    elif change == "edited":
+        request["replacesClientTurnId"] = "earlier"
+    elif change == "closed":
+        request["openWork"][0]["status"] = "completed"
+    context = {"taskId": "active", "sessionId": "s", "projectRoot": root, "actions": actions,
+               "schema": "vrcforge.agent_task_loop.v2", "objective": "Edit the set", "currentWriteRequest": request}
+    result = service.create_apply_request({"targetTool": "fixture_edit", "arguments": arguments},
+                                          task_context=context, internal_runtime=True)
+    assert bool(writes) == (not change)
+    assert bool(reviews) == bool(change)
+    assert result["approval"]["status"] == ("pending" if change else "applied")
+
+
 def test_shell_approval_reads_return_independent_snapshots(tmp_path: Path) -> None:
     approvals = _gateway(tmp_path).shell._ports.approvals
     created = approvals.create(ShellApprovalRequest(
@@ -358,6 +407,58 @@ def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
     assert error.external_error["mutationStarted"] is False
     assert error.external_error["committed"] is False
     assert calls == [] and not gateway._approvals
+
+
+@pytest.mark.parametrize(("request_change", "mode", "auto_approved", "expected_reviews"), [
+    ({}, "roslyn_full_auto", True, 0),
+    ({"outside": True}, "roslyn_full_auto", False, 0),
+    ({"selectedOptionId": "skip"}, "roslyn_full_auto", False, 1),
+    ({"selectedOptionId": "custom"}, "roslyn_full_auto", False, 1),
+    ({"replacesClientTurnId": "prior"}, "roslyn_full_auto", False, 1),
+    ({"inputId": "followup"}, "roslyn_full_auto", False, 1),
+    ({"questionKind": "visual_checkpoint"}, "roslyn_full_auto", False, 1),
+    ({"selectedOptionId": "unlisted"}, "roslyn_full_auto", False, 1),
+    ({"assignmentTaskId": "another"}, "roslyn_full_auto", False, 1),
+    ({"openWork": []}, "roslyn_full_auto", False, 1),
+    ({"openWork": [{"progressId": "work", "instanceId": "one", "title": "Finish work", "status": "completed"}]}, "roslyn_full_auto", False, 1),
+    ({}, "auto", False, 1),
+])
+def test_only_owned_choice_answer_is_directly_approved_in_full_permission(
+    tmp_path, request_change, mode, auto_approved, expected_reviews,
+):
+    gateway = _gateway(tmp_path)
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = mode
+    config.roslyn_risk_acknowledged = True
+    config.enabled = True
+    gateway.external_config.save_config(config)
+    writes, reviews = [], []
+    service = gateway.approval_transactions
+    service.auto_approval_reviewer = lambda record: reviews.append(record) or "manual"
+    service.register_write_handler("fixture_choice_write", "Write fixture.", "low",
+                                   lambda args: writes.append(args) or {"ok": True},
+                                   pre_write_checkpoint_required=False)
+    work = [{"progressId": "work", "instanceId": "one", "title": "Finish work", "status": "pending"}]
+    request = {
+        "inputId": "question-answer:q", "text": "First choice", "question": "Which option?",
+        "answerTaskId": "active", "assignmentTaskId": "active", "assignmentObjective": "Finish the task",
+        "questionKind": "decision", "selectedOptionId": "first",
+        "questionOptions": [{"id": "first", "label": "First choice"}, {"id": "second", "label": "Second choice"}],
+        "openWork": work,
+    }
+    request_change = dict(request_change)
+    extra = {"outputPath": str(tmp_path / "other" / "unselected.asset")} if request_change.pop("outside", False) else {}
+    context = {"taskId": "active", "sessionId": "session", "projectRoot": str(tmp_path / "Project"),
+               "schema": "vrcforge.agent_task_loop.v2", "objective": "Finish the task",
+               "currentWriteRequest": {**request, **request_change}}
+    result = service.create_apply_request(
+        {"targetTool": "fixture_choice_write", "arguments": {"projectRoot": context["projectRoot"], **extra}},
+        task_context=context, internal_runtime=True,
+    )
+    assert result.get("autoApproved", False) is auto_approved, {"result": result, "reviews": reviews}
+    assert result["approval"]["status"] == ("applied" if auto_approved else "pending")
+    assert len(reviews) == expected_reviews
+    assert len(writes) == (1 if auto_approved else 0)
 
 
 def test_auto_import_without_summary_waits_for_manual_approval(tmp_path: Path) -> None:

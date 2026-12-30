@@ -1306,7 +1306,7 @@ PROGRESS_MUTATION_SCHEMAS = {
         "properties": {
             **{name: schema for name, schema in _PROGRESS_ITEM_PROPERTIES.items() if name not in {"step", "content"}},
             "acceptanceQuote": {"type": "string", "minLength": 1, "maxLength": 600,
-                                "description": "Quote the full latest user acceptance of this specific item verbatim. Ask if ambiguous."},
+                                "description": "Quote the full latest subjective acceptance verbatim. Does not verify checks or close a failed review."},
             "scopeChanges": SCOPE_CHANGES,
         },
         "anyOf": [{"required": ["progressId"]}, {"required": ["id"]}],

@@ -11,7 +11,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from agent_progress_evidence import goal_acceptance_checks, goal_acceptance_receipt
+from agent_action_targets import action_target
+from backend.tasks.goal_acceptance import (
+    goal_acceptance_checks,
+    record_goal_acceptance,
+)
 from backend.tasks.goal_receipts import acceptance_handoff
 from backend.tasks.goal_recovery import GoalRecovery
 from background_goal_delivery import completed_goal_result
@@ -216,6 +220,7 @@ class AgentGoalStore:
         runner_instance_id: str | None = None,
         run_dir: Callable[[], Path] | None = None,
         uncovered_requirements: Callable[[dict[str, Any]], Sequence[str]] | None = None,
+        tool_effect: Callable[[str], Any] | None = None,
         recovery: GoalRecovery | None = None,
     ) -> None:
         self._recovery = recovery
@@ -226,6 +231,7 @@ class AgentGoalStore:
         self._lock = lock
         self._normalize_path = normalize_path
         self._uncovered_requirements = uncovered_requirements
+        self._tool_effect = tool_effect
         self._runner_instance_id = str(runner_instance_id or _PROCESS_INSTANCE_ID)
         self._run_dir = run_dir or (lambda: self._result_dir().parent / "agent-goal-runs")
 
@@ -580,7 +586,7 @@ class AgentGoalStore:
             if not (chat_id and session_id and source_message_id):
                 raise AgentGoalStoreError("Goal acceptance requires its owning chat, session and original user message ID.")
             try:
-                checks = goal_acceptance_checks(params.get("acceptanceChecks"))
+                checks = goal_acceptance_checks(params.get("acceptanceChecks"), tool_effect=self._tool_effect)
             except ValueError as exc:
                 raise AgentGoalStoreError(str(exc)) from exc
             acceptance = {"acceptanceChecks": checks, "sourceMessageId": source_message_id, "acceptanceReceipts": {}}
@@ -669,26 +675,16 @@ class AgentGoalStore:
             ):
                 return
             previous = goal.get("acceptanceReceipts") or {}
-            receipts = dict(previous)
-            steps = dict(goal.get("acceptanceReceiptSteps") or {})
-            selector = {field: receipt[field] for field in ("stepId", "stepIds") if receipt.get(field)}
             previous_pages = goal.get("acceptancePages") or {}
-            pages = dict(previous_pages)
-            for index, check in enumerate(goal["acceptanceChecks"]):
-                key = str(index)
-                if key in receipts:
-                    continue
-                coverage = {"0": pages[key]} if key in pages else {}
-                if goal_acceptance_receipt(check, receipt, page_coverage=coverage):
-                    receipts[key] = receipt_id
-                    if selector:
-                        steps[key] = selector
-                if coverage:
-                    pages[key] = coverage["0"]
+            receipts, steps, pages = record_goal_acceptance(
+                goal["acceptanceChecks"], previous, goal.get("acceptanceReceiptSteps") or {},
+                previous_pages, receipt_id, receipt, action_target,
+            )
             if receipts != previous or pages != previous_pages:
                 self._append({"event": "goal_acceptance_observed", "goalId": goal_id,
                               "acceptanceReceipts": receipts, "acceptancePages": pages,
-                              **({"acceptanceReceiptSteps": steps} if steps else {})})
+                              **({"acceptanceReceiptSteps": steps}
+                                 if steps or "acceptanceReceiptSteps" in goal else {})})
 
     def handoff_acceptances(self, *, session_id: str, project_root: str) -> list[dict[str, Any]]:
         if not session_id:
@@ -742,7 +738,7 @@ class AgentGoalStore:
                         or self._normalize_path(params.get("projectRoot") or "") != self._normalize_path(current.get("projectRoot") or "")):
                     raise AgentGoalStoreError("Register acceptance for the active goalId in its owning chat, session and project.", 409)
                 try:
-                    checks = goal_acceptance_checks(params.get("acceptanceChecks"))
+                    checks = goal_acceptance_checks(params.get("acceptanceChecks"), tool_effect=self._tool_effect)
                 except ValueError as exc:
                     raise AgentGoalStoreError(str(exc)) from exc
                 if current.get("acceptanceChecks"):
@@ -760,7 +756,7 @@ class AgentGoalStore:
                 self._append({"event": "goal_owner_bound", "goalId": goal_id, "chatId": current["chatId"],
                               "sessionId": owner["sessionId"], "projectRoot": current.get("projectRoot") or ""})
             if status == "complete":
-                if current.get("acceptanceChecks") and not self._accepted(current) and not (current.get("wakeAt") or current.get("wakeEveryMinutes")):
+                if current.get("acceptanceChecks") and not self._accepted(current):
                     raise AgentGoalStoreError("The Goal still needs its registered acceptance receipts.", 409)
                 return self.update(
                     goal_id,

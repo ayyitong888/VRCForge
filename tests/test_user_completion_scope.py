@@ -141,7 +141,7 @@ def test_tool_calls_bind_only_the_authenticated_input_and_return_the_change(tmp_
     assert len(sent) == 1 and "取消外观验收" in json.dumps(json.loads(sent[0]), ensure_ascii=False)
 
 
-def test_acceptance_can_cover_multiple_items_and_does_not_replace_user_checks(tmp_path):
+def test_acceptance_records_the_quote_without_creating_any_technical_receipt(tmp_path):
     d = _domain(tmp_path)
     with user_input(d, "确认左眼"):
         _seed(d, [row("a", [tool_check("extra"), {**tool_check("user"), "userQuote": "确认左眼"}, MILESTONE]),
@@ -149,7 +149,7 @@ def test_acceptance_can_cover_multiple_items_and_does_not_replace_user_checks(tm
     with user_input(d, "通过", "approval"):
         accepted = d.update("a", {**SCOPE, "acceptanceQuote": "通过", "status": "completed"}, ProgressEvidence())["progress"]
         assert accepted["userAcceptance"] == {"inputId": "approval", "quote": "通过"}
-        assert set(accepted["completionEvidence"]) == {"0", "2"}
+        assert not accepted["completionEvidence"]
         assert accepted["status"] != "completed"
         assert not d.find("b", SCOPE)["completionEvidence"]
         second = d.update("b", {**SCOPE, "acceptanceQuote": "通过"}, ProgressEvidence())["progress"]
@@ -162,4 +162,5 @@ def test_acceptance_can_cover_multiple_items_and_does_not_replace_user_checks(tm
             d.update("b", {**SCOPE, "acceptanceQuote": "通过"}, ProgressEvidence())
     with user_input(d, "第二套也通过", "second"):
         result = d.update("b", {**SCOPE, "acceptanceQuote": "第二套也通过"}, ProgressEvidence())
-        assert result["progress"]["status"] == "completed"
+        assert result["progress"]["status"] != "completed"
+        assert not result["progress"]["completionEvidence"]

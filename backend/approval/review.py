@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -9,7 +11,7 @@ from typing import Any, Callable
 from backend.providers.errors import PlannerProviderNotConfiguredError, RuntimePlannerProviderCancelledError
 from backend.providers.turn_model import PreparedModel, ProviderWorkers, RuntimePlannerProviderTurnBinding
 from backend.common.redaction import copy_planner_value as redact_sensitive
-from backend.common.values import ensure_dict
+from backend.common.values import ensure_dict, iter_param_leaf_values
 from backend.tasks.todo_gates import ACTIVE_STATUSES
 from backend.unity.transaction_contract import NAME as TRANSACTION, public_transaction_receipt
 from context_compaction import redact_context_text, redact_user_context_text
@@ -23,13 +25,21 @@ def review_failure_reason(decision: str) -> str:
 
 
 def request_evidence(task: dict[str, Any]) -> dict[str, Any]:
-    """The current input is authoritative. The task is context only."""
+    """An owned answer refines the original assignment. A new user request stands on its own."""
     current = task.get("currentWriteRequest") or {}
-    text = current.get("text") if current else task.get("objective") or task.get("userObjective")
+    is_owned_answer = (
+        str(current.get("inputId") or "").startswith("question-answer:")
+        and current.get("answerTaskId") == task.get("taskId")
+        and not current.get("replacesClientTurnId")
+    )
+    text = ((current.get("assignmentObjective") or task.get("objective") or task.get("userObjective"))
+            if is_owned_answer else current.get("text") if current else task.get("objective") or task.get("userObjective"))
     objective = redact_sensitive({"objective": text}).get("objective")
     evidence = {"userObjective": redact_user_context_text(str(objective or ""))}
     if current.get("question"):
         evidence["question"] = redact_user_context_text(current["question"])
+    if is_owned_answer:
+        evidence["currentAnswer"] = redact_user_context_text(str(current.get("text") or ""))
     owner = current.get("assignmentTaskId") or current.get("answerTaskId")
     if owner and owner == task.get("taskId") and current.get("openWork") and not current.get("replacesClientTurnId"):
         evidence["unfinishedAssignment"] = {
@@ -37,6 +47,32 @@ def request_evidence(task: dict[str, Any]) -> dict[str, Any]:
             "openWork": redact_sensitive(current["openWork"]),
         }
     return evidence
+
+
+def owned_question_choice(task: Any) -> bool:
+    """Whether an authenticated, owned answer selected a declared ordinary choice."""
+    if not isinstance(task, dict):
+        return False
+    current = task.get("currentWriteRequest")
+    if not isinstance(current, dict):
+        return False
+    task_id = task.get("taskId")
+    if (not task_id or current.get("assignmentTaskId") != task_id or current.get("answerTaskId") != task_id
+            or current.get("replacesClientTurnId") or not str(current.get("inputId") or "").startswith("question-answer:")
+            or current.get("questionKind") != "decision"):
+        return False
+    if not any(isinstance(item, dict) and item.get("status") in (ACTIVE_STATUSES | {"pending"})
+               for item in current.get("openWork", ())):
+        return False
+    option_id = current.get("selectedOptionId")
+    if not option_id or option_id in {"skip", "custom"}:
+        return False
+    answer = current.get("text")
+    return any(
+        isinstance(option, dict) and option.get("id") == option_id
+        and isinstance(answer, str) and answer in {option.get("value"), option.get("label")}
+        for option in current.get("questionOptions", ())
+    )
 
 
 @dataclass
@@ -51,7 +87,7 @@ class AssignmentReview:
         owner = (task.get("sessionId"), task.get("projectRoot"), task.get("taskId"),
                  current.get("inputId"), current.get("text"), current.get("assignmentObjective"))
         work = frozenset((item["progressId"], item.get("instanceId"), item.get("title"))
-                         for item in current.get("openWork", ()) if item.get("status") in ACTIVE_STATUSES)
+                         for item in current.get("openWork", ()) if item.get("status") in (ACTIVE_STATUSES | {"pending"}))
         if (all(owner) and work and all(all(item) for item in work) and not current.get("replacesClientTurnId")
                 and current.get("assignmentTaskId") == task["taskId"]):
             return (*owner, current.get("question"), work)
@@ -76,11 +112,97 @@ def project_review(review, task, mode, project):
     return None
 
 
+def observed_assignment_target(task, requested, prepared):
+    """Ordinary turns can continue on a resource already identified in this project's live task."""
+    current = task.get("currentWriteRequest") or {}
+    if (not AssignmentReview.scope(task) or current.get("question") or current.get("answerTaskId")
+            or current["inputId"].startswith("question-answer:")):
+        return False
+    target = {key: value for key, value in requested.items() if key not in {"projectRoot", "projectPath"}}
+    if not target or not all(isinstance(value, str) for value in target.values()):
+        return False
+    if any(prepared.get(key) != value for key, value in target.items()):
+        return False
+    for action in task.get("priorActions", ()):
+        prior = action.get("target") or {}
+        if (action.get("status") != "completed"
+                or Path(prior.get("projectPath") or prior.get("projectRoot") or "") != Path(task["projectRoot"])):
+            continue
+        if all(prior.get(key) == value for key, value in target.items()):
+            return True
+        if len(target) == 1:
+            key, value = next(iter(target.items()))
+            references = ensure_dict(action.get("outcome")).get("references")
+            if any(field.rsplit(".", 1)[-1] == key and observed == value
+                   for field, observed in iter_param_leaf_values(references)):
+                return True
+    return False
+
+
+def shell_assignment_scope(task, classification, segments, write_targets, *, read_pipeline):
+    """Check the parsed invocation's resource scope without changing its write classification."""
+    current = task.get("currentWriteRequest") or {}
+    root = Path(classification["projectRoot"])
+    cwd = Path(classification["cwd"])
+    if not current or not AssignmentReview.scope(task):
+        return ""
+    if (root != Path(task["projectRoot"]) or Path(classification["workspaceRoot"]) != root
+            or not cwd.is_relative_to(root)):
+        return "outside"
+    uncertain = cwd != root
+    executable_suffixes = (os.environ.get("PATHEXT") or ".EXE").casefold().split(os.pathsep)
+    if any(not path.is_relative_to(root) or path.suffix.casefold() in executable_suffixes for path in write_targets):
+        return "outside"
+    choice = owned_question_choice(task)
+    programs = []
+    project_paths = False
+    for words in segments:
+        if not words or not words[0]:
+            uncertain = True
+            continue
+        for index, word in enumerate(words):
+            if not ("/" in word or "\\" in word) or "://" in word or word.startswith("{"):
+                if not index and Path(word).suffix.casefold() in executable_suffixes:
+                    uncertain = True
+                continue
+            if "$" in word or "`" in word:
+                uncertain = True
+                continue
+            try:
+                path = (cwd / word).resolve()
+            except (OSError, RuntimeError, ValueError):
+                uncertain = True
+                continue
+            if not path.is_relative_to(root):
+                if not index:
+                    return "outside"
+                uncertain = True
+                continue
+            if not index:
+                programs.append(path)
+            else:
+                project_paths = True
+    if programs:
+        created = {root / name for action in task.get("actions") or task.get("priorActions", ())
+                   if action.get("kind") == "shell" and action.get("status") == "completed"
+                   and (outcome := ensure_dict(action.get("outcome"))).get("verification", {}).get("state") == "passed"
+                   for name in ensure_dict(outcome.get("references")).get("createdFiles", ())}
+        for path in programs:
+            named_asset = (choice and path.is_relative_to(root / "Assets") and re.search(
+                rf"(?<![\w./\\-]){re.escape(path.name)}(?![\w./\\-])", current.get("question", ""), re.IGNORECASE))
+            if not path.is_file() or not (path in created or named_asset):
+                return "outside"
+        covered = choice or not write_targets
+    else:
+        covered = choice and project_paths and read_pipeline and not write_targets
+    return "covered" if covered and not uncertain else ""
+
+
 _RESUME_RULE = (
     "Use resume_task only if this exact action is safe AND this input authorizes continuing the active work "
     "(in_progress or running) in full permission mode. An answer resolving how to proceed with the original "
     "assignment can qualify. This covers subsequent operations in the same active scope, so all active items "
-    "must be authorized. Pending items are context only. "
+    "must be authorized, including pending items present in the task's effective plan. "
     "Never grant it for a status inquiry, retaining a version, a single change, an ambiguous choice, an unselected alternative, "
     "a new objective or a change outside that assignment. Single-action approval grants no further authority. "
 )
@@ -150,8 +272,8 @@ def review_auto_shell(
     if can_resume:
         prompt = _RESUME_RULE + prompt
     if "unfinishedAssignment" in evidence or "question" in evidence:
-        prompt = ("Only the current userObjective can authorize continuation. Use question and unfinishedAssignment "
-                  "as context only. Deny changes for status inquiries or unselected alternatives. " + prompt)
+        prompt = ("Use userObjective as the authorized objective. A currentAnswer only resolves its question. "
+                  "Deny changes for status inquiries, unselected alternatives or new output locations. " + prompt)
     try:
         decision = json.loads(request_text(prompt))
     except RuntimePlannerProviderCancelledError:
@@ -262,7 +384,8 @@ def review_auto_approval(
     if current:
         prompt = (
             (_RESUME_RULE if can_resume else "") +
-            "Use userObjective as the current request and question only to interpret its answer. "
+            "Use userObjective as the authorized task objective. A currentAnswer is only the answer to question and does not replace that objective. "
+            "For other inputs, use current request text as the current request. "
             "An unfinishedAssignment may continue only within the original scope and the user's current choice. "
             "Require explicit intent for every target and value in a group. Retaining a version, status questions, "
             "prior work, approvals, failed attempts "

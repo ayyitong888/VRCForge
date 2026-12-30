@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from agent_progress_evidence import accepted_receipt, matched_checks
 from agent_receipt_facts import extract_receipt_facts
+from backend.approval.review import owned_question_choice
 from backend.common.values import ensure_dict, ensure_list
 from backend.compaction.completion_facts import RUNTIME_READ, confirmed_milestones, merge_receipts
 from backend.tasks import asset_trials, questions as question_tasks
@@ -120,11 +121,8 @@ def current_write_scope(request, seed, active_todo):
         actions = () if previous is not None else seed.get("actions") or seed.get("priorActions", ())
         live = assignment_work(task_id, active_todo, actions)
         if previous is not None:
-            admitted = {(item["progressId"], item.get("instanceId")) for item in previous}
-            if any(item["status"] in ACTIVE_STATUSES and (item["progressId"], item.get("instanceId")) not in admitted
-                   for item in live):
-                return scope
-            live = [item for item in live if (item["progressId"], item.get("instanceId")) in admitted]
+            admitted = {(item["progressId"], item.get("instanceId"), item.get("title")) for item in previous}
+            live = [item for item in live if (item["progressId"], item.get("instanceId"), item.get("title")) in admitted]
         if live:
             scope["openWork"] = live
     return scope
@@ -180,7 +178,7 @@ def final_reply_advice(reason, conflicting_writes, plan, assessment, active_todo
 
 
 def progress_scope_steps(tool, params, task_loop, steps):
-    if not tool.startswith("vrcforge_progress_"):
+    if tool not in PROGRESS_MUTATION_SCHEMAS:
         return ()
     if cited_progress_refs(progress_investigation_uses(params)):
         return (*task_loop.historical_steps(), *steps)
@@ -197,12 +195,17 @@ def feedback_source(inputs: list[tuple[str, str]], text: str, **source_ids: str)
 
 
 @contextmanager
-def bind_completion_receipts(progress, tool, receipts, user_inputs=()):
-    if not tool.startswith("vrcforge_progress_") or not (receipts or user_inputs):
+def bind_completion_receipts(progress, tool, receipts, user_inputs=(), request=None):
+    if tool not in PROGRESS_MUTATION_SCHEMAS or not (receipts or user_inputs):
         yield
         return
-    token = progress.turn.set(replace(progress.turn.get(), completion_receipts=tuple(receipts),
-                                      user_inputs=tuple(user_inputs)))
+    turn = progress.turn.get()
+    work = ()
+    if (user_inputs and owned_question_choice({"taskId": turn.task_id, "currentWriteRequest": request})
+            and user_inputs[-1] == (request["inputId"].removeprefix("question-answer:"), request["text"])):
+        work = tuple((row["progressId"], row["instanceId"]) for row in request["openWork"] if row.get("instanceId"))
+    token = progress.turn.set(replace(turn, completion_receipts=tuple(receipts),
+                                      user_inputs=tuple(user_inputs), decision_work=work))
     try:
         yield
     finally:

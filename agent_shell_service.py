@@ -29,7 +29,7 @@ from agent_shell_powershell import parse_powershell
 from backend.desktop.powershell_parser import ParserWorker
 from backend.desktop.powershell_readonly import args_are_read_only as _ps_args_are_read_only
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
-from backend.approval.review import ShellAutoReview, project_review, request_evidence
+from backend.approval.review import ShellAutoReview, project_review, request_evidence, shell_assignment_scope
 from backend.providers.errors import RuntimePlannerProviderCancelledError
 from backend.desktop.shell_policy_receipts import ShellDenial, parser_failure, receipt_text, requested_policy_denial
 from backend.diagnostics.tool_receipt import diagnostic_receipt
@@ -324,6 +324,7 @@ class AgentShellService:
         *,
         unity_project_access: bool = False,
         bound_project_root: str | Path | None = None,
+        task_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if isinstance(params, str):
             params = {"command": params}
@@ -433,11 +434,12 @@ class AgentShellService:
         if guard is None and project is None and len(discovered) == 1:
             protected_project = next(iter(discovered.values()))
         warning_items: list[dict] = []
+        write_targets = set() if task_context else None
         denial = destructive_shell_denial(
             command, cwd, workspace_root, guard.registered_roots if guard is not None else (),
             self._find_unity_project_root, segments=native_segments, transaction_root=protected_project,
             checkpoint_paths=self._ports.checkpoint_paths(),
-            environment=environment, meta_warnings=warning_items,
+            environment=environment, meta_warnings=warning_items, write_targets=write_targets,
         )
         warnings = [item["message"] for item in warning_items]
         if denial:
@@ -501,6 +503,10 @@ class AgentShellService:
                                              decision={"status": "warning", "rule": "shell_asset_meta_warning"}))
         if git_argv:
             result["gitReadOnlyArgv"] = git_argv
+        if task_context and protected_project and not read_only and not irreversible_reason and not params.get("env"):
+            result["assignmentScope"] = shell_assignment_scope(
+                task_context, result, command_segments, write_targets, read_pipeline=read_pipeline,
+            )
         return result
 
     def execute(
@@ -519,6 +525,7 @@ class AgentShellService:
                 params,
                 unity_project_access=unity_project_access,
                 bound_project_root=bound_project_root,
+                task_context=task_context,
             )
             command = classification["command"]
             if classification["risk"] == "reject":
@@ -555,11 +562,17 @@ class AgentShellService:
                 return response
             current_request = (task_context or {}).get("currentWriteRequest")
             mode = self._ports.approvals.execution_mode()
+            assignment_scope = classification.pop("assignmentScope", "")
+            if mode == "roslyn_full_auto" and current_request and assignment_scope == "outside":
+                return self._request_shell_approval(
+                    params, classification, agent_name, task_context,
+                    review_manual_reason="The command introduces a new output location or executable outside the confirmed scope.",
+                )
             scoped = None if classification.get("irreversible") else project_review(
                 assignment_review, task_context, mode, classification["projectRoot"])
             if task_context is not None and (mode == "auto" or (
                 mode == "roslyn_full_auto" and current_request and not classification["readOnly"]
-                and not (scoped and scoped.covers(task_context))
+                and not (assignment_scope == "covered" or scoped and scoped.covers(task_context))
             )):
                 params = dict(params)
                 environment_overrides = self._environment_overrides(params)

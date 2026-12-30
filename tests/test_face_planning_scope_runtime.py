@@ -58,3 +58,21 @@ def test_scope_filter_preserves_default_and_unknown_review():
     assert filter_planning_payload_to_face_blendshapes(payload)["summary"]["blendshapeCount"] == 2
     unknown = filter_planning_payload_to_face_blendshapes(payload, scope="face_unknown")
     assert [s["name"] for s in unknown["avatars"][0]["renderers"][0]["blendshapes"]] == ["custom_cheek"]
+
+
+@pytest.mark.parametrize("mesh,names", [
+    ("Mesh01", ["Eye_Size", "Eye_Adjust", "眉毛_Size"]),
+    ("Face", ["Eye_Adjust", "眉毛_Size"]),
+])
+def test_conflicting_face_blendshape_and_renderer_names_remain_in_review_scope(mesh, names):
+    from vrchat_blendshape_agent import filter_planning_payload_to_face_blendshapes
+
+    payload = {"avatars": [{"avatarPath": "Scene/Avatar", "renderers": [{
+        "rendererName": mesh, "rendererPath": f"Scene/Avatar/{mesh}", "meshName": mesh,
+        "blendshapes": [{"name": name} for name in [
+            "-- Shape --", *names, "Eye_Blink", "vrc.v_aa", "Eye_Smile", "-- Expression --", "Eye_Width",
+        ]],
+    }]}]}
+    unknown = filter_planning_payload_to_face_blendshapes(payload, scope="face_unknown")
+    assert [row["name"] for row in unknown["avatars"][0]["renderers"][0]["blendshapes"]] == names
+    assert filter_planning_payload_to_face_blendshapes(payload, scope="face_static")["summary"]["blendshapeCount"] == 0

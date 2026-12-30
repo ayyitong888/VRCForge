@@ -123,6 +123,50 @@ def test_terminal_approval_must_belong_to_the_same_execution_and_session():
         assert settled[key] == receipt["outcome"][key]
 
 
+def test_manual_shell_approval_settles_on_the_next_user_turn_even_if_continuation_was_interrupted(tmp_path):
+    from backend.agent.tool_actions import TurnToolDispatch
+
+    approval = approval_record()
+    dispatch = TurnToolDispatch("chat", "client", "turn", "", "", False, "agent", "")
+    pending = {"ok": True, "status": "pending_approval", "approvalId": approval["id"],
+               "approval": {"id": approval["id"], "status": "pending", "taskContext": approval["taskContext"]}}
+    payload = dispatch.execute_shell(
+        SimpleNamespace(execute=lambda *a, **kw: pending), step_tool="shell", command="install", shell_cwd="",
+        shell_workspace_root="", shell_step_params={}, summary="", action_approval_seed=lambda **kw: {},
+        unity_shell_access=False, bound_shell_project="", shell_poll_allowed=lambda: False,
+    )
+    task = AgentTaskLoop("install", session_id="chat", task_id="task")
+    task.record_action(kind="shell", tool="shell", action_id="launch", arguments={"command": "install"},
+                       raw_result=payload, outcome=payload["outcome"])
+    assert payload["outcome"]["status"] == "awaiting_approval"
+    assert task.pending_obligations()[0]["verificationProfile"] == "shell_exit_zero"
+    resumed = AgentTaskLoop("continue", session_id="chat", task_id="task")
+    resumed.resume_pending_task({"receipts": task.pending_receipts(), "obligations": task.pending_obligations()})
+    settle(approval, {"exitCode": 0, "processTreeIdle": True},
+           {"id": "snapshot", "status": "ready", "shellChanges": {"file": {}}})
+    state = {}
+    audit = tmp_path / "approvals.jsonl"
+    service = approval_service(state, lambda: audit)
+    for wrong in (
+        {"taskContext": {**approval["taskContext"], "actionId": "another"}},
+        {"id": "new-approval"}, {"status": "revoked"}, {"status": "applying"},
+        {"executionId": "old"}, {"shellSessionId": "other-process"},
+        {"completionOutcome": {**approval["completionOutcome"], "status": "pending"}},
+        {"resultSummary": {**approval["resultSummary"], "exitCode": 1}},
+        {"resultSummary": {**approval["resultSummary"], "readbackVerified": False}},
+    ):
+        state["approval"] = {**approval, **wrong}
+        resumed.reconcile_shell_approvals(service.shell_completion_outcomes)
+        assert resumed.has_unmet_requirements() and not resumed.completed_action_ids()
+    audit.write_text(json.dumps({"event": "approval_applied", "approval": approval}), encoding="utf-8")
+    state.clear()
+    resumed.reconcile_shell_approvals(service.shell_completion_outcomes, recover=True)
+    assert resumed.completed_action_ids() == ["launch"]
+    assert not resumed.pending_obligations() and not resumed.pending_receipts()
+    assert resumed._actions["launch"]["outcome"]["exitCode"] == 0
+    assert state == {}
+
+
 def test_different_poll_target_or_unsettled_write_cannot_complete_launch():
     snapshot = {"sessionId": "process", "status": "finished", "exitCode": 0}
     for loop, requested in ((launch(), "other"), (launch(approval_record()), "process")):

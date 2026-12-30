@@ -178,11 +178,11 @@ def _photo(ref, path=LAYER, second=2, region="foot"):
             "outcome": {"status": "done"}}
 
 
-def _record(domain, *steps, verdict="ineffective", question="Check the heel fit", todo="fit"):
+def _record(domain, *steps, verdict="ineffective", question="Check the heel fit", todo="fit", action_ref=None):
     token = domain.turn.set(ProgressTurn(SCOPE["sessionId"], SCOPE["projectRoot"], "", None, steps))
     try:
         return domain.update(todo, {**SCOPE, "investigation": {"currentQuestion": question,
-            "lastAttempt": {"actionRef": steps[-1]["actionId"], "disposition": verdict}}}, ProgressEvidence())["progress"]
+            "lastAttempt": {"actionRef": action_ref or steps[-1]["actionId"], "disposition": verdict}}}, ProgressEvidence())["progress"]
     finally:
         domain.turn.reset(token)
 
@@ -190,6 +190,41 @@ def _record(domain, *steps, verdict="ineffective", question="Check the heel fit"
 def _fit(domain):
     _seed(domain, [{"id": "fit", "title": "Inspect fit", "status": "in_progress"}])
     return domain
+
+
+@pytest.mark.parametrize("before,after", [(False, False), (True, False), (False, True), (True, True)])
+def test_progress_reads_do_not_change_trial_ownership(tmp_path, before, after):
+    domain = _fit(_domain(tmp_path))
+    listing = {"tool": "vrcforge_progress_list", "actionId": "list", "kind": "skill",
+               "result": domain.list(session_id=SCOPE["sessionId"], project_root=SCOPE["projectRoot"]),
+               "outcome": {"status": "ok"}}
+    read = {"tool": "vrcforge_inspect_material_properties", "actionId": "inspect", "kind": "skill",
+            "harnessObservedAt": "2026-01-01T10:00:05Z", "outcome": {"status": "ok"},
+            "result": {"ok": True, "materialAssetPath": QUEUE["materialAssetPath"]}}
+    steps = [_write("trial"), *([listing] if before else []), read, *([listing] if after else [])]
+    _record(domain, *steps, action_ref="inspect")
+    trial = _pending(_domain(tmp_path))
+    assert (trial["actionId"], trial["observationRef"], trial["checkpointId"]) == ("trial", "inspect", "cp1")
+    assert trial["failed"] and not trial["earlierWrites"]
+
+
+@pytest.mark.parametrize("changed", ["material", "restore", "later_write"])
+def test_observation_cannot_claim_another_material_or_a_superseded_attempt(tmp_path, changed):
+    domain = _fit(_domain(tmp_path))
+    read = {"tool": "vrcforge_inspect_material_properties", "actionId": "inspect", "kind": "skill",
+            "harnessObservedAt": "2026-01-01T10:00:05Z", "outcome": {"status": "ok"},
+            "result": {"ok": True, "materialAssetPath": QUEUE["materialAssetPath"]}}
+    steps = [_write("trial"), read]
+    if changed == "material":
+        read["result"]["materialAssetPath"] = "Assets/Other.mat"
+        read["result"]["rendererPath"] = LAYER
+    elif changed == "restore":
+        steps.append({"tool": "vrcforge_restore_checkpoint", "actionId": "restore", "kind": "write",
+                      "outcome": {"status": "done"}, "result": {"ok": True, "checkpointId": "cp1", "restored": True}})
+    else:
+        steps.append(_write("newer", checkpoint="cp2"))
+    _record(domain, *steps, action_ref="inspect")
+    assert not _pending(domain)
 
 
 @pytest.mark.parametrize("verdict", ["failed", "ineffective", "rejected"])

@@ -23,6 +23,7 @@ _POINTER_FIELDS = ("pointerId", "pointerReadCall", "readEpoch")
 ACTIVE_STATUSES = frozenset({"in_progress", "running"})
 UNCHECKED_TODO_STATUSES = ACTIVE_STATUSES | {"pending", "blocked"}
 _SYSTEM_OWNED_FIELDS = {
+    "pendingVisualReviewIds", "withdrawnVisualReviews",
     *_POINTER_FIELDS, "ownerTaskId", "userAcceptance", "harnessChecks", "milestones", "pendingTrial", "completionCheckSources",
 }
 
@@ -83,7 +84,8 @@ def open_completion_checks(
     return [
         (index, dict(check))
         for index, check in enumerate(checks)
-        if isinstance(check, Mapping) and not evidence.get(str(index))
+        if isinstance(check, Mapping) and (not (ref := evidence.get(str(index)))
+                                         or str(ref).startswith("user-acceptance:"))
     ]
 
 

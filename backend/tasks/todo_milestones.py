@@ -101,17 +101,18 @@ def latest_facts(facts: Any) -> list[dict[str, Any]]:
     return list(latest.values())
 
 
-def settle_checks(checks, evidence, milestones) -> None:
+def settle_checks(checks, evidence, milestones, *, received=()) -> None:
     """Rebuild only milestone-backed slots. A newer invalidation reopens its own blocker."""
     bindings = _slots(checks)
     if not bindings:
         return
-    for slot in bindings.values():
-        if not evidence.get(slot, "").startswith("user-acceptance:"):
-            evidence.pop(slot, None)
+    prior = {slot: evidence.pop(slot, None) for slot in bindings.values()}
     for fact in latest_facts(milestones):
         slot = bindings.get((fact.get("target"), fact["capability"]))
         if slot is not None and fact["status"] == "completed":
+            if (fact.get("source") == "authenticated_question_answer"
+                    and fact["receiptId"] != prior[slot] and fact["receiptId"] not in received):
+                continue
             evidence[slot] = fact["receiptId"]
 
 

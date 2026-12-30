@@ -209,8 +209,7 @@ def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_w
         guidance["instruction"] += (
             " Reconcile these TODOs with receipts and the user's latest scope. Continue authorized work, "
             "not another progress report. Do not resume unrelated work. Ask only for needed input. "
-            "For a real blocker, cite the failed or blocked actionId in completion_claim.evidence_action_ids "
-            "with satisfied=false. If only the output shows the obstacle, record the blocked TODO with its evidence."
+            "If blocked, report what remains unverified with satisfied=false. Cite the available evidence."
         )
         guidance["progressIds"] = [item["progressId"] for item in unfinished_todos]
         issues = unfinished_todos

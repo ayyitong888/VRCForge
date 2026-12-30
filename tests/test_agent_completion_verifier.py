@@ -101,22 +101,47 @@ def test_finalize_attaches_console_errors_for_reference_without_failing_write() 
     assert result["status"] == "done"
 
 
-def test_finalize_tolerates_unreadable_diagnostics_without_double_read_gate() -> None:
+@pytest.mark.parametrize("mode", ["unreadable", "compiling"])
+def test_unavailable_diagnostics_neither_certify_nor_fail_the_write(mode) -> None:
+    calls = []
+
+    def read(params):
+        calls.append(params)
+        if mode == "unreadable":
+            raise OSError("socket unavailable")
+        return _payload(compiling=True)
+
     verifier = UnityConsoleCompletionVerifier(
-        lambda _params: (_ for _ in ()).throw(ConnectionError("socket unavailable")),
-        timeout_seconds=2,
-        poll_seconds=0.01,
-        sleep=lambda _s: None,
+        read, timeout_seconds=2, monotonic=iter((0, 0, 2)).__next__,
+        sleep=lambda _s: pytest.fail("An unavailable or expired observation must not extend the wait."),
     )
     baseline = verifier.capture_baseline("unity_refresh_console", {})
     result = verifier.finalize(
         "unity_refresh_console",
         {},
         baseline,
-        {"ok": True, "status": "done"},
+        {"ok": True, "status": "done", "committed": True, "readbackVerified": True,
+         "readback": {"verified": True}, "persistenceState": "persisted"},
     )
     assert result["consoleErrors"] == []
-    assert result["consoleVerification"]["status"] == "passed"
+    assert len(calls) == 1
+    assert result["ok"] and result["status"] == "done"
+    diagnostic = result["consoleVerification"]
+    assert diagnostic["status"] == mode
+    assert "No Console errors" not in diagnostic["summary"]
+    from agent_tool_result_contract import native_success_receipt, normalize_agent_tool_result
+    from agent_task_loop import AgentTaskLoop
+    outcome = normalize_agent_tool_result(result, write=True)
+    action = AgentTaskLoop("Edit").record_action(kind="write", tool="fixture_write", arguments={},
+                                                 raw_result=result, outcome=outcome)
+    assert action["status"] == "completed"
+    projected = native_success_receipt({**action, "result": result})
+    assert projected["consoleVerification"]["status"] == mode
+    assert projected["consoleVerification"]["summary"] == diagnostic["summary"]
+    if mode == "unreadable":
+        assert diagnostic["readFailure"]["exceptionType"] == "OSError"
+    else:
+        assert diagnostic["isCompiling"] is True
 
 
 def test_compile_error_reader_csharp_removes_sha256_identity_digests() -> None:

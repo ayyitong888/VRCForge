@@ -3,9 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping
-from backend.common.values import ensure_dict, ensure_list
-from agent_task_loop import reportable_pre_mutation_write_failure
-from external_tool_result_contract import INCOMPLETE_OPERATION_STATES
+from backend.common.values import ensure_dict
 from checkpoint_user_policy import (
     bind_checkpoint_skip_for_correction,
     bind_continued_checkpoint_skip,
@@ -343,20 +341,6 @@ def conflicting_write_receipts(plan: Mapping[str, Any], assessment: Mapping[str,
     ]
 
 
-def _cites_blocker(claim, task):
-    cited = ensure_list(claim.get("evidenceActionIds") or claim.get("evidence_action_ids"))
-    for action in task.get("actions", ()):
-        if action["actionId"] not in cited:
-            continue
-        status = action["status"]
-        if status == "failed" or status in INCOMPLETE_OPERATION_STATES:
-            return True
-        outcome = ensure_dict(action.get("outcome"))
-        if status == "completed" and outcome.get("ready") is False and outcome.get("blockingReasons"):
-            return True
-    return False
-
-
 def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo, native_binding, child_read_only, task_loop,
@@ -407,22 +391,16 @@ def native_incomplete_reply_reason(
             and str(plan.get("reply") or "").strip() and task_loop.completed_action_ids()):
         # A read-only child can deliver its findings with explicitly partial coverage.
         return ""
-    if reason == "tool_failed" or status == "failed":
-        if reason == "tool_failed" and claim.get("satisfied") is True:
-            return "tool_failed"
-        failures = [action for action in task_snapshot.get("actions", [])
-                    if action.get("status") in {"failed", "unknown", "partial", "rollback_failed"}
-                    and task_loop.action_blocks_completion(action["actionId"])]
-        if not (explicit_incomplete and missing_check and failures and
-                all(reportable_pre_mutation_write_failure(action["outcome"]) for action in failures)):
-            return ""
-    if task_status in {"needs_user_action", "running"}:
+    if reason == "tool_failed" and claim.get("satisfied") is True:
+        return "tool_failed"
+    if reason == "tool_failed" or status == "failed" or task_status in {"needs_user_action", "running"}:
         return ""
-    if not missing_check and not (explicit_incomplete and visual_feedback):
-        if unfinished_todos and not gate and assessment.get("nextStep") == "done":
-            if explicit_incomplete and _cites_blocker(claim, task_snapshot):
-                return ""
-            return "unfinished_task_todos"
-        if explicit_incomplete or not task_loop.has_unmet_requirements(include_inherited=not standalone_answer):
+    if explicit_incomplete:
+        if not visual_feedback:
             return ""
-    return "visual_review_pending" if explicit_incomplete and not missing_check else "missing_acceptance_receipt"
+        return "missing_acceptance_receipt" if missing_check else "visual_review_pending"
+    if missing_check or task_loop.has_unmet_requirements(include_inherited=not standalone_answer):
+        return "missing_acceptance_receipt"
+    if unfinished_todos and not gate and assessment.get("nextStep") == "done":
+        return "unfinished_task_todos"
+    return ""

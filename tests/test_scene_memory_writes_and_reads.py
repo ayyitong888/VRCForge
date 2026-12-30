@@ -376,6 +376,9 @@ def test_receipt_pipeline_accepts_verified_in_memory_writes_and_fails_closed_on_
     )
     assert verified_outcome["status"] == "done", verified_outcome
     assert verified_outcome["readback"] == in_memory_raw["readback"]
+    assert {c["kind"]: c["state"] for c in verified_outcome["verification"]["checks"]} == {
+        "inMemoryReadback": "passed", "sceneSaved": "not_saved", "persistedReadback": "not_persisted",
+    }
 
     unverified_raw = {
         "ok": True,

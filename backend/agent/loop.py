@@ -28,7 +28,8 @@ from backend.agent import (
     write_receipts,
 )
 from backend.agent.action_policy import (
-    TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
+    TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason,
+    waiting_for_deferred_review,
 )
 from backend.agent.compaction import TurnWindow, retain_handoff_job_receipt
 from backend.agent.read_batch import TurnResultPages, prepare_read_batch, result_context
@@ -78,7 +79,7 @@ from agent_runtime_input import (
 from agent_runtime_turn_identity import continuation_identity, dispatch_turn_id
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_progress_evidence import accepted_receipt, visual_receipt_id
-from backend.agent import scene_save_receipts, todo_gate_hooks
+from backend.agent import todo_gate_hooks
 from backend.sessions.queue import cross_session_wake_chain
 from agent_runtime_event_projection import is_sub_agent_wait
 from agent_runtime_skill_executor import checkpoint_restore_absence_paths
@@ -506,13 +507,21 @@ def run_turn_body(
     )
     observations.resume_child_reports(batch_continuations, continuation, self.runtime_planner.projection, native_binding)
 
-    def native_question_reference(question_id: str) -> dict[str, str] | None:
+    def question_reference(question_id: str, *, task_id: str = "") -> dict[str, Any] | None:
         try:
-            question = self.questions.get_scoped(question_id, session_id=session_id, project_root=project_root)
+            question = self.questions.get_scoped(question_id, session_id=session_id, project_root=project_root, task_id=task_id)
         except AgentQuestionServiceError:
             return None
         text = question.get("question")
-        return {"id": "question:" + question_id, "text": text} if isinstance(text, str) and text else None
+        if not isinstance(text, str) or not text:
+            return None
+        ref = {"id": "question:" + question_id, "text": text}
+        if question.get("answerTaskId"):
+            ref.update(answerTaskId=question["answerTaskId"], selectedOptionId=question.get("selectedOptionId"),
+                       questionKind=question.get("kind"), questionOptions=question.get("options") or [])
+        return ref
+
+    owned_question_reference = partial(question_reference, task_id=task_loop.task_id)
 
     native_question_answer = None
     if continuation_source == "question_answered" and (question_id := continuation.get("questionId")):
@@ -537,7 +546,7 @@ def run_turn_body(
             source_text=(user_source["message"] if authenticated_app_input and isinstance(user_source.get("message"), str)
                          else str(params.get("message") or "")),
             attachments=attachments,
-            question_reference=native_question_reference, question_answer=native_question_answer,
+            question_reference=question_reference, question_answer=native_question_answer,
             input_source=input_source,
             project_context_active=project_context_active,
             late_approval_id=str(continuation.get("approvalId") or "") if approval_continuation else "",
@@ -598,16 +607,7 @@ def run_turn_body(
 
     def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
         task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes)
-        assessment = task_loop.gate_terminal(plan, standalone_answer=standalone_answer())
-        if (plan.get("nextStep") == "done" and assessment.get("nextStep") == "paused"
-                and latest_feedback.get("questionId") and not is_child
-                and not goal_delivery_id and not visual_feedback and not task_loop.has_unmet_requirements()
-                and not planner_observe.get("outstandingGoalChecks", {}).get("items")):
-            return scene_save_receipts.settle_review(
-                assessment, question_id=latest_feedback["questionId"], active_todo=planner_observe.get("activeTodo", ()),
-                steps=steps,
-            )
-        return assessment
+        return task_loop.gate_terminal(plan, standalone_answer=standalone_answer())
 
     native_incomplete_reply_continuations = 0
     native_incomplete_reply_limit = 2
@@ -830,7 +830,7 @@ def run_turn_body(
     if continuation_context.get("playReservation"):
         rounds.finish(continuation_context["playReservation"], {"result": approved_result, "outcome": continuation_completion.get("outcome")})
     if native_question_answer:
-        ref = native_question_reference(native_question_answer["id"]) or {}
+        ref = owned_question_reference(native_question_answer["id"]) or {}
         if owned_answer or authenticated_app_input:
             answer_request = turn_feedback.answer_request(
                 native_question_answer, ref, continuation_context, continuation,
@@ -881,7 +881,7 @@ def run_turn_body(
         if project_context_active and any(str(item.get("inputId") or "").startswith("question-answer:") for item in items):
             visual_feedback = self._runtime_visual_feedback(session_id, project_root)
         for item in items:
-            feedback = turn_feedback.record_steer(item, classify_steer, native_question_reference)
+            feedback = turn_feedback.record_steer(item, classify_steer, owned_question_reference)
             if feedback is not None:
                 latest_feedback, request = feedback
                 if request is not None:
@@ -1767,7 +1767,7 @@ def run_turn_body(
                         legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
                         progress_steps=todo_gate_hooks.progress_scope_steps(step_tool, step_params, task_loop, steps),
                         progress_epoch=native_turn.compaction_epoch() if step_tool in {"vrcforge_progress_update", "vrcforge_progress_replace"} else 0,
-                    ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts, user_inputs), (
+                    ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts, user_inputs, current_request), (
                         bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()
                     ), (
                         result_context(session_id, turn_id, project_root, [*model_context_steps, *steps], self.tool_results,
@@ -1930,7 +1930,7 @@ def run_turn_body(
             if (step_tool in {"vrcforge_progress_replace", "vrcforge_progress_create",
                               "vrcforge_progress_update", "vrcforge_progress_delete"}
                     and step_timeline_outcome.get("status") == "ok"):
-                if visual_feedback and "acceptanceQuote" in step_params:
+                if visual_feedback and ("scopeChanges" in step_params or step_params.get("status") == "cancelled"):
                     visual_feedback = self._runtime_visual_feedback(session_id, project_root)
                 self.progress.advance(session_id, project_root, todo_receipts, publish=True)
                 todo_tools = self.progress.completion_tools(session_id, project_root)

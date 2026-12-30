@@ -7,7 +7,6 @@ from backend.providers.gateway import Gateway, gateway_args, openai_auth
 
 import json
 import logging
-import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Lock
@@ -240,38 +239,21 @@ class ProviderModelCatalogService:
             return []
 
     def resolve_review_config(self, config: ProviderApiConfig, *, discover: bool = True) -> ProviderApiConfig:
-        """Prefer an advertised lightweight text route on the same Provider."""
-
-        models = self._model_cache.get(self._model_cache_key(config))
-        if models is None:
-            if not discover:
-                return config
+        """Keep the caller's route and choose a low review effort from its declared capabilities."""
+        models = self._catalog_items(config, discover=discover)
+        selected = next((model for model in models if model.get("id") == config.model), {})
+        if "reasoningEfforts" not in selected:
             try:
-                models = self.fetch_provider_models(config)
-            except Exception:
-                return config
-        candidates: list[tuple[int, str]] = []
-        for item in models:
-            model = str(item.get("id") or "").strip()
-            words = set(re.findall(r"[a-z]+", model.casefold()))
-            if not model or words & {"embedding", "moderation", "realtime", "transcribe", "tts", "image", "audio"}:
-                continue
-            for rank, sizes in enumerate(({"luna"}, {"nano", "haiku", "lite"}, {"mini", "flash", "small"})):
-                if words & sizes:
-                    break
-            else:
-                continue
-            try:
-                descriptor = self._policy.provider_model_descriptor(config.provider, model, config.api_type)
+                descriptor = self._policy.provider_model_descriptor(config.provider, config.model, config.api_type)
             except (RuntimeError, ValueError):
-                continue
-            capabilities = descriptor.get("capabilities") or []
-            if not capabilities or "text" in capabilities:
-                candidates.append((rank, model))
-        if not candidates:
-            return config
-        _, model = min(candidates, key=lambda candidate: (candidate[0], candidate[1] != config.model, candidate[1]))
-        return config if model == config.model else replace(config, model=model, thinking_level="")
+                descriptor = {}
+            selected = {**descriptor, **selected}
+        efforts = selected.get("reasoningEfforts")
+        if efforts == [] or selected.get("reasoningDisabledSupported") and "low" not in (efforts or ()):
+            level = "none"
+        else:
+            level = next((option for option in OPENAI_COMPATIBLE_EFFORTS if option in (efforts or ())), "low")
+        return replace(config, thinking_level=level)
 
     @staticmethod
     def _model_cache_key(config: ProviderApiConfig) -> tuple[str, str, str]:

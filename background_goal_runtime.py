@@ -182,10 +182,6 @@ def classify_runtime_plan_outcome(plan: Any) -> tuple[str, str]:
             return "parked", "preview_rejection_reported"
         claim = plan.get("completionClaim") or plan.get("completion_claim")
         task = plan.get("task")
-        # An accepted review can finish without certifying the entire project save.
-        if (isinstance(gate, dict) and gate.get("reason") == "accepted_with_save_warning"
-                and gate.get("status") == "reported" and isinstance(task, dict) and task.get("status") == "completed"):
-            return "completed", gate["reason"]
         if (
             (isinstance(claim, dict) and claim.get("satisfied") is False)
             or (isinstance(task, dict) and task.get("status") == "failed")

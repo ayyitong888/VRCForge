@@ -165,8 +165,9 @@ def test_nested_package_plan_reports_cumulative_import_queue_size(tmp_path: Path
     make_project(project)
     source = tmp_path / "Bundle.zip"
     selected = "Product/Dress.unitypackage"
+    material = unitypackage_bytes(("Assets/Dress.mat", b"material"))
     with zipfile.ZipFile(source, "w") as archive:
-        archive.writestr("Product/MaterialPack.unitypackage", b"123")
+        archive.writestr("Product/MaterialPack.unitypackage", material)
         archive.writestr(selected, b"456")
     result = build_outfit_import_plan(
         source,
@@ -179,7 +180,7 @@ def test_nested_package_plan_reports_cumulative_import_queue_size(tmp_path: Path
         "Product/MaterialPack.unitypackage",
         selected,
     ]
-    assert plan["source"]["nestedUnityPackageImportSizeBytes"] == 6
+    assert plan["source"]["nestedUnityPackageImportSizeBytes"] == len(material) + 3
     assert "maxNestedUnityPackageBytes" not in plan["source"]
     assert plan["readyToApply"] is False
     assert plan["writeTarget"] == ""
@@ -597,6 +598,188 @@ def test_installed_shader_dependency_support_package_is_skipped_from_zip_queue(t
     assert skipped[0]["dependencyId"] == "liltoon"
 
 
+def test_unselected_zip_package_does_not_count_as_bundled_dependency(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    make_project(project)
+    package = tmp_path / "Bundle.zip"
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("Dress.unitypackage", unitypackage_bytes(("Assets/Dress.prefab", b"PREFAB")))
+        archive.writestr("Poiyomi Support.unitypackage", unitypackage_bytes(("Assets/Poiyomi/Shader.shader", b"SHADER")))
+
+    result = build_outfit_import_plan(
+        package, project_path=project, selected_unitypackage="Dress.unitypackage", dependency_mode="selected_only"
+    )
+    poiyomi = next(item for item in result["dependencyPreflight"]["entries"] if item["id"] == "poiyomi")
+
+    assert [item["path"] for item in result["plan"]["source"]["importQueue"]] == ["Dress.unitypackage"]
+    assert poiyomi["status"] == "not_detected"
+    assert poiyomi["blockingBeforeImport"] is False
+
+
+def test_dependency_found_only_in_unselected_zip_entry_does_not_block_target(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    make_project(project)
+    package = tmp_path / "Bundle.zip"
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("Dress.unitypackage", unitypackage_bytes(("Assets/Dress.prefab", b"PREFAB")))
+        archive.writestr("Poiyomi support pack.unitypackage", unitypackage_bytes(("Assets/Textures/cloth.png", b"TEX")))
+
+    result = build_outfit_import_plan(
+        package, project_path=project, selected_unitypackage="Dress.unitypackage", dependency_mode="selected_only"
+    )
+    poiyomi = next(item for item in result["dependencyPreflight"]["entries"] if item["id"] == "poiyomi")
+
+    assert result["plan"]["readyToApply"] is True
+    assert poiyomi["status"] == "not_detected"
+    assert poiyomi["blockingBeforeImport"] is False
+
+
+def test_unselected_shader_package_cannot_satisfy_selected_dependency(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    make_project(project)
+    package = tmp_path / "Bundle.zip"
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("Dress_lilToon.unitypackage", unitypackage_bytes(("Assets/Dress.prefab", b"PREFAB")))
+        archive.writestr("lilToon Support.unitypackage", unitypackage_bytes(("Assets/lilToon/Shader.shader", b"SHADER")))
+
+    result = build_outfit_import_plan(
+        package, project_path=project, selected_unitypackage="Dress_lilToon.unitypackage", dependency_mode="selected_only"
+    )
+    liltoon = next(item for item in result["dependencyPreflight"]["entries"] if item["id"] == "liltoon")
+
+    assert liltoon["status"] == "missing"
+    assert liltoon["blockingBeforeImport"] is True
+
+
+def test_incomplete_installed_shader_support_manifest_is_not_skipped(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    make_project(project, {"jp.lilxyzw.liltoon": "1.8.0"})
+    package = tmp_path / "Bundle.zip"
+    import io
+
+    incomplete = io.BytesIO()
+    with tarfile.open(fileobj=incomplete, mode="w:gz") as nested:
+        write_tar_member(nested, "0001/pathname", b"Assets/lilToon/Shader.shader")
+        write_tar_member(nested, "0001/asset", b"SHADER")
+        write_tar_member(nested, "0002/pathname", b"Assets/lilToon/Editor/Installer.cs")
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("Dress.unitypackage", unitypackage_bytes(("Assets/Dress.prefab", b"PREFAB")))
+        archive.writestr("lilToon_1.7.3.unitypackage", incomplete.getvalue())
+
+    result = build_outfit_import_plan(package, project_path=project)
+    package_order = result["dependencyPreflight"]["packageOrder"]
+    assert any(item["path"] == "lilToon_1.7.3.unitypackage" for item in result["plan"]["source"]["importQueue"])
+    assert package_order["skippedInstalledSupportPackages"] == []
+
+
+@pytest.mark.parametrize("extra", ["Assets/Dress/Body.png", "Assets/lilToon/Custom.png", "Assets/Other/Custom.shader"])
+def test_an_installed_shader_does_not_cover_unrelated_assets_in_the_same_package(tmp_path, extra):
+    project = tmp_path / "Project"
+    make_project(project, {"jp.lilxyzw.liltoon": "1.8.0"})
+    package = tmp_path / "Bundle.zip"
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("Dress.unitypackage", unitypackage_bytes(("Assets/Dress.prefab", b"PREFAB")))
+        archive.writestr("lilToon.unitypackage", unitypackage_bytes(
+            ("Assets/lilToon/Shader.shader", b"SHADER"), (extra, b"OTHER")))
+    result = build_outfit_import_plan(package, project_path=project)
+    assert not result["dependencyPreflight"]["packageOrder"]["skippedInstalledSupportPackages"]
+    assert extra in result["plan"]["expectedAssetPaths"]
+
+
+def test_unselected_package_cannot_supply_the_selected_prefab_or_claim_support_by_name(tmp_path):
+    project = tmp_path / "Project"
+    make_project(project)
+    package = tmp_path / "Bundle.zip"
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("00_MaterialPack.unitypackage", unitypackage_bytes(("Assets/Other.prefab", b"PREFAB")))
+        archive.writestr("Dress.unitypackage", unitypackage_bytes(("Assets/Dress.prefab", b"PREFAB")))
+    result = build_outfit_import_plan(package, project_path=project, selected_unitypackage="Dress.unitypackage")
+    assert [row["path"] for row in result["plan"]["source"]["importQueue"]] == ["Dress.unitypackage"]
+    assert result["plan"]["selectedPrefab"] == "Assets/Dress.prefab"
+
+
+def test_installed_shader_support_requires_every_material_guid_in_the_package(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    make_project(project, {"jp.lilxyzw.liltoon": "1.8.0"})
+    installed_guid = "a" * 32
+    missing_guid = "b" * 32
+    existing_material = project / "Assets" / "Existing.mat"
+    existing_material.write_bytes(b"material")
+    existing_material.with_suffix(".mat.meta").write_text(f"fileFormatVersion: 2\nguid: {installed_guid}\n", encoding="utf-8")
+
+    import io
+    support = io.BytesIO()
+    with tarfile.open(fileobj=support, mode="w:gz") as nested:
+        for guid, path in (
+            ("c" * 32, "Assets/lilToon/Shader.shader"),
+            (installed_guid, "Assets/lilToon/Materials/Installed.mat"),
+            (missing_guid, "Assets/lilToon/Materials/Missing.mat"),
+        ):
+            write_tar_member(nested, f"{guid}/pathname", path.encode())
+            write_tar_member(nested, f"{guid}/asset", b"asset")
+            if path.endswith(".mat"):
+                write_tar_member(nested, f"{guid}/asset.meta", f"fileFormatVersion: 2\nguid: {guid}\n".encode())
+
+    package = tmp_path / "Bundle.zip"
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("Dress.unitypackage", unitypackage_bytes(("Assets/Dress.prefab", b"PREFAB")))
+        archive.writestr("lilToon.unitypackage", support.getvalue())
+
+    result = build_outfit_import_plan(package, project_path=project)
+    queue = result["dependencyPreflight"]["packageOrder"]["importQueue"]
+    skipped = result["dependencyPreflight"]["packageOrder"]["skippedInstalledSupportPackages"]
+
+    assert any(item["path"] == "lilToon.unitypackage" for item in queue)
+    assert skipped == []
+
+
+def test_complete_shader_package_with_installer_script_is_not_skipped(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    make_project(project, {"jp.lilxyzw.liltoon": "1.8.0"})
+    installed_guid = "a" * 32
+    existing_material = project / "Assets" / "Existing.mat"
+    existing_material.write_bytes(b"material")
+    existing_material.with_suffix(".mat.meta").write_text(f"fileFormatVersion: 2\nguid: {installed_guid}\n", encoding="utf-8")
+    package_path = tmp_path / "lilToon.unitypackage"
+    with tarfile.open(package_path, mode="w:gz") as nested:
+        for guid, path in (
+            ("c" * 32, "Assets/lilToon/Shader.shader"),
+            (installed_guid, "Assets/lilToon/Materials/Installed.mat"),
+            ("d" * 32, "Assets/lilToon/Editor/Installer.cs"),
+        ):
+            write_tar_member(nested, f"{guid}/pathname", path.encode())
+            write_tar_member(nested, f"{guid}/asset", b"asset")
+            if path.endswith(".mat"):
+                write_tar_member(nested, f"{guid}/asset.meta", f"fileFormatVersion: 2\nguid: {guid}\n".encode())
+
+    inspection = planner.inspect_outfit_package(package_path)
+    dependency = planner.installed_dependency_rule_for_queue_item(
+        {"role": "support"}, project,
+        {"jp.lilxyzw.liltoon": "1.8.0"},
+        package=inspection["unityPackages"][0],
+    )
+
+    assert inspection["unityPackages"][0]["pathnamesEvidenceComplete"] is True
+    assert dependency is None
+
+
+def test_installed_shader_support_with_unverified_material_guid_is_not_skipped(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    make_project(project, {"jp.lilxyzw.liltoon": "1.8.0"})
+    package = tmp_path / "Bundle.zip"
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("Dress.unitypackage", unitypackage_bytes(("Assets/Dress.prefab", b"PREFAB")))
+        archive.writestr("lilToon_1.7.3.unitypackage", unitypackage_bytes(
+            ("Assets/lilToon/Shader.shader", b"SHADER"),
+            ("Assets/lilToon/Materials/Toon.mat", b"MATERIAL"),
+        ))
+
+    result = build_outfit_import_plan(package, project_path=project)
+    queue = result["plan"]["source"]["importQueue"]
+    assert any(item["path"] == "lilToon_1.7.3.unitypackage" for item in queue)
+    assert result["dependencyPreflight"]["packageOrder"]["skippedInstalledSupportPackages"] == []
+
+
 def test_sibling_material_package_is_queued_before_direct_outfit(tmp_path: Path) -> None:
     project = tmp_path / "milltina"
     make_project(project)
@@ -706,6 +889,37 @@ def test_folder_package_selection_cannot_expand_the_write(tmp_path: Path, select
     assert [item["path"] for item in selected["plan"]["source"]["importQueue"]] == targets[:1]
 
 
+def test_automatic_multi_package_preview_keeps_choices_without_authorized_queue(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    make_project(project)
+    package = tmp_path / "Bundle.zip"
+    with zipfile.ZipFile(package, mode="w") as archive:
+        archive.writestr("Avatar.unitypackage", unitypackage_bytes(("Assets/Avatar.prefab", b"PREFAB")))
+        archive.writestr("AlternateAvatar.unitypackage", unitypackage_bytes(("Assets/Alternate.prefab", b"PREFAB")))
+        archive.writestr(
+            "PoiyomiCandidate.unitypackage",
+            unitypackage_bytes(("Assets/Poiyomi/Poiyomi.shader", b"SHADER")),
+        )
+
+    result = build_outfit_import_plan(package, project_path=project)
+    package_order = result["dependencyPreflight"]["packageOrder"]
+    dependency_entries = result["dependencyPreflight"]["entries"]
+    poiyomi = next(item for item in dependency_entries if item["id"] == "poiyomi")
+
+    assert result["ok"] is True
+    assert result["plan"]["readyToApply"] is False
+    assert sorted(result["plan"]["source"]["packageChoices"]) == [
+        "AlternateAvatar.unitypackage", "Avatar.unitypackage", "PoiyomiCandidate.unitypackage",
+    ]
+    assert package_order["importQueue"] == []
+    assert package_order["importCount"] == 0
+    assert package_order["blockingBeforeImport"] is False
+    assert result["dependencyPreflight"]["blockingIssueCount"] == 0
+    assert all(item["status"] == "not_detected" for item in dependency_entries)
+    assert poiyomi["status"] == "not_detected"
+    assert poiyomi["blockingBeforeImport"] is False
+
+
 def test_selected_only_folder_accepts_one_unique_package(tmp_path: Path) -> None:
     project = tmp_path / "milltina"
     make_project(project)
@@ -727,6 +941,17 @@ def test_selected_only_folder_accepts_one_unique_package(tmp_path: Path) -> None
         "Assets/Outfits/Dress.prefab",
         "Assets/Outfits/Textures/body.png",
     ]
+
+
+def test_auto_folder_accepts_one_unique_package_without_explicit_selection(tmp_path: Path) -> None:
+    folder = tmp_path / "Bundle"
+    folder.mkdir()
+    make_unitypackage(folder / "Dress.unitypackage")
+
+    result = build_outfit_import_plan(folder)
+
+    assert result["plan"]["readyToApply"] is True
+    assert [item["path"] for item in result["plan"]["source"]["importQueue"]] == ["Dress.unitypackage"]
 
 
 def test_selected_only_zip_explicit_package_excludes_companion_scan(tmp_path: Path) -> None:
@@ -787,7 +1012,7 @@ def test_setup_and_compatibility_follow_project_sdk(tmp_path: Path, dependencies
     assert ("verify_base_avatar_compatibility" in result["dependencyPreflight"]["recommendedOrder"]) is avatar
 
 
-def test_avatar_compatibility_mismatch_blocks_import_request(tmp_path: Path) -> None:
+def test_avatar_compatibility_mismatch_is_a_hint_not_an_import_gate(tmp_path: Path) -> None:
     project = tmp_path / "milltina"
     make_project(project, {"com.vrchat.avatars": "3.10.7"})
     package = tmp_path / "Dress_Manuka.unitypackage"
@@ -796,10 +1021,10 @@ def test_avatar_compatibility_mismatch_blocks_import_request(tmp_path: Path) -> 
     result = build_outfit_import_plan(package, project_path=project, base_avatar_name="Milltina")
     compatibility = result["dependencyPreflight"]["compatibility"]
 
-    assert result["plan"]["readyToApply"] is False
-    assert result["plan"]["writeTarget"] == ""
+    assert result["plan"]["readyToApply"] is True
+    assert result["plan"]["writeTarget"] == "vrcforge_import_outfit_package"
     assert compatibility["status"] == "mismatch"
-    assert compatibility["blockingBeforeImport"] is True
+    assert compatibility["blockingBeforeImport"] is False
 
 
 def test_unknown_project_folder_name_does_not_assert_avatar_mismatch(tmp_path: Path) -> None:
@@ -817,8 +1042,8 @@ def test_unknown_project_folder_name_does_not_assert_avatar_mismatch(tmp_path: P
     known_project = tmp_path / "Manuka-Workshop"
     make_project(known_project, {"com.vrchat.avatars": "3.10.7"})
     preview = build_outfit_import_plan(package, project_path=known_project)
-    assert preview["plan"]["readyToApply"] is False
-    assert preview["dependencyPreflight"]["compatibility"]["status"] == "mismatch"
+    assert preview["plan"]["readyToApply"] is True
+    assert preview["dependencyPreflight"]["compatibility"]["status"] == "needs_confirmation"
 
 
 def test_avatar_compatibility_does_not_match_short_alias_inside_words(tmp_path: Path) -> None:

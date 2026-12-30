@@ -39,6 +39,7 @@ class GoalStorePorts:
     read_events: Callable[[Path], list[dict[str, Any]]]
     shared_state_lock: GoalStateLockPort
     normalize_path: Callable[[str], str]
+    tool_effect: Callable[[str], Any] | None = None
     uncovered_requirements: Callable[[dict[str, Any]], Sequence[str]] | None = None
     recovery: GoalRecoveryPorts | None = None
 
@@ -116,6 +117,7 @@ class AgentGoalService:
             read_events=store_ports.read_events,
             lock=store_ports.shared_state_lock,  # type: ignore[arg-type]
             normalize_path=store_ports.normalize_path,
+            tool_effect=store_ports.tool_effect,
             runner_instance_id=runner_instance_id,
             uncovered_requirements=store_ports.uncovered_requirements,
             recovery=GoalRecovery(store_ports.recovery, store_ports.normalize_path, self._persistence_dict,

@@ -664,7 +664,7 @@ def native_success_receipt(step: Mapping[str, Any]) -> dict[str, Any]:
         outcome,
         write=step.get("kind") in {"write", "shell"} or outcome.get("status") == "done" or "persistenceState" in outcome,
     )
-    for key in ("references", "referencesTruncated", "readbackEvidence", "readback", "changed"):
+    for key in ("references", "referencesTruncated", "readbackEvidence", "readback", "changed", "consoleVerification"):
         if key in outcome:
             fields[key] = deepcopy(outcome[key])
     data = outcome.get("data")
@@ -1015,6 +1015,11 @@ def normalize_agent_tool_result(
     console_errors = _console_errors_from_views(views)
     if console_errors:
         result["consoleErrors"] = console_errors
+    console = next((v["consoleVerification"] for v in views if isinstance(v.get("consoleVerification"), Mapping)), None)
+    if console:
+        result["consoleVerification"] = {key: _bounded_value(console[key]) for key in
+                                         ("status", "code", "summary", "readable", "isCompiling", "observedErrorCount")
+                                         if key in console}
 
     for key in ("completionKnown", "lastKnownStatus"):
         if key in owner:

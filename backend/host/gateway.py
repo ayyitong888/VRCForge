@@ -263,6 +263,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 read_events=partial(self.journal.read, limit=0),
                 shared_state_lock=self._lock,
                 normalize_path=command_safety.normalize_filesystem_path,
+                tool_effect=self.tool_effect,
                 recovery=GoalRecoveryPorts(
                     run_events=self._runtime_run_ledger.read_events,
                     read_turn=self._runtime_run_ledger.read_chat_turn,
@@ -767,9 +768,8 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         )
 
         self.shell.bind_session_finished(self.continuations.shell_session_finished)
-        self.progress.visual_answers = self.questions.visual_acceptances
         self.questions.bind_runtime_resolution(RuntimeQuestionResolutionPort(
-            accepted_reviews=self.progress.accepted_reviews,
+            withdrawn_reviews=self.progress.withdrawn_reviews,
             review_captures=self.turns.review_captures,
             review_current=self.turns.review_current,
             resolve=self.continuations._resume_runtime_task_after_question,

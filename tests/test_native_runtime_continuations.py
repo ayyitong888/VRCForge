@@ -617,27 +617,18 @@ def _report_checklist_blocker(request):
 
 
 @pytest.mark.parametrize("cite_success", [False, True])
-def test_question_checklist_corrects_unsupported_blocker_report(tmp_path, cite_success):
+def test_question_checklist_accepts_incomplete_report_without_claiming_completion(tmp_path, cite_success):
     read = call("read-a", "vrcforge_read_text_file", {"path": "a.txt"})
     unsupported = call("blocked", "vrcforge_runtime_action", {
         "action": "reply", "reply": "The source is unavailable.", "completion_claim": {"satisfied": False},
     })
     result, requests, reads = _resume_checklist(tmp_path, [
-        *([read, _report_checklist_blocker] if cite_success else [unsupported, read]),
-        call("read-b", "vrcforge_read_text_file", {"path": "b.txt"}),
-        call("done", "vrcforge_progress_replace", {"items": [
-            {"id": "first", "title": "Inspect the selected file", "status": "completed"},
-            {"id": "second", "title": "Compare the other file", "status": "completed"},
-        ]}),
-        {"role": "assistant", "content": "Compared both files."},
+        *([read, _report_checklist_blocker] if cite_success else [unsupported]),
     ])
-    assert reads == ["a.txt", "b.txt"]
-    correction, = [m for m in requests[-1]["messages"] if m.get("tool_call_id") == "blocked"]
-    assert "unfinished_task_todos" in correction["content"]
-    assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == "Compared both files."
-    assert "The source is unavailable." not in str(result["plan"].get("publicMessages"))
-    assert all("The source is unavailable." not in event["payload"].get("summary", "")
-               for event in result["timeline"] if event.get("kind") == "assistant")
+    assert reads == (["a.txt"] if cite_success else [])
+    assert len(requests) == (4 if cite_success else 3)
+    assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == "The source is unavailable."
+    assert result["plan"]["task"]["status"] != "completed"
 
 
 def test_question_checklist_accepts_a_cited_failed_read(tmp_path):

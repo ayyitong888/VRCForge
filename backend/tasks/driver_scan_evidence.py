@@ -4,6 +4,23 @@
 DRIVER_SCAN = "vrcforge_scan_blendshape_drivers"
 
 
+def validate_driver_selector(tool, arguments, result):
+    if tool != DRIVER_SCAN:
+        return
+    if arguments.get("fxClipOffset", 0) != 0 or {"fxClipOffset", "nextFxClipOffset", "fxClipDriversTruncated"} & result.keys():
+        raise ValueError("Select the complete driver scan, not a page offset or truncation flag.")
+    if "fxClipDrivers" not in result:
+        return
+    rows = result["fxClipDrivers"]
+    if isinstance(rows, list) and all(isinstance(row, dict) and row for row in rows):
+        if "fxClipDriverCount" in result and result["fxClipDriverCount"] != len(rows):
+            raise ValueError("fxClipDriverCount must match the complete fxClipDrivers array.")
+        return
+    if isinstance(rows, dict) and rows.keys() == {"contains"} and isinstance(rows["contains"], dict) and rows["contains"]:
+        return
+    raise ValueError("fxClipDrivers requires an exact array of driver objects or {contains: <nonempty driver object>}.")
+
+
 def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
@@ -25,7 +42,8 @@ def _query(args, result):
     for field in ("blendshapeNames", "clipPaths"):
         values = result.get(field)
         requested = args.get(field, [])
-        if not _names(values) or not _names(requested) or set(values) != set(requested):
+        if (not _names(values) or not _names(requested) or len(set(values)) != len(values)
+                or len(set(requested)) != len(requested) or set(values) != set(requested)):
             return None
         query[field] = sorted(values)
     renderers = result.get("renderers")
@@ -89,6 +107,26 @@ def record_driver_page(receipt, check, coverage, key, contains):
         return False
     if current and not offset and more and end <= current["fxClipDriverCount"]:
         return False
+    expected = check.get("result", {})
+    expected = expected if isinstance(expected, dict) else {}
+    expected_drivers = expected.get("fxClipDrivers")
+    found = False
+    if isinstance(expected_drivers, list):
+        if end > len(expected_drivers) or not contains(result["fxClipDrivers"], expected_drivers[offset:end]):
+            return False
+    elif "fxClipDrivers" in expected:
+        member = expected_drivers.get("contains") if isinstance(expected_drivers, dict) else None
+        if not isinstance(member, dict) or not member:
+            return False
+        found = bool(offset and current.get("memberMatched")) or any(
+            contains(row, member) for row in result["fxClipDrivers"]
+        )
+        if not more and not found:
+            return False
+    page_fields = {field: value for field, value in expected.items()
+                   if field not in {"fxClipDrivers", "driverScanComplete", "fxClipDriverCount"}}
+    if page_fields and not contains(result, page_fields):
+        return False
     step_id = receipt.get("stepId")
     if current and receipt["id"] in current["receiptIds"]:
         # An unqualified parent still represents one indivisible observation.
@@ -97,11 +135,14 @@ def record_driver_page(receipt, check, coverage, key, contains):
             return False
     refs = current["receiptIds"] if offset else []
     if not more:
-        summary = {**result, "driverScanComplete": True, "fxClipDriverCount": end}
-        if not contains(summary, check["result"]):
+        if isinstance(expected_drivers, list) and end != len(expected_drivers):
+            return False
+        if expected.get("driverScanComplete", True) is not True or not contains(end, expected.get("fxClipDriverCount", end)):
             return False
     chain = {"query": query, "receiptIds": [*refs, receipt["id"]], "nextFxClipOffset": next_offset,
              "fxClipDriverCount": end, "driverScanComplete": not more}
+    if found:
+        chain["memberMatched"] = True
     steps = current.get("receiptSteps", []) if offset else []
     if step_id:
         steps = [*steps, {"receiptId": receipt["id"], "stepId": step_id}]

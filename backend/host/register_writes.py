@@ -933,7 +933,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_create_gameobject",
-        "when-to-use: Create an empty GameObject or Unity primitive with explicit approval. when-NOT-to-use: Do not instantiate assets. Negative example: clone a prefab.",
+        "when-to-use: Create an empty GameObject or Unity primitive with explicit approval. An in-memory readback confirms the edit only. Use a verified save of that scene for persistence. when-NOT-to-use: Do not instantiate assets. Negative example: clone a prefab.",
         "medium",
         unity_scene.create_gameobject_sync,
         unity_undo_tool="vrc_create_gameobject",

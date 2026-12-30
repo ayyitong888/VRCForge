@@ -1491,7 +1491,7 @@ def build_parameter_menu_map(validation: dict[str, Any], *, complete_evidence: b
     other_candidates = []
 
     def normalize_item(item: dict[str, Any], *, default_source: str) -> dict[str, Any]:
-        parameter_name = _direct_text(item, ("parameterName", "parameter", "param"))
+        parameter_name = _direct_identifier(item, ("parameterName", "parameter", "param"))
         display_name = _direct_text(item, ("displayName", "name", "controlName")) or parameter_name
         menu_path = _direct_text(item, ("menuPath", "path", "controlPath")) or ""
         source = _direct_text(item, ("source",)) or default_source
@@ -1502,7 +1502,7 @@ def build_parameter_menu_map(validation: dict[str, Any], *, complete_evidence: b
             "displayName": str(display_name or "")[:120],
             "menuPath": _safe_asset_label(str(menu_path)),
             "objectPath": _safe_asset_label(str(object_path)),
-            "parameterName": str(parameter_name or "")[:120],
+            "parameterName": str(parameter_name or ""),
             "controlType": _direct_text(item, ("controlType", "type")) or "unknown",
             "valueType": _normalize_parameter_type(_direct_text(item, ("valueType", "parameterType", "type"))),
             "networkSynced": _direct_bool(item, ("networkSynced", "synced")),
@@ -1597,17 +1597,17 @@ def build_parameter_animator_usage(validation: dict[str, Any], *, complete_evide
     usage: dict[str, dict[str, Any]] = {}
 
     for parameter in inventory.get("parameters") or []:
-        name = str(parameter.get("name") or "").strip()
-        if name:
+        name = str(parameter.get("name") or "")
+        if name.strip():
             usage.setdefault(name, _parameter_usage_bucket(name))["expressionDeclared"] = True
     for control in menu_map.get("controls") or []:
-        name = str(control.get("parameterName") or "").strip()
-        if name:
+        name = str(control.get("parameterName") or "")
+        if name.strip():
             bucket = usage.setdefault(name, _parameter_usage_bucket(name))
             bucket["menuControlCount"] += 1
             bucket["menuControlTypes"].add(str(control.get("controlType") or "unknown"))
     for parameter in _dict_list(fx, ("parameters", "controllerParameters")):
-        name = _direct_text(parameter, ("name", "parameterName", "param"))
+        name = _direct_identifier(parameter, ("name", "parameterName", "param"))
         if not name:
             continue
         bucket = usage.setdefault(name, _parameter_usage_bucket(name))
@@ -1619,7 +1619,7 @@ def build_parameter_animator_usage(validation: dict[str, Any], *, complete_evide
         for condition in _coerce_list(entry.get("conditions")):
             if not isinstance(condition, dict):
                 continue
-            name = _direct_text(condition, ("parameter", "parameterName", "param"))
+            name = _direct_identifier(condition, ("parameter", "parameterName", "param"))
             if not name:
                 continue
             bucket = usage.setdefault(name, _parameter_usage_bucket(name))
@@ -1758,15 +1758,15 @@ def build_parameter_behavior_regression_plan(validation: dict[str, Any]) -> dict
     usage_by_name = {str(item.get("parameterName") or ""): item for item in animator_usage.get("parameters") or []}
     cases = []
     for control in menu_map.get("controls") or []:
-        parameter_name = str(control.get("parameterName") or "").strip()
-        if not parameter_name:
+        parameter_name = str(control.get("parameterName") or "")
+        if not parameter_name.strip():
             continue
         control_type = str(control.get("controlType") or "unknown")
         usage = usage_by_name.get(parameter_name) or {}
-        risk_flags = _parameter_regression_risk_flags(parameter_name, control_type, usage)
+        risk_flags = _parameter_regression_risk_flags(control_type, usage)
         cases.append(
             {
-                "id": f"menu_{_normalize_key(parameter_name)[:60]}_{len(cases) + 1}",
+                "id": f"menu_{len(cases) + 1}",
                 "parameterName": parameter_name,
                 "source": "expression_menu",
                 "controlType": control_type,
@@ -1778,18 +1778,18 @@ def build_parameter_behavior_regression_plan(validation: dict[str, Any]) -> dict
         )
     menu_case_parameters = {case["parameterName"] for case in cases}
     for usage in animator_usage.get("parameters") or []:
-        parameter_name = str(usage.get("parameterName") or "").strip()
-        if not parameter_name or parameter_name in menu_case_parameters or not usage.get("conditionCount"):
+        parameter_name = str(usage.get("parameterName") or "")
+        if not parameter_name.strip() or parameter_name in menu_case_parameters or not usage.get("conditionCount"):
             continue
         cases.append(
             {
-                "id": f"fx_{_normalize_key(parameter_name)[:60]}_{len(cases) + 1}",
+                "id": f"fx_{len(cases) + 1}",
                 "parameterName": parameter_name,
                 "source": "fx_animator",
                 "controlType": "condition",
                 "menuPath": None,
                 "expectedProbe": "Toggle or set the parameter in a controlled scene and verify the same FX state transition before/after.",
-                "riskFlags": _parameter_regression_risk_flags(parameter_name, "condition", usage),
+                "riskFlags": _parameter_regression_risk_flags("condition", usage),
                 "status": "required",
             }
         )
@@ -3557,6 +3557,14 @@ def _direct_text(entry: dict[str, Any], names: tuple[str, ...]) -> str | None:
     return None
 
 
+def _direct_identifier(entry: dict[str, Any], names: tuple[str, ...]) -> str | None:
+    wanted = {_normalize_key(name) for name in names}
+    for key, raw in entry.items():
+        if _normalize_key(str(key)) in wanted and isinstance(raw, str) and raw.strip():
+            return raw
+    return None
+
+
 def _direct_numeric(entry: dict[str, Any], names: tuple[str, ...]) -> int | float | None:
     wanted = {_normalize_key(name) for name in names}
     for key, raw in entry.items():
@@ -3695,13 +3703,11 @@ def _hidden_body_candidate(name: str, source: str) -> dict[str, Any]:
     }
 
 
-def _parameter_regression_risk_flags(parameter_name: str, control_type: str, usage: dict[str, Any]) -> list[str]:
-    text = f"{parameter_name} {control_type}".lower()
+def _parameter_regression_risk_flags(control_type: str, usage: dict[str, Any]) -> list[str]:
+    control_kind = str(control_type or "").casefold()
     flags = []
-    if any(token in text for token in ("puppet", "axis", "joystick", "radial")):
+    if control_kind in {"puppet", "oneaxispuppet", "twoaxispuppet", "fouraxispuppet", "radialpuppet"}:
         flags.append("puppet_or_continuous_control")
-    if any(token in text for token in ("osc", "face", "tracking", "vrcft", "eye")):
-        flags.append("osc_or_face_tracking")
     if usage.get("conditionCount"):
         flags.append("fx_condition")
     if usage.get("menuControlCount"):
@@ -3713,11 +3719,11 @@ def _parameter_regression_risk_flags(parameter_name: str, control_type: str, usa
 
 def _parameter_expected_probe(control_type: str) -> str:
     lowered = str(control_type or "").lower()
-    if "puppet" in lowered or "axis" in lowered or "radial" in lowered:
+    if lowered in {"puppet", "oneaxispuppet", "twoaxispuppet", "fouraxispuppet", "radialpuppet"}:
         return "Exercise the full continuous control range and verify matching animator/material response before and after."
-    if "toggle" in lowered or "button" in lowered:
+    if lowered in {"toggle", "button"}:
         return "Toggle the control on/off and verify the same object/material/animator state before and after."
-    if "sub" in lowered:
+    if lowered in {"submenu", "sub menu"}:
         return "Open the submenu and verify child controls still resolve to the same parameters before and after."
     return "Drive the control value and compare visible behavior plus FX state before and after."
 
@@ -3766,15 +3772,13 @@ def _parameter_entries(parameters: dict[str, Any]) -> list[dict[str, Any]]:
         raw_items = [
             entry
             for entry in _walk_dicts(parameters)
-            if isinstance(entry, dict) and _direct_text(entry, ("parameterName", "name", "param"))
+            if isinstance(entry, dict) and _direct_identifier(entry, ("parameterName", "name", "param"))
         ]
     entries: list[dict[str, Any]] = []
-    seen: set[str] = set()
     for item in raw_items:
-        name = _direct_text(item, ("parameterName", "name", "param"))
-        if not name or name in seen:
+        name = _direct_identifier(item, ("parameterName", "name", "param"))
+        if name is None:
             continue
-        seen.add(name)
         value_type = _normalize_parameter_type(_direct_text(item, ("valueType", "type", "parameterType")))
         explicit_bits = _direct_numeric(item, ("bits", "cost", "syncedBits", "bitCost", "bitUsage"))
         network_synced = _direct_bool(item, ("networkSynced", "synced", "wantSynced"))
@@ -3783,13 +3787,13 @@ def _parameter_entries(parameters: dict[str, Any]) -> list[dict[str, Any]]:
         bits = _parameter_bit_cost(value_type, network_synced, explicit_bits)
         entries.append(
             {
-                "name": name[:120],
+                "name": name,
                 "type": value_type,
                 "networkSynced": network_synced,
                 "saved": _direct_bool(item, ("saved",)),
                 "defaultValue": _direct_numeric(item, ("defaultValue", "default", "value")),
                 "syncedBits": bits,
-                "flags": _parameter_flags(name, value_type),
+                "flags": _parameter_flags(value_type),
                 "animatorOnly": _direct_bool(item, ("animatorOnly", "isAnimatorOnly")),
                 "hidden": _direct_bool(item, ("hidden", "isHidden")),
                 "plugin": _direct_text(item, ("plugin", "provider")),
@@ -3823,13 +3827,8 @@ def _parameter_bit_cost(value_type: str, network_synced: bool | None, explicit_b
     return 0
 
 
-def _parameter_flags(name: str, value_type: str) -> list[str]:
+def _parameter_flags(value_type: str) -> list[str]:
     flags = []
-    if _is_osc_or_face_tracking_parameter(name):
-        flags.append("OSC/face tracking risk")
-    lower = name.lower()
-    if any(token in lower for token in ("puppet", "axis", "joystick", "radial")):
-        flags.append("puppet risk")
     if value_type == "Float":
         flags.append("continuous float review")
     return flags
@@ -3864,7 +3863,7 @@ def _parameter_usage_class(row: dict[str, Any]) -> str:
 def _duplicate_parameter_keys(parameters: list[dict[str, Any]]) -> set[str]:
     seen: dict[str, int] = {}
     for parameter in parameters:
-        key = re.sub(r"[^a-z0-9]+", "", str(parameter.get("name") or "").lower())
+        key = str(parameter.get("name") or "")
         if not key:
             continue
         seen[key] = seen.get(key, 0) + 1
@@ -3878,42 +3877,40 @@ def _classify_parameter_compressibility(
     duplicate_names: set[str],
 ) -> tuple[str, str]:
     name = str(parameter.get("name") or "")
-    lower = name.lower()
     value_type = str(parameter.get("type") or "unknown")
     usage = usage_map.get(name) or {}
-    key = re.sub(r"[^a-z0-9]+", "", lower)
-    if _is_osc_or_face_tracking_parameter(name):
-        return "danger_osc_or_face_tracking", "OSC, face tracking, and eye tracking parameters are excluded from automatic compression."
-    if any(token in lower for token in ("puppet", "axis", "joystick", "radial")) or "puppet" in " ".join(usage.get("menuControlTypes") or []).lower():
+    menu_control_types = {str(control_type).casefold() for control_type in usage.get("menuControlTypes") or []}
+    if menu_control_types & {"puppet", "oneaxispuppet", "twoaxispuppet", "fouraxispuppet", "radialpuppet"}:
         return "danger_puppet", "Puppet and axis-style controls can be continuous behavior and are excluded."
     if value_type == "Float":
         return "danger_continuous_float", "Float parameters may drive continuous real-time behavior."
-    if key in duplicate_names:
-        return "duplicate_candidate", "Name-normalized duplicate candidate; needs manual behavior review."
+    if name in duplicate_names:
+        return "duplicate_candidate", "Exact-name duplicate candidate; needs manual behavior review."
+    if value_type in {"Bool", "Int"} and parameter.get("networkSynced") is None:
+        return "unknown_do_not_touch", "Synchronization status is not verified."
     if not usage.get("usedByCondition") and not usage.get("menuControlCount"):
         return "unused_candidate", "No menu control or FX condition evidence was found."
-    if value_type == "Bool" and any(token in lower for token in ("toggle", "show", "hide", "enable", "cloth", "outfit", "wardrobe")):
-        return "safe_to_pack", "Bool toggle group candidate; only safe after behavior regression."
+    if (
+        value_type == "Bool"
+        and parameter.get("networkSynced") is True
+        and menu_counts.get(name, 0)
+        and usage.get("usedByCondition")
+    ):
+        return "safe_to_pack", "Bool parameter is connected to an animator condition and an avatar menu control; verify behavior after packing."
     if value_type == "Bool":
-        return "already_optimal_bool", "Bool already uses one synced bit."
-    if value_type == "Int" and menu_counts.get(name, 0) > 1:
+        if parameter.get("networkSynced") is False:
+            return "already_optimal_bool", "Bool parameter is not network synced and uses no synced parameter bit."
+        if parameter.get("networkSynced") is True:
+            return "already_optimal_bool", "Bool already uses one synced bit."
+        return "unknown_do_not_touch", "Synchronization status is not verified."
+    if (
+        value_type == "Int"
+        and parameter.get("networkSynced") is True
+        and menu_counts.get(name, 0) > 1
+        and usage.get("usedByCondition")
+    ):
         return "safe_to_int_exclusive", "Int parameter with multiple menu controls may already represent an exclusive group."
     return "unknown_do_not_touch", "Insufficient evidence for safe compression."
-
-
-def _is_osc_or_face_tracking_parameter(name: str) -> bool:
-    lower = str(name or "").strip().lower()
-    if lower.startswith(("ft/", "osc/", "vrcft/")):
-        return True
-    if lower in {
-        "eyetrackingactive",
-        "liptrackingactive",
-        "eyedilationenable",
-        "visemesenable",
-        "facialexpressionsdisabled",
-    }:
-        return True
-    return any(token in lower for token in ("osc", "face", "tracking", "vrcft", "eye"))
 
 
 def _normalize_key(value: str) -> str:

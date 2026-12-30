@@ -49,9 +49,14 @@ def pending_shell_approvals(actions, session_id):
     """Bind a yielded launch to its original approval, execution and process."""
     pending = {}
     for action in actions:
-        if action["kind"] != "shell" or action["status"] != "running":
+        if action["kind"] != "shell":
             continue
         outcome = action["outcome"]
+        if action["status"] == "needs_user_action" and outcome.get("status") == "awaiting_approval" and outcome.get("approvalId"):
+            # A manual approval owns this attempt before execution and process IDs exist.
+            pending[outcome["approvalId"]] = (action["actionId"], "", "")
+        if action["status"] != "running":
+            continue
         ref = (outcome.get("references") or {}).get("approval") or {}
         if not ref.get("id") or not ref.get("executionId") or ref.get("sessionId") != session_id:
             continue

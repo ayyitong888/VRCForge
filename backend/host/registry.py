@@ -25,6 +25,14 @@ class GatewayRegistry:
         with self._lock:
             return set(self._tools) | set(self._write_handlers)
 
+    def tool_effect(self, name: str) -> ToolEffect | None:
+        with self._lock:
+            if tool := self._tools.get(name):
+                return None if tool.preview_for else tool.effect
+            if (handler := self._write_handlers.get(name)) and handler.effect_declared:
+                return ToolEffect.WRITE
+            return None
+
     def register_tool(
         self,
         name: str,

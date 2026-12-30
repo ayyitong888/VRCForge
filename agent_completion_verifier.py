@@ -58,35 +58,40 @@ class UnityConsoleCompletionVerifier:
         del baseline
         result = dict(raw_result) if isinstance(raw_result, Mapping) else {"result": raw_result}
         deadline = self._monotonic() + self._timeout_seconds
-        latest_snapshot = _unreadable_snapshot()
         while True:
             remaining = max(0.1, deadline - self._monotonic())
             snapshot = self._read_snapshot(arguments, timeout_seconds=remaining)
-            latest_snapshot = snapshot
-            if not snapshot["isCompiling"]:
+            if not snapshot["readable"] or not snapshot["isCompiling"]:
                 break
             sleep_seconds = min(self._poll_seconds, max(0.0, deadline - self._monotonic()))
             if sleep_seconds <= 0:
                 break
             self._sleep(sleep_seconds)
 
-        errors = [
-            item for item in latest_snapshot["diagnostics"]
-            if item["severity"] == "error"
-        ][:20]
+        errors = snapshot["diagnostics"][:20]
+        status = "passed"
+        if not snapshot["readable"]:
+            status, summary = "unreadable", "Unity Console diagnostics could not be read after the write."
+        elif snapshot["isCompiling"]:
+            status, summary = "compiling", "Unity is still compiling. Final diagnostics are unavailable."
+        elif snapshot["incomplete"]:
+            status, summary = "incomplete", "Only partial Unity Console diagnostics were available after the write."
+        elif errors:
+            summary = f"Unity Console reported {len(errors)} error(s) for model reference."
+        else:
+            summary = "No Console errors reported after write."
         result["consoleErrors"] = errors
         # Reference-only metadata: Console diagnostics do not fail the write.
         result["consoleVerification"] = {
             "schema": "vrcforge.unity_console_verification.v1",
             "profile": profile,
-            "status": "passed",
-            "code": "",
-            "summary": (
-                f"Unity Console reported {len(errors)} error(s) for model reference."
-                if errors
-                else "No Console errors reported after write."
-            ),
-            "observedErrorCount": len(errors),
+            "status": status,
+            "code": "" if status == "passed" else "unity_console_" + status,
+            "summary": summary,
+            "readable": snapshot["readable"],
+            "isCompiling": snapshot["isCompiling"],
+            **({"readFailure": snapshot["readFailure"]} if snapshot["readFailure"] else {}),
+            "observedErrorCount": len(snapshot["diagnostics"]),
             "observedErrors": errors,
         }
         return result
@@ -125,8 +130,10 @@ class UnityConsoleCompletionVerifier:
         except (TypeError, ValueError, OverflowError) as exc:
             return _unreadable_snapshot(_bounded_failure("normalization_failure", exc))
         return {
-            "readable": bool(payload.get("ok") is True),
-            "isCompiling": bool(payload.get("isCompiling")),
+            "readable": payload.get("ok") is True and type(payload.get("isCompiling")) is bool,
+            "isCompiling": payload.get("isCompiling"),
+            "incomplete": (payload.get("captureComplete") is False or payload.get("truncated") is True
+                           or not isinstance(payload.get("errors"), list)),
             "source": str(payload.get("source") or "")[:80],
             "diagnostics": diagnostics,
             "readFailure": None,
@@ -183,7 +190,7 @@ def _bounded_failure(kind: str, error: BaseException) -> dict[str, str]:
 def _unreadable_snapshot(failure: Mapping[str, Any] | None = None) -> dict[str, Any]:
     return {
         "readable": False,
-        "isCompiling": False,
+        "isCompiling": None,
         "source": "",
         "diagnostics": [],
         "readFailure": dict(failure) if failure else None,

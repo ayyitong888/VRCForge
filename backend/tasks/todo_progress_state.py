@@ -130,7 +130,7 @@ def _bind_sources(entry, previous, slots, values, turn, graph):
         entry["completionCheckSources"] = sources
 
 
-def scoped_completion_receipts(receipts, items, settles_question=""):
+def scoped_completion_receipts(receipts, items):
     """Route to named owners or an unambiguous registered check, independent of card order."""
     routed = {item["progressId"]: [] for item in items}
     if not receipts:
@@ -143,8 +143,8 @@ def scoped_completion_receipts(receipts, items, settles_question=""):
             owners.setdefault(ref, set()).add(item["progressId"])
     for receipt in receipts:
         targets = receipt.get("reviewedTodoIds") or owners.get(receipt["id"])
-        if not targets and settles_question:
-            targets = {item["progressId"] for item in items if settles_question in item.get("pendingVisualReviewIds", ())}
+        if receipt.get("visualAcceptance") and not targets:
+            continue
         if not targets:
             matches, registered = set(), set()
             for item in items:
@@ -175,18 +175,11 @@ def bind_acceptance(values, turn):
 
 
 def apply_acceptance(entry, previous, source):
-    """Settle agent-defined checks without claiming a technical receipt or waiving a user condition."""
+    """A verbatim preference is neither a receipt nor a withdrawal of an open review."""
+    if previous.get("pendingVisualReviewIds"):
+        return
     entry["userAcceptance"] = source
-    pending = previous.get("pendingVisualReviewIds") or ()
-    if pending:
-        entry["pendingVisualReviewIds"] = []
-    checks = entry.get("completionChecks", ())
-    if checks:
-        evidence = entry["completionEvidence"]
-        for index in range(len(checks)):
-            if str(index) not in entry.get("completionCheckSources", {}):
-                evidence.setdefault(str(index), "user-acceptance:" + source["inputId"])
-    if todo_gates.open_completion_checks(checks, entry.get("completionEvidence", {})):
+    if todo_gates.open_completion_checks(entry.get("completionChecks", ()), entry.get("completionEvidence", {})):
         if entry["status"] == "completed":
             entry["status"] = "in_progress"
     elif entry["status"] in todo_gates.UNCHECKED_TODO_STATUSES:
@@ -212,10 +205,10 @@ def bind_checks(entry, values, previous, turn, graph):
         evidence = {str(new): old_evidence[str(old)] for new, old in slots.items() if str(old) in old_evidence}
         old_pages = previous.get("completionPages") or {}
         pages = {str(new): old_pages[str(old)] for new, old in slots.items() if str(old) in old_pages}
-        for slot in entry.get("completionCheckSources", {}):
-            if evidence.get(slot, "").startswith("user-acceptance:"):
-                evidence.pop(slot)
         entry.update(completionChecks=checks, completionEvidence=evidence)
+        if ("status" not in values and previous.get("status") == "completed"
+                and len(slots) < len(checks)):
+            entry["status"] = "in_progress"
         if old_pages or pages:
             entry["completionPages"] = pages
 
@@ -290,10 +283,20 @@ def _check_changes(previous_items, current_items):
     return removed, destinations
 
 
-def _scope_changes(params, progress_id, turn, removed, proposed):
+def _scope_changes(params, progress_id, turn, removed, previous, proposed):
     changes = params.get("scopeChanges", [])
     if not isinstance(changes, list):
         raise AgentGatewayError("scopeChanges must be an array.", status_code=400)
+    if turn and turn.decision_work and not changes:
+        # The cancelled entry cites the chosen option verbatim. Only the open
+        # review on that same TODO instance is withdrawn, never a technical receipt.
+        for pid, instance in turn.decision_work:
+            old, target = previous.get(pid, {}), proposed.get(pid, {})
+            pending = old.get("pendingVisualReviewIds") or ()
+            if (len(pending) == 1 and old.get("instanceId") == instance == target.get("instanceId")
+                    and old.get("status") in todo_gates.UNCHECKED_TODO_STATUSES and target.get("status") == "cancelled"
+                    and target.get("title") == turn.user_inputs[-1][1]):
+                changes = [*changes, {"progressId": pid, "questionId": pending[0], "quote": target["title"]}]
     if not changes:
         return {}
     available = {(row["progressId"], row["checkIndex"]) for row in removed}
@@ -302,6 +305,18 @@ def _scope_changes(params, progress_id, turn, removed, proposed):
         if not isinstance(change, dict):
             raise AgentGatewayError("Each scope change must name a removed check and quote the user.", status_code=400)
         pid, index = change.get("progressId", progress_id), change.get("checkIndex")
+        if "questionId" in change:
+            question_id = change["questionId"]
+            target = proposed.get(pid) if isinstance(pid, str) else None
+            if not target or target["status"] != "cancelled" or "checkIndex" in change or "replacementIndex" in change:
+                raise AgentGatewayError("Identify one open review on its original TODO.", status_code=400)
+            pending = target.setdefault("pendingVisualReviewIds", list(previous.get(pid, {}).get("pendingVisualReviewIds", ())))
+            source = _quote_source(change.get("quote"), turn.user_inputs[-1:] if turn else ())
+            if question_id not in pending or source["inputId"] == question_id:
+                raise AgentGatewayError("Quote a new user instruction withdrawing that open review.", status_code=409)
+            pending.remove(question_id)
+            target.setdefault("withdrawnVisualReviews", []).append({"questionId": question_id, **source})
+            continue
         if not isinstance(pid, str) or type(index) is not int or (pid, index) not in available:
             raise AgentGatewayError("Identify each removed check once by its original progressId and checkIndex.", status_code=400)
         available.remove((pid, index))
@@ -324,7 +339,7 @@ def require_retained_completion_checks(previous_items, proposed_items, params, t
     removed, destinations = _check_changes(previous_items, proposed_items)
     previous = {row["progressId"]: row for row in previous_items}
     proposed = {row["progressId"]: row for row in proposed_items}
-    changes = _scope_changes(params, progress_id, turn, removed, proposed)
+    changes = _scope_changes(params, progress_id, turn, removed, previous, proposed)
     for row in removed:
         pid, index = row["progressId"], row["checkIndex"]
         source = previous[pid].get("completionCheckSources", {}).get(str(index))

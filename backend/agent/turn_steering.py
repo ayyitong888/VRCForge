@@ -42,11 +42,14 @@ class TurnFeedback:
     def answer_request(self, answer, ref, continuation_context, continuation):
         self.rounds.decision(answer["text"], answer["id"], ref.get("text", ""))
         if self.project_context_active and not self.is_child:
-            return {
+            request = {
                 "text": answer["text"], "question": ref.get("text", ""),
                 "inputId": "question-answer:" + answer["id"],
                 "answerTaskId": continuation_context.get("taskId") or continuation.get("previousTaskId"),
             }
+            if ref.get("answerTaskId") and ref["answerTaskId"] == request["answerTaskId"]:
+                request.update(_choice_fields(ref))
+            return request
         return None
 
     def record_message(self, user_source, message):
@@ -76,7 +79,13 @@ class TurnFeedback:
         if self.project_context_active and not self.is_child:
             request = {"text": answer or item.get("message") or "", "inputId": input_id,
                        **({"question": (ref or {}).get("text", "")} if answer else {})}
+            if answer and ref and ref.get("answerTaskId"):
+                request.update(_choice_fields(ref))
         return feedback, request
+
+
+def _choice_fields(ref):
+    return {key: ref[key] for key in ("answerTaskId", "questionKind", "questionOptions", "selectedOptionId")}
 
 
 def record_attachments(item, native_binding, observe, analyze_images):

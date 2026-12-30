@@ -146,10 +146,10 @@ def test_stop_keeps_written_result_and_plan_without_resending_dialogue(tmp_path)
     assert not later and restarted.progress.list(session_id=scope["sessionId"], project_root=str(project))["items"][0]["status"] == "completed"
 
 
-@pytest.mark.parametrize("citation,status,blocked", [
-    ("missing", "failed", False), ("inspect", "superseded", False), ("inspect", "completed", True),
+@pytest.mark.parametrize("citation,status", [
+    ("missing", "failed"), ("inspect", "superseded"), ("inspect", "completed"),
 ])
-def test_incomplete_claim_needs_a_current_obstacle(citation, status, blocked):
+def test_incomplete_claim_can_report_a_blocker_without_a_failed_action(citation, status):
     loop = AgentTaskLoop("Inspect a resource")
     claim = {"satisfied": False, "evidenceActionIds": [citation]}
     plan = {"nextStep": "done", "completionClaim": claim}
@@ -159,7 +159,63 @@ def test_incomplete_claim_needs_a_current_obstacle(citation, status, blocked):
         plan, {**plan, "task": task}, native_binding=True, child_read_only=False, task_loop=loop,
         active_todo=[], unfinished_todos=[{"progressId": "unfinished"}],
     )
-    assert reason == ("" if blocked else "unfinished_task_todos")
+    assert reason == ""
+    assert task["status"] == "failed"
+
+
+@pytest.mark.parametrize("satisfied", [True, False, None])
+def test_delivery_after_selected_scope_cancellation_does_not_verify_unperformed_checks(tmp_path, satisfied):
+    from backend.agent.todo_gate_hooks import bind_completion_receipts
+    from backend.tasks.progress import ProgressTurn
+
+    gateway, _, _ = setup_gateway(tmp_path, [])
+    task = AgentTaskLoop("Check both outfits", task_id="original")
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    answer = "取消剩余补查，按当前版本交付"
+    turn = ProgressTurn("native-session", str(tmp_path), "", None, (), task_id=task.task_id)
+    token = gateway.progress.turn.set(turn)
+    writes = gateway.progress_writes
+    writes.replace({**scope, "items": [
+        {"id": "fit", "title": "Standing pose", "status": "completed"},
+        {"id": "extra", "title": "Inspect movement", "status": "in_progress", "completionChecks": [
+            {"tool": READER, "arguments": {"path": "movement.txt"}}]},
+    ]})
+    question = gateway.questions.create({**scope, "kind": "visual_checkpoint", "question": "Check the boots?",
+                                         "reviewedTodoIds": ["extra"]})["question"]
+    old = question["questionId"]
+    gateway.questions.answer(old, {**scope, "resolution": "fail", "answer": "Check movement first."})
+    todo = gateway.progress.find("extra", scope)
+    request = {"inputId": "question-answer:q", "answerTaskId": task.task_id, "assignmentTaskId": task.task_id,
+               "questionKind": "decision", "text": answer, "selectedOptionId": "2",
+               "questionOptions": [{"id": "1", "value": "Continue"}, {"id": "2", "value": answer}],
+               "openWork": [todo]}
+    for invalid in ({}, {**request, "answerTaskId": "different"}, {**request, "selectedOptionId": "custom"},
+                    {**request, "openWork": [{**todo, "instanceId": "reused"}]}):
+        with bind_completion_receipts(gateway.progress, "vrcforge_progress_update", [], [("q", answer)], invalid):
+            assert ("extra", todo["instanceId"]) not in gateway.progress.turn.get().decision_work
+    with bind_completion_receipts(gateway.progress, "vrcforge_progress_update", [], [("q", answer)], request):
+        changed = writes.update("extra", {**scope, "status": "cancelled", "title": answer})
+    gateway.progress.turn.reset(token)
+    assert changed["readbackVerified"]
+    gateway, _, _ = setup_gateway(tmp_path, [])
+    todo = gateway.progress.find("extra", scope)
+    assert todo["status"] == "cancelled" and todo["pendingVisualReviewIds"] == []
+    assert todo["withdrawnVisualReviews"] == [{"questionId": old, "inputId": "q", "quote": answer}]
+    assert todo["completionChecks"] and not todo["completionEvidence"]
+    reviews = gateway.questions.unresolved_visual_feedback(session_id="native-session", project_root=str(tmp_path))
+    assert not reviews
+    task.record_action(kind="skill", tool=READER, action_id="checked", arguments={}, raw_result={"ok": True}, outcome={"status": "ok"})
+    plan = {"nextStep": "done", "reply": "Delivered. The movement check was cancelled.",
+            "completionClaim": {} if satisfied is None else {"satisfied": satisfied}}
+    assessed = task.gate_terminal(plan)
+    assert assessed["nextStep"] == "done"
+    assert assessed["task"]["status"] == ("failed" if satisfied is False else "completed")
+    common = dict(active_todo=[todo], native_binding=True, child_read_only=False, task_loop=task, visual_feedback=reviews)
+    assert not native_incomplete_reply_reason(plan, assessed, **common)
+    if satisfied is True:
+        task.require_action(kind="shell", tool="shell", action_id="unconfirmed")
+        assert native_incomplete_reply_reason(plan, assessed, **common) == "missing_acceptance_receipt"
+        assert task.pending_obligations()[0]["actionId"] == "unconfirmed"
 
 
 def test_only_the_task_that_created_a_live_item_can_resume_it(tmp_path):

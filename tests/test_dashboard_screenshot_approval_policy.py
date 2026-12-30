@@ -283,9 +283,13 @@ def test_single_capture_preparer_rejects_unknown_named_angle() -> None:
         unity_capture.prepare_capture_screenshot_request({"angle": "diagonal"}, None)
 
 
-def test_multi_capture_preparer_deduplicates_only_fixed_angles_and_freezes_each_call() -> None:
+def test_multi_capture_preparer_rejects_duplicate_angles_and_freezes_each_call() -> None:
+    with pytest.raises(RuntimeError, match="Duplicate screenshot capture angle"):
+        unity_capture.prepare_capture_multi_screenshot_request(
+            {"angles": ["front", "BACK", "front", "side_left"]}, None
+        )
     prepared, preview = unity_capture.prepare_capture_multi_screenshot_request(
-        {"angles": ["front", "BACK", "front", "side_left"]}, None
+        {"angles": ["front", "BACK", "side_left"]}, None
     )
     assert preview["angles"] == ["front", "back", "side_left"]
     for index, angle in enumerate(preview["angles"]):

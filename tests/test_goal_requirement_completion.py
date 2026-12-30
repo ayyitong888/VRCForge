@@ -1,4 +1,5 @@
 import re
+import hashlib
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,8 +11,136 @@ from context_compaction import MODEL_HANDOFF_PREFIX
 from tests.test_native_runtime_gateway import setup_gateway
 
 
-@pytest.mark.parametrize("existing", [None, "native-session", ""], ids=["explicit-agent-goal", "desktop-slash-goal", "old-slash-before-first-turn"])
-def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, existing, monkeypatch):
+def test_visual_goal_acceptance_binds_avatar_path_and_capture_digest():
+    from agent_progress_evidence import goal_acceptance_checks, goal_acceptance_receipt
+
+    avatar_path = "Assets/Avatar.prefab"
+    digest = hashlib.sha256(avatar_path.encode()).hexdigest()
+    check, = goal_acceptance_checks([{
+        "kind": "visual_audit",
+        "tool": "vrcforge_vision_audit_multi",
+        "avatarPath": avatar_path,
+        "arguments": {"captureReceipt": "managed-capture"},
+        "result": {"angles": ["front", "back"]},
+    }], tool_effect=lambda _tool: "read")
+    assert check["avatarPath"] == avatar_path
+    assert check["result"]["avatarDigest"] == digest
+    receipt = {
+        "id": "audit-a",
+        "tool": "vrcforge_vision_audit_multi",
+        "kind": "skill",
+        "arguments": {"captureReceipt": "managed-capture"},
+        "result": {"angles": ["back", "front"], "avatarDigest": digest, "visualVerified": True,
+                   "coverageComplete": True, "captureEvidenceVerified": True, "captureEvidenceId": "visual-a"},
+        "outcome": {"verification": {"state": "passed"}},
+    }
+    assert goal_acceptance_receipt(check, receipt)
+    assert not goal_acceptance_receipt(check, {**receipt, "result": {**receipt["result"], "avatarDigest": "b" * 64}})
+    legacy = {key: value for key, value in check.items() if key != "avatarPath"}
+    assert not goal_acceptance_receipt(legacy, receipt)
+
+
+def test_goal_readback_registration_uses_registered_tool_effect():
+    from agent_progress_evidence import goal_acceptance_checks
+
+    check = {"kind": "readback", "tool": "custom_read", "arguments": {"path": "a"},
+             "result": {"text": "verified"}}
+    registered = goal_acceptance_checks([check], tool_effect=lambda tool: "read" if tool == "custom_read" else None)
+    assert registered[0]["toolEffect"] == "read"
+    with pytest.raises(ValueError, match="supported"):
+        goal_acceptance_checks([check], tool_effect=lambda _tool: None)
+    with pytest.raises(ValueError, match="supported"):
+        goal_acceptance_checks([check], tool_effect=lambda _tool: "session")
+
+
+def test_registered_scan_requires_a_complete_read_of_the_same_target():
+    from backend.host.composition import AGENT_GATEWAY
+    from agent_progress_evidence import goal_acceptance_checks, goal_acceptance_receipt
+    raw = {"kind": "readback", "tool": "vrcforge_scan_fx_animator", "arguments": {"avatarPath": "A"},
+           "result": {"writeDefaultsStatus": "mixed"}}
+    check, = goal_acceptance_checks([raw], tool_effect=AGENT_GATEWAY.tool_effect)
+    proof = {**raw, "id": "scan", "kind": "skill", "outcome": {"status": "ok"}}
+    assert goal_acceptance_receipt(check, proof)
+    for change in ({"kind": "write"}, {"arguments": {"avatarPath": "B"}}, {"outcome": {"status": "partial"}},
+                   {"result": {**raw["result"], "hasMore": True}}):
+        assert not goal_acceptance_receipt(check, {**proof, **change})
+
+
+def test_goal_acceptance_arrays_compare_as_sets_without_reordering_receipts():
+    from agent_progress_evidence import matched_checks
+
+    check = {"tool": "vrcforge_vision_audit_multi", "arguments": {},
+             "result": {"angles": ["front", "back"], "blendshapeNames": ["Smile", "Blink"]}}
+    receipt = {"id": "audit", "tool": check["tool"], "arguments": {},
+               "result": {"angles": ["BACK", "front"], "blendshapeNames": ["Blink", "Smile"]}}
+    assert matched_checks([check], {}, [receipt]) == {"0": "audit"}
+    assert receipt["result"]["angles"] == ["BACK", "front"]
+    assert not matched_checks([check], {}, [{**receipt, "result": {**receipt["result"], "angles": ["front"]}}])
+    assert not matched_checks([check], {}, [{**receipt, "result": {**receipt["result"], "angles": ["front", "front"]}}])
+    duplicate_check = {**check, "result": {**check["result"], "angles": ["front", "front"]}}
+    duplicate_receipt = {**receipt, "result": {**receipt["result"], "angles": ["front", "front"]}}
+    assert not matched_checks([duplicate_check], {}, [duplicate_receipt])
+    ordered = {**check, "result": {"frames": [1, 2, 3]}}
+    assert not matched_checks([ordered], {}, [{**receipt, "result": {"frames": [3, 2, 1]}}])
+
+
+def test_complete_driver_page_chain_matches_full_array_across_pages():
+    from agent_progress_evidence import matched_checks
+    from tests.test_blendshape_impact_and_drivers import driver_page
+    from tests.test_todo_dual_gates_and_epoch import AVATAR, RENDERER
+
+    expected = [{"rendererPath": RENDERER, "blendshapeName": f"Fit{i}"} for i in range(3)]
+    check = {"tool": "vrcforge_scan_blendshape_drivers", "arguments": {"avatarPath": AVATAR},
+             "result": {"driverScanComplete": True, "fxClipDriverCount": 3, "fxClipDrivers": expected}}
+    first = driver_page("first", 0, 2, True)
+    last = driver_page("last", 2, 1, False)
+    coverage = {}
+    assert not matched_checks([check], {}, [first], page_coverage=coverage)
+    assert matched_checks([check], {}, [last], page_coverage=coverage) == {"0": "last"}
+    coverage = {}
+    assert not matched_checks([check], {}, [first, {**last, "result": {
+        **last["result"], "fxClipDrivers": [{"rendererPath": RENDERER, "blendshapeName": "Other"}]
+    }}], page_coverage=coverage)
+
+
+@pytest.mark.parametrize("position", [0, 2000, None])
+def test_driver_member_is_a_fact_about_the_whole_scan(position):
+    from agent_progress_evidence import completion_checks, matched_checks
+    from tests.test_blendshape_impact_and_drivers import AVATAR, DRIVERS, driver_page
+
+    first = driver_page("first", 0, 2000, True)
+    last = driver_page("last", 2000, 1, False)
+    if position is not None:
+        (first if position == 0 else last)["result"]["fxClipDrivers"][0]["blendshapeName"] = "B_key"
+    checks = completion_checks([{"tool": DRIVERS, "arguments": {"avatarPath": AVATAR}, "result": {
+        "driverScanComplete": True, "fxClipDriverCount": 2001,
+        "fxClipDrivers": {"contains": {"blendshapeName": "B_key"}}}}])
+    coverage = {}
+    assert not matched_checks(checks, {}, [first], page_coverage=coverage)
+    assert "Fit1999" not in str(coverage)
+    assert matched_checks(checks, {}, [last], page_coverage=coverage) == ({"0": "last"} if position is not None else {})
+
+
+@pytest.mark.parametrize("selector", [{"contains": {}}, {"exists": "B_key"}, ["B_key"], None])
+def test_driver_detail_conditions_rejected_at_registration(selector):
+    from agent_progress_evidence import completion_checks, goal_acceptance_checks
+    from tests.test_blendshape_impact_and_drivers import AVATAR, DRIVERS
+
+    check = {"kind": "readback", "tool": DRIVERS, "arguments": {"avatarPath": AVATAR},
+             "result": {"fxClipDrivers": selector}}
+    with pytest.raises(ValueError, match="fxClipDrivers"):
+        completion_checks([check], allow_milestones=True)
+    with pytest.raises(ValueError, match="fxClipDrivers"):
+        goal_acceptance_checks([check], tool_effect=lambda name: "read")
+
+
+@pytest.mark.parametrize("existing,recheck", [
+    pytest.param(None, False, id="explicit-agent-goal"),
+    pytest.param("native-session", False, id="desktop-slash-goal"),
+    pytest.param("", False, id="old-slash-before-first-turn"),
+    pytest.param(None, True, id="native-counterevidence"),
+])
+def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, existing, recheck, monkeypatch):
     from backend.host import composition as dashboard
     from general_agent_tools import read_text_file
     from tests.test_native_runtime_gateway import call, run
@@ -31,9 +160,22 @@ def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, exist
                                                             "acceptanceChecks": checks})
         return call("create", "vrcforge_create_goal", {"objective": objective, "acceptanceChecks": checks})
 
+    snapshots = []
+    changes = iter((("read-reverted", "reverted to draft"), ("read-restored", "verified")))
+
+    def reread(_request):
+        goal, = gateway.goal.project_goals().values()
+        snapshots.append(goal["acceptanceReceipts"])
+        call_id, content = next(changes)
+        path.write_text(content, encoding="utf-8")
+        return call(call_id, read, {"path": str(path)})
+
+    if recheck:
+        checks[0]["result"]["bytes"] = path.stat().st_size
     gateway, model, _ = setup_gateway(tmp_path, [
         *([call("inspect-goal", "vrcforge_get_goal", {})] if existing is not None else []),
         register, call("read-file", read, {"path": str(path)}),
+        *([reread, reread] if recheck else []),
         call("done", "vrcforge_update_goal", {"status": "complete", "reason": "Read back actual.txt"}),
         {"role": "assistant", "content": "Verified."},
     ])
@@ -57,12 +199,14 @@ def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, exist
         with pytest.raises(AgentGoalServiceError):
             gateway.goal.update_agent_goal_from_agent({**scope, "projectRoot": str(tmp_path.parent), "status": "register_acceptance",
                                                       "goalId": current["goalId"], "acceptanceChecks": checks})
-    run(gateway, tmp_path, chatId=scope["chatId"], message=objective, _humanUserMessageSource={
+    run(gateway, tmp_path, chatId=scope["chatId"], message=objective, maxAgenticTurns=6, _humanUserMessageSource={
         **scope, "clientTurnId": "native-turn", "message": objective, "source": "app_user_message",
     })
     saved, = gateway.goal.project_goals().values()
+    if recheck:
+        assert snapshots == [{"0": "read-file"}, {}]
     assert saved["status"] == "completed", [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "tool"]
-    assert saved["acceptanceReceipts"] == {"0": "read-file"}
+    assert saved["acceptanceReceipts"] == {"0": "read-restored" if recheck else "read-file"}
     assert saved["sessionId"] == "native-session"
     if existing is None:
         assert saved["sourceMessageId"] == "native-turn"
@@ -72,6 +216,8 @@ def test_bound_goal_completion_checks_owned_graph_for_both_entry_points(tmp_path
     from backend.host import composition as dashboard
 
     gateway, _, _ = setup_gateway(tmp_path, [])
+    gateway.register_tool("vrcforge_call_user", "When to use: ask for feedback. When NOT to use: no question.",
+                          "plan/preview", lambda _params: {}, effect="session")
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(goal_routes, "goals", gateway.goal)
     scope = {"chatId": "chat", "sessionId": "session", "projectRoot": str(tmp_path)}

@@ -28,7 +28,14 @@ from optimization_service import (
     build_physbone_audit,
     build_optimization_report,
     build_optimization_tool_result,
+    build_parameter_animator_usage,
+    build_parameter_behavior_regression_plan,
+    build_parameter_compressibility_plan,
+    build_parameter_inventory,
+    build_parameter_menu_map,
     build_texture_vram_audit,
+    _classify_parameter_compressibility,
+    _duplicate_parameter_keys,
 )
 from optimization_workflow_service import (
     OptimizationWorkflowService,
@@ -636,7 +643,7 @@ def test_parameter_hard_gate_surfaces_are_read_only_and_conservative(tmp_path: P
     assert usage["summary"]["conditionParameterCount"] == 2
     assert compressibility["planOnly"] is True
     categories = compressibility["result"]["categories"]
-    assert "FaceTrackingFloat" in {item["name"] for item in categories["danger_osc_or_face_tracking"]}
+    assert "FaceTrackingFloat" in {item["name"] for item in categories["danger_continuous_float"]}
     assert "PuppetAxis" in {item["name"] for item in categories["danger_puppet"]}
     assert "OutfitToggleHat" in {item["name"] for item in categories["safe_to_pack"]}
     assert "Wardrobe" in {item["name"] for item in categories["safe_to_int_exclusive"]}
@@ -646,7 +653,7 @@ def test_parameter_hard_gate_surfaces_are_read_only_and_conservative(tmp_path: P
     assert "Direct Tree writes remain blocked" in compatibility["applyPolicy"]
 
 
-def test_parameter_compressibility_keeps_vrcft_names_out_of_unused_candidates() -> None:
+def test_parameter_compressibility_does_not_infer_tracking_from_names() -> None:
     validation = fake_validation()
     parameters = validation["sources"]["parameters"]["payload"]["parameterNames"]
     parameters.extend(
@@ -654,6 +661,8 @@ def test_parameter_compressibility_keeps_vrcft_names_out_of_unused_candidates() 
             {"name": "FT/v2/MouthLowerDown1", "valueType": "Bool", "networkSynced": True},
             {"name": "VisemesEnable", "valueType": "Bool", "networkSynced": True},
             {"name": "FacialExpressionsDisabled", "valueType": "Bool", "networkSynced": True},
+            {"name": "Oscillator", "valueType": "Bool", "networkSynced": True},
+            {"name": "Telescope", "valueType": "Bool", "networkSynced": True},
         ]
     )
 
@@ -663,10 +672,115 @@ def test_parameter_compressibility_keeps_vrcft_names_out_of_unused_candidates() 
         validation,
     )["result"]
 
-    protected = {item["name"] for item in result["categories"]["danger_osc_or_face_tracking"]}
     unused = {item["name"] for item in result["categories"]["unused_candidate"]}
-    assert {"FT/v2/MouthLowerDown1", "VisemesEnable", "FacialExpressionsDisabled"} <= protected
-    assert not ({"FT/v2/MouthLowerDown1", "VisemesEnable", "FacialExpressionsDisabled"} & unused)
+    assert {"FT/v2/MouthLowerDown1", "VisemesEnable", "FacialExpressionsDisabled", "Oscillator", "Telescope"} <= unused
+
+    unknown_sync, _ = _classify_parameter_compressibility(
+        {"name": "CustomToggle", "type": "Bool"},
+        {"CustomToggle": 1},
+        {"CustomToggle": {"usedByCondition": True, "menuControlTypes": ["Toggle"]}},
+        set(),
+    )
+    assert unknown_sync == "unknown_do_not_touch"
+
+    puppet_control, _ = _classify_parameter_compressibility(
+        {"name": "AnyName", "type": "Float", "networkSynced": True},
+        {"AnyName": 1},
+        {"AnyName": {"usedByCondition": True, "menuControlTypes": ["TwoAxisPuppet"]}},
+        set(),
+    )
+    assert puppet_control == "danger_puppet"
+
+
+def test_parameter_name_identity_preserves_whitespace_across_inventory_menu_and_driver() -> None:
+    validation = fake_validation()
+    parameter_source = validation["sources"]["parameters"]["payload"]["parameterNames"]
+    parameter_source.extend([
+        {"name": " Toggle ", "valueType": "Bool", "networkSynced": True},
+        {"name": "Toggle", "valueType": "Bool", "networkSynced": True},
+    ])
+    menu_items = validation["sources"]["menu"]["payload"]["items"]
+    menu_items.extend([
+        {"parameterName": " Toggle ", "controlType": "Toggle"},
+        {"parameterName": "Toggle", "controlType": "Toggle"},
+    ])
+    fx = validation["sources"]["fx"]["payload"]
+    fx["parameters"].extend([
+        {"name": " Toggle ", "type": "Bool", "used_by_condition": True},
+        {"name": "Toggle", "type": "Bool", "used_by_condition": True},
+    ])
+    fx["layers"].append({"transitions": [{"conditions": [
+        {"parameter": " Toggle ", "mode": "If"}, {"parameter": "Toggle", "mode": "If"}
+    ]}]})
+
+    inventory_names = {row["name"] for row in build_parameter_inventory(validation, complete_evidence=True)["parameters"]}
+    menu_names = {row["parameterName"] for row in build_parameter_menu_map(validation, complete_evidence=True)["controls"]}
+    usage = {row["parameterName"]: row for row in build_parameter_animator_usage(validation, complete_evidence=True)["parameters"]}
+    compressibility = build_parameter_compressibility_plan(validation)["categories"]["safe_to_pack"]
+    compressible_names = {row["name"] for row in compressibility}
+
+    assert {" Toggle ", "Toggle"} <= inventory_names
+    assert {" Toggle ", "Toggle"} <= menu_names
+    assert usage[" Toggle "]["conditionCount"] == usage["Toggle"]["conditionCount"] == 1
+    assert {" Toggle ", "Toggle"} <= compressible_names
+
+
+def test_parameter_regression_risk_comes_from_menu_control_type_not_parameter_name() -> None:
+    validation = fake_validation()
+    menu_items = validation["sources"]["menu"]["payload"]["items"]
+    menu_items.append({"parameterName": "PuppetAxisNameOnly", "controlType": "Toggle", "valueType": "Bool"})
+    plan = build_parameter_behavior_regression_plan(validation)
+    case = next(item for item in plan["testCases"] if item["parameterName"] == "PuppetAxisNameOnly")
+    assert "puppet_or_continuous_control" not in case["riskFlags"]
+
+
+def test_parameter_compressibility_uses_exact_names_and_usage_evidence() -> None:
+    duplicates = _duplicate_parameter_keys([
+        {"name": "Toggle/白"}, {"name": "Toggle/黑"}, {"name": "Toggle/白"}
+    ])
+    assert duplicates == {"Toggle/白"}
+
+    category, _ = _classify_parameter_compressibility(
+        {"name": "CapeSurface", "type": "Bool", "networkSynced": True}, {}, {}, set()
+    )
+    assert category == "unused_candidate"
+
+    category, _ = _classify_parameter_compressibility(
+        {"name": "FaceTrackingNameOnly", "type": "Bool", "networkSynced": True}, {}, {}, set()
+    )
+    assert category == "unused_candidate"
+
+    category, _ = _classify_parameter_compressibility(
+        {"name": "UnnamedParameter", "type": "Bool", "networkSynced": True},
+        {"UnnamedParameter": 1},
+        {"UnnamedParameter": {"usedByCondition": True, "menuControlTypes": ["Toggle"]}},
+        set(),
+    )
+    assert category == "safe_to_pack"
+
+    category, _ = _classify_parameter_compressibility(
+        {"name": "UnknownSyncState", "type": "Bool"},
+        {"UnknownSyncState": 1},
+        {"UnknownSyncState": {"usedByCondition": True, "menuControlTypes": ["Toggle"]}},
+        set(),
+    )
+    assert category == "unknown_do_not_touch"
+
+
+def test_compressibility_plan_finds_exact_duplicates_from_inventory_entries() -> None:
+    validation = fake_validation()
+    parameter_names = validation["sources"]["parameters"]["payload"]["parameterNames"]
+    parameter_names.extend([
+        {"name": "Toggle/白", "valueType": "Bool", "networkSynced": True},
+        {"name": "Toggle/黑", "valueType": "Bool", "networkSynced": True},
+        {"name": "Toggle/白", "valueType": "Bool", "networkSynced": True},
+    ])
+
+    categories = build_parameter_compressibility_plan(validation)["categories"]
+    duplicates = {item["name"] for item in categories["duplicate_candidate"]}
+
+    assert "Toggle/白" in duplicates
+    assert "Toggle/黑" not in duplicates
 
 
 def test_parameter_budget_prefers_ndmf_merged_usage_over_source_descriptor() -> None:

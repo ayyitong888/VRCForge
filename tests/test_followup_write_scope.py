@@ -141,8 +141,10 @@ def test_owned_answer_limits_following_candidate_to_current_choice(tmp_path):
     _set_mode(gateway, "roslyn_full_auto")
     done, reviews = Event(), []
     gateway.turns._runtime_turn_completed = lambda _: done.set()
-    gateway.approval_transactions.auto_approval_reviewer = lambda record: review_auto_approval(
-        record, lambda prompt: reviews.append(json.loads(prompt.splitlines()[-1])) or '{"decision":"manual"}')
+    def review(record):
+        return review_auto_approval(
+            record, lambda prompt: reviews.append(json.loads(prompt.splitlines()[-1])) or '{"decision":"manual"}')
+    gateway.approval_transactions.auto_approval_reviewer = review
     run(gateway, project, message="Make and compare two variants", clientTurnId="choose")
     question = gateway.questions.list(session_id="native-session", project_root=str(project))["questions"][0]
     gateway.questions.answer(question["questionId"], {"sessionId": "native-session",
@@ -151,8 +153,40 @@ def test_owned_answer_limits_following_candidate_to_current_choice(tmp_path):
     assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert not invoked and len(reviews) == 1
     assert reviews[0]["userObjective"] == "Keep the current version."
+    assert "currentAnswer" not in reviews[0]
     assert reviews[0]["question"] == "Which variant should be retained?"
     assert "unfinishedAssignment" not in reviews[0]
+
+
+def test_authenticated_choice_reaches_the_real_resumed_write_without_review(tmp_path):
+    from threading import Event
+
+    project = tmp_path / "UnityProject"
+    gateway, _, invoked = _write_gateway_for_mode(tmp_path, [
+        call("todo", "vrcforge_progress_replace", {"items": [
+            {"id": "variant", "title": "Apply the choice", "status": "in_progress"}]}),
+        call("pick", "vrcforge_ask_user", {"question": "Which variant?", "kind": "decision",
+                                            "options": [{"label": "First"}, {"label": "Second"}]}),
+        _write(tmp_path, "apply", "Second"),
+        call("done", "vrcforge_progress_replace", {"items": [
+            {"id": "variant", "title": "Apply the choice", "status": "completed"}]}),
+        finish,
+    ])
+    for name, handler in (("vrcforge_ask_user", gateway.continuations.create_runtime_question),
+                          ("vrcforge_progress_replace", gateway.progress_writes.replace)):
+        gateway.register_tool(name, "When to use: coordinate. When NOT to use: read a file.",
+                              "plan/preview", handler, effect="session")
+    _set_mode(gateway, "roslyn_full_auto")
+    done, reviews = Event(), []
+    gateway.turns._runtime_turn_completed = lambda _: done.set()
+    gateway.approval_transactions.auto_approval_reviewer = lambda record: reviews.append(record) or "manual"
+    run(gateway, project, message="Apply the variant I choose.", clientTurnId="choose")
+    question, = gateway.questions.list(session_id="native-session", project_root=str(project))["questions"]
+    gateway.questions.answer(question["questionId"], {"sessionId": "native-session", "projectRoot": str(project),
+                             "selectedOptionId": question["options"][1]["id"], "answer": "Second"})
+    assert done.wait(5)
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
+    assert not reviews and [item["value"] for item in invoked] == ["Second"]
 
 
 def test_only_an_owned_unfinished_assignment_accompanies_an_answer():
@@ -169,6 +203,51 @@ def test_only_an_owned_unfinished_assignment_accompanies_an_answer():
     review_auto_approval({"taskContext": {**task, "currentWriteRequest": live}},
         lambda prompt: observed.append(json.loads(prompt.splitlines()[-1])) or '{"decision":"manual"}')
     assert observed[0]["unfinishedAssignment"]["objective"] == task["objective"]
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    ({}, True),
+    ({"selectedOptionId": "skip"}, False),
+    ({"selectedOptionId": "custom"}, False),
+    ({"text": "First choice and an added scope request"}, False),
+    ({"questionKind": "visual_checkpoint"}, False),
+    ({"replacesClientTurnId": "prior"}, False),
+    ({"answerTaskId": "another"}, False),
+    ({"openWork": []}, False),
+    ({"questionOptions": [{"id": "other"}]}, False),
+])
+def test_owned_question_choice_requires_current_task_and_declared_nonvisual_choice(change, expected):
+    from backend.approval.review import owned_question_choice, request_evidence
+
+    request = {"inputId": "question-answer:q", "text": "Choice answer", "question": "Which option?",
+               "answerTaskId": "active", "assignmentTaskId": "active", "assignmentObjective": "Finish the task",
+               "questionKind": "decision", "selectedOptionId": "first",
+               "questionOptions": [{"id": "first", "label": "Choice answer"}],
+               "openWork": [{"progressId": "work", "status": "pending"}]}
+    task = {"taskId": "active", "objective": "Finish the task", "currentWriteRequest": {**request, **change}}
+    assert owned_question_choice(task) is expected
+    evidence = request_evidence(task)
+    if expected:
+        assert evidence["userObjective"] == "Finish the task"
+        assert evidence["currentAnswer"] == "Choice answer"
+    elif change.get("answerTaskId") == "another":
+        assert evidence["userObjective"] == "Choice answer"
+
+
+def test_free_text_question_answer_keeps_the_original_scope_for_review():
+    from backend.approval.review import review_auto_approval
+
+    prompt = []
+    task = {"taskId": "active", "objective": "Finish the task", "currentWriteRequest": {
+        "inputId": "question-answer:q", "text": "Actually also replace the Avatar", "question": "Any additions?",
+        "answerTaskId": "active", "assignmentTaskId": "active", "assignmentObjective": "Finish the task",
+        "openWork": [{"progressId": "work", "status": "in_progress"}],
+    }}
+    assert review_auto_approval({"taskContext": task},
+                                lambda text: prompt.append(json.loads(text.splitlines()[-1]))
+                                or '{"decision":"manual"}') == "manual"
+    assert prompt[0]["userObjective"] == "Finish the task"
+    assert prompt[0]["currentAnswer"] == "Actually also replace the Avatar"
 
 
 def _active_context(project, *, input_id="followup"):
@@ -198,6 +277,39 @@ def test_followup_context_excludes_retired_or_replaced_assignments(tmp_path):
         assert "openWork" not in current_write_scope({**request, **update}, ctx, [item])
 
 
+@pytest.mark.parametrize(("change", "direct"), [
+    ("observed", True), ("planned", True), ("additional_item", True),
+    ("wrong_project", False), ("unseen", False), ("edited", False), ("retired", False),
+])
+def test_ordinary_resume_reuses_the_bound_resource_only(tmp_path, change, direct):
+    from backend.agent.todo_gate_hooks import current_write_scope
+    gateway, _, invoked = _write_gateway_for_mode(tmp_path, [])
+    _set_mode(gateway, "roslyn_full_auto")
+    service = gateway.approval_transactions
+    reviews = []
+    service.auto_approval_reviewer = lambda record: reviews.append(record) or "manual"
+    project = tmp_path / "UnityProject"
+    ctx = _active_context(project)
+    request = ctx["currentWriteRequest"]
+    prior = {"projectRoot": project.as_posix()}
+    target = {"assetPath": "Assets/chosen.asset"}
+    if change == "planned":
+        prior.update(target)
+    if change == "edited":
+        request["replacesClientTurnId"] = "old"
+    if change in {"additional_item", "retired"}:
+        live = {**request["openWork"][0], "ownerTaskId": ctx["taskId"]}
+        extra = {**live, "progressId": "additional", "instanceId": "another"}
+        ctx["currentWriteRequest"] = current_write_scope(
+            request, ctx, [extra] if change == "retired" else [live, extra])
+    ctx["actions"] = [{"actionId": "one", "kind": "skill", "tool": "inspect", "status": "completed",
+                       "target": prior, "outcome": {"status": "done", "references": {"selected": target}}}]
+    arguments = {"projectRoot": str(project if change != "wrong_project" else tmp_path / "Other"),
+                 "assetPath": "Assets/other.asset" if change == "unseen" else target["assetPath"], "value": 2}
+    service._execute_write_request("fixture_write", arguments, "test", task_context=ctx)
+    assert (len(invoked), len(reviews)) == ((1, 0) if direct else (0, 1))
+
+
 @pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
 def test_followup_play_observation_and_exit_do_not_invoke_review(tmp_path, mode):
     gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
@@ -218,7 +330,7 @@ def test_followup_play_observation_and_exit_do_not_invoke_review(tmp_path, mode)
     assert len(seen) == 3 and not reviews
 
 
-def test_full_mode_managed_capture_retains_preparation_and_skips_review(tmp_path):
+def test_full_mode_managed_capture_with_current_request_uses_scope_review(tmp_path):
     gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
     _set_mode(gateway, "roslyn_full_auto")
     project = tmp_path / "UnityProject"
@@ -233,9 +345,11 @@ def test_full_mode_managed_capture_retains_preparation_and_skips_review(tmp_path
                                    lambda args: calls.append(("executed", args["hideRendererPaths"])) or {"ok": True},
                                    request_preparer=prepare, pre_write_checkpoint_required=False,
                                    approval_category="visual-capture", allow_future_category=True)
-    service._execute_write_request(tool, {"projectPath": str(project), "hideRendererPaths": ["Object/Renderer"]},
-                                   "test", task_context=_active_context(project))
-    assert calls == [("prepared", ["Object/Renderer"]), ("executed", ["Object/Renderer"])] and not reviewed
+    result = service._execute_write_request(tool, {"projectPath": str(project), "hideRendererPaths": ["Object/Renderer"]},
+                                            "test", task_context=_active_context(project))
+    assert calls == [("prepared", ["Object/Renderer"])]
+    assert len(reviewed) == 1 and reviewed[0]["targetTool"] == tool
+    assert result["status"] == "awaiting_approval"
 
 
 def test_manual_mode_project_shell_uses_normal_approval_without_review(tmp_path):
@@ -252,6 +366,54 @@ def test_manual_mode_project_shell_uses_normal_approval_without_review(tmp_path)
     result = gateway.shell.execute({"command": "Set-Content Assets/note.txt hi", "cwd": str(project),
                                     "projectRoot": str(project)}, task_context=_active_context(project))
     assert not reviews and not owner.processes and result["status"] == "pending_approval"
+
+
+@pytest.mark.parametrize(("command", "choice", "cwd", "expect"), [
+    (r".\approved.exe --version", False, ".", "direct"),
+    (r".\elsewhere\approved.exe --version", False, ".", "manual"),
+    (r"vrc-get.exe --version; .\unknown.exe --version", False, ".", "manual"),
+    (r"Invoke-WebRequest https://example.test/app -OutFile .\new.exe; .\new.exe", True, ".", "manual"),
+    (r"Set-Content .\new.exe data", True, ".", "manual"),
+    (r"Set-Content .\new.exe data; .\approved.exe --version", False, ".", "manual"),
+    (r"Set-Content ..\other.txt data", True, ".", "rejected"),
+    (r"vrc-get.exe --version", False, ".", "review"),
+    (r"python.exe --version", False, ".", "review"),
+    (r"git.exe help", False, ".", "review"),
+    (r"Set-Content note.txt hello", True, "Assets", "review"),
+    (r"Copy-Item ..\source.txt Assets\note.txt", True, ".", "review"),
+    (r"Get-ChildItem Assets/Clips | Select-String 'path' | % Line | Sort -Unique", True, ".", "direct"),
+    (r"Get-ChildItem Assets/Clips | Select-String 'path' | % Line | Sort -Unique", False, ".", "review"),
+])
+def test_full_permission_shell_continuation_stays_inside_the_owned_project(tmp_path, monkeypatch, command, choice, cwd, expect):
+    from tests.test_agent_shell_service import AgentGateway, FakeProcessOwner
+    from backend.approval.review import ShellAutoReview
+    owner = FakeProcessOwner()
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", shell_process_ports=owner.ports())
+    _set_mode(gateway, "roslyn_full_auto")
+    project = tmp_path / "UnityProject"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True)
+    (tmp_path / "source.txt").touch()
+    (project / "unknown.exe").touch()
+    (project / "approved.exe").touch()
+    ctx = _active_context(project)
+    ctx["actions"] = [{"kind": "shell", "status": "completed", "outcome": {
+        "status": "done", "verification": {"state": "passed"}, "references": {"createdFiles": ["approved.exe"]}}}]
+    if choice:
+        ctx["currentWriteRequest"].update(
+            inputId="question-answer:q", question="Install under my user directory?", answerTaskId=ctx["taskId"],
+            questionKind="decision", text="Proceed", selectedOptionId="yes", questionOptions=[{"id": "yes", "label": "Proceed"}])
+    reviews = []
+    gateway.shell.bind_auto_reviewer(lambda evidence: reviews.append(evidence) or ShellAutoReview("deny", "no"))
+    def route(params, classification, *args, review_manual_reason="", **kwargs):
+        assert classification["risk"] == "high" and not classification["readOnly"]
+        return {"route": "review" if reviews else "manual" if review_manual_reason else "direct"}
+    monkeypatch.setattr(gateway.shell, "_request_shell_approval", route)
+    result = gateway.shell.execute({"command": command, "cwd": str(project / cwd), "workspace_root": str(project),
+                                    "projectRoot": str(project)}, task_context=ctx, unity_project_access=True,
+                                   bound_project_root=project)
+    assert (result.get("route") or result.get("status")) == expect, result
+    assert not owner.processes
 
 
 def test_manual_mode_direct_wrapper_reaches_its_own_approval(tmp_path):
@@ -320,11 +482,14 @@ def test_resume_decision_cannot_authorize_retired_or_edited_work(tmp_path):
         assert review_decision(lambda _: "resume_task", record, AssignmentReview()) == "unavailable"
 
 
-@pytest.mark.parametrize("change", [{"instanceId": "replacement"}, {"title": "Another change"}, {"status": "pending"}])
-def test_grant_ends_when_the_active_work_changes_under_the_same_input(tmp_path, change):
+@pytest.mark.parametrize(("change", "still_covered"), [
+    ({"instanceId": "replacement"}, False), ({"title": "Another change"}, False),
+    ({"status": "pending"}, True),
+])
+def test_grant_tracks_active_and_pending_work_under_the_same_input(tmp_path, change, still_covered):
     from backend.approval.review import AssignmentReview
     ctx = _active_context(tmp_path)
     grant = AssignmentReview()
     assert grant.resume(ctx)
     ctx["currentWriteRequest"]["openWork"][0].update(change)
-    assert not grant.covers(ctx)
+    assert grant.covers(ctx) is still_covered

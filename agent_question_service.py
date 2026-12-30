@@ -208,7 +208,7 @@ class RuntimeQuestionResolutionPort:
     accept_visual: Callable[[Mapping[str, object]], object] | None = None
     pending_visual: Callable[[Mapping[str, object]], object] | None = None
     separate_user_message: bool = False
-    accepted_reviews: Callable[[str, str], set[tuple[str, str]]] | None = None
+    withdrawn_reviews: Callable[[str, str], set[tuple[str, str]]] | None = None
     review_captures: Callable[[Mapping[str, object]], dict[str, object]] | None = None
     review_current: Callable[[Mapping[str, object]], bool] | None = None
 
@@ -580,8 +580,6 @@ class AgentQuestionService:
         self._scope = scope
         self._goal_resolution = goal_resolution
         self._runtime_resolution = runtime_resolution
-        self._visual_revision = None
-        self._visual_acceptances = ()
 
     def bind_runtime_resolution(self, resolution: RuntimeQuestionResolutionPort) -> None:
         self._runtime_resolution = resolution
@@ -1235,7 +1233,7 @@ class AgentQuestionService:
                 return str(question_id)
         return ""
 
-    def get_scoped(self, question_id: str, *, session_id: str, project_root: str) -> dict[str, object]:
+    def get_scoped(self, question_id: str, *, session_id: str, project_root: str, task_id: str = "") -> dict[str, object]:
         """Look up the exact owned question independently of list limits and status."""
         question = self._find_question(question_id)
         owner_project = str(question.get("projectRoot") or "").strip() if question else ""
@@ -1244,7 +1242,10 @@ class AgentQuestionService:
                 or bool(owner_project) != bool(project_root)
                 or (project_root and self._scope.normalize_path(owner_project) != self._scope.normalize_path(project_root))):
             raise AgentQuestionServiceError("Question does not belong to this session and project.", status_code=404)
-        return self._redact(question, history=True)
+        result = self._redact(question, history=True)
+        if task_id and question.get("runtimeTaskId") == task_id and question.get("status") == "answered":
+            result["answerTaskId"] = task_id
+        return result
 
     def skipped_native_questions(self, *, session_id: str, project_root: str, binding: str) -> list[dict[str, str]]:
         """Return saved skips with their owner call identity for a native request."""
@@ -1330,23 +1331,14 @@ class AgentQuestionService:
                                 "question": str(question.get("question") or "")[:600], "answer": answer[:2000]})
         return answers[-8:]
 
-    def visual_acceptances(self):
-        with _locked(self._persistence.shared_state_lock):
-            questions = self._persistence.project(include_answered=True)
-            revision = self._persistence.projection_revision
-            if revision != self._visual_revision:
-                self._visual_acceptances = tuple(visual_feedback.latest_passes(questions.values(), self._scope.normalize_path))
-                self._visual_revision = revision
-            return self._visual_acceptances
-
     def unresolved_visual_feedback(self, *, session_id: str, project_root: str) -> list[dict[str, object]]:
         """Project visual answers from the Question journal, independently of continuation state."""
         if not session_id:
             return []
         questions = self._persistence.project(include_answered=True)
-        accepted = self._runtime_resolution.accepted_reviews if self._runtime_resolution else None
+        withdrawn = self._runtime_resolution.withdrawn_reviews if self._runtime_resolution else None
         return visual_feedback.open_issues_for(
-            questions.values(), session_id, project_root, self._scope.normalize_path, accepted,
+            questions.values(), session_id, project_root, self._scope.normalize_path, withdrawn,
         )
 
     def model_visual_feedback(self, issues: list[dict[str, object]]) -> list[dict[str, object]]:

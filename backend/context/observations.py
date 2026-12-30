@@ -1127,7 +1127,7 @@ def _planner_operation_facts(outcome):
         "readback",
         "readbackEvidence",
         "affectedFiles",
-        "consoleErrors",
+        "consoleErrors", "consoleVerification",
         "toolRoutingStarted",
         "mutationStarted",
         "committed",

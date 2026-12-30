@@ -24,7 +24,9 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
 from backend.approval.audit import apply_run_fields, iter_applied_events
 from backend.tools.mcp_client.runtime import McpAgentTools
-from backend.approval.review import project_review, review_decision, review_failure_reason
+from backend.approval.review import (
+    AssignmentReview, observed_assignment_target, owned_question_choice, project_review, review_decision, review_failure_reason,
+)
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.approval.write_jobs import WriteJobCheckpoints
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
@@ -219,6 +221,40 @@ def _checkpoint_archive_files_for_write(target_tool: str, arguments: Mapping[str
         return []
     valid = [path for path in paths if checkpoint_file_path(path)]
     return sorted(valid) if len(valid) == len(paths) else []
+
+
+def _assigned_asset_edit(task, arguments):
+    """A custom answer cannot grant a new operation or extend the task to another asset."""
+    current = task.get("currentWriteRequest") or {}
+    if (current.get("selectedOptionId") != "custom" or current.get("questionKind") != "decision"
+            or current.get("answerTaskId") != task.get("taskId") or not AssignmentReview.scope(task)
+            or not current["inputId"].startswith("question-answer:")):
+        return False
+    requested = task.get("requestedArguments") or {}
+    target = action_target(requested)
+    project = Path(task["projectRoot"])
+    if (extract_project_root(arguments) != project or target != action_target(arguments)
+            or any(isinstance(value, (dict, list)) for value in requested.values())):
+        return False
+    assets = {value for _, value in iter_param_leaf_values(arguments) if checkpoint_file_path(value)}
+    if not assets or not assets.issubset(target.values()):
+        return False
+    observed = operated = False
+    outputs = set()
+    for action in task.get("priorActions", ()):
+        prior = action.get("target") or {}
+        if action.get("status") != "completed" or Path(prior.get("projectRoot") or prior.get("projectPath") or "") != project:
+            continue
+        observed |= prior == target
+        outcome = action.get("outcome") or {}
+        if action.get("kind") != "write" or outcome.get("status") != "done":
+            continue
+        if (action.get("tool") == task["tool"] and len(prior) > 1
+                and all(target.get(key) == value for key, value in prior.items())):
+            operated = True
+        if ensure_dict(outcome.get("verification")).get("state") == "passed":
+            outputs.update(value for value in action_target(outcome.get("references")).values() if checkpoint_file_path(value))
+    return observed and operated and assets <= outputs
 
 
 def _prepare_write_arguments(handler: AgentWriteHandler, arguments: dict[str, Any], preview: Any, *, external=False):
@@ -2123,6 +2159,10 @@ class AgentApprovalTransactionService:
         if scene_save_deferred:
             always_manual_reason = "Scene saving is deferred for this task. Approve this save only if it should proceed now."
         local_play = internal_runtime and target_tool in _LOCAL_PLAY_TOOLS
+        task = normalized_task_context or {}
+        current_scope = internal_runtime and not local_play and bool(task.get("currentWriteRequest"))
+        if full_permission_auto and current_scope and auto_policy_reason:
+            always_manual_reason = always_manual_reason or auto_policy_reason
         requires_explicit_for_mode = bool(always_manual_reason) or (
             False if full_permission_auto else (
                 never_auto_approve
@@ -2130,10 +2170,16 @@ class AgentApprovalTransactionService:
                 or (execution_mode == "auto" and not local_play and bool(auto_policy_reason))
             )
         )
-        scoped = project_review(assignment_review, normalized_task_context, execution_mode, extract_project_root(arguments))
-        capture = write_handler.approval_category == "visual-capture" and write_handler.pre_write_checkpoint_required is False
-        current_scope = (internal_runtime and not local_play and bool((normalized_task_context or {}).get("currentWriteRequest"))
-                         and not (full_permission_auto and capture or scoped and scoped.covers(normalized_task_context)))
+        project = extract_project_root(arguments)
+        scoped = project_review(assignment_review, task, execution_mode, project)
+        if (current_scope and full_permission_auto and not requires_explicit_for_mode
+                and project and project == Path(task.get("projectRoot") or "")):
+            prepared = action_target(arguments.get("arguments") if arguments.get("toolName") else arguments)
+            current_scope = not (
+                owned_question_choice(task) or scoped and scoped.covers(task)
+                or observed_assignment_target(task, action_target(task.get("requestedArguments")), prepared)
+                or _assigned_asset_edit(task, arguments)
+            )
         directly_approved = (local_play or full_permission_auto or (owned_rollback and execution_mode != "approval")) and not (
             requires_explicit_for_mode or current_scope)
         saved_rule_scope = (
@@ -2152,7 +2198,7 @@ class AgentApprovalTransactionService:
             or auto_policy_reason
             or "This write request requires explicit user approval."
         ).strip()
-        facts = engram.active.warnings(extract_project_root(arguments), arguments, tool=target_tool) if engram.active else []
+        facts = engram.active.warnings(project, arguments, tool=target_tool) if engram.active else []
         approval = self._new_approval(
             agent_name=str(params.get("agent_name") or params.get("agentName") or "external-agent"),
             target_tool=target_tool,
@@ -3737,12 +3783,31 @@ class AgentApprovalTransactionService:
         def matched_outcome(approval_id, approval):
             context = ensure_dict(approval.get("taskContext"))
             outcome = ensure_dict(approval.get("completionOutcome"))
-            identity = (context.get("actionId"), approval.get("executionId"), approval.get("shellSessionId"))
-            if (approval.get("status") == "applied" and approval.get("sessionId") == session_id
-                    and approval.get("targetTool") == "vrcforge_shell_execute" and context.get("taskId") == task_id
-                    and approval.get("id") == approval_id and pending[approval_id] == identity
-                    and outcome.get("executionId") == approval.get("executionId")):
+            action_id, execution_id, process_id = pending[approval_id]
+            if (approval.get("status") != "applied" or approval.get("sessionId") != session_id
+                    or approval.get("targetTool") != "vrcforge_shell_execute" or context.get("taskId") != task_id
+                    or approval.get("id") != approval_id or context.get("actionId") != action_id
+                    or not approval.get("executionId") or outcome.get("executionId") != approval["executionId"]):
+                return None
+            if execution_id or process_id:
+                if (execution_id, process_id) == (approval["executionId"], approval.get("shellSessionId")):
+                    return outcome
+                return None
+            # For a pre-dispatch approval only its final execution can identify the process.
+            result = ensure_dict(approval.get("resultSummary"))
+            if (not approval.get("shellSessionId") or result.get("shellSessionId") != approval["shellSessionId"]
+                    or result.get("approvalId") != approval_id):
+                return None
+            if outcome.get("status") not in {"done", "ok"}:
                 return outcome
+            if (result.get("ok") is True and type(result.get("exitCode")) is int and result["exitCode"] == 0
+                    and result.get("processTreeIdle") is True and result.get("readbackVerified") is True
+                    and ensure_dict(outcome.get("verification")).get("state") == "passed"):
+                changes = ensure_dict(ensure_dict(approval.get("checkpoint")).get("shellChanges"))
+                created = [path for path, item in changes.items() if isinstance(item, dict)
+                           and item.get("after") and "before" in item and item["before"] is None]
+                references = {**ensure_dict(outcome.get("references")), "createdFiles": created}
+                return {**outcome, "exitCode": result["exitCode"], "references": references}
 
         with self._ports.state.shared_state_lock:
             for approval_id, (action_id, _, _) in pending.items():
@@ -5977,46 +6042,27 @@ class AgentApprovalTransactionService:
                 return "Delete, remove, restore, reset, or uninstall write requests require manual approval in Auto Approve mode."
 
         project_root = extract_project_root(arguments)
-        if project_root:
-            for key, value in iter_param_leaf_values(arguments):
+        sources = [(arguments, project_root)]
+        if isinstance(preview, dict):
+            # Only the host-generated top-level paramsSummary is lossy.
+            sources.append(({key: value for key, value in preview.items() if key != "paramsSummary"},
+                            project_root or extract_project_root(preview)))
+        for payload, root in sources:
+            if not root:
+                continue
+            for key, value in iter_param_leaf_values(payload):
                 key_lower = key.lower()
                 if not any(marker in key_lower for marker in WRITE_PATH_KEY_MARKERS):
                     continue
-                if (
-                    target_lower == "vrcforge_create_project"
-                    and key_lower.split(".")[-1].replace("_", "") == "templatepath"
-                ):
-                    # The explicit template is a frozen read source. Only the
-                    # absent projectPath is a write target for project creation.
-                    continue
-                if key_lower.endswith("projectroot") or key_lower.endswith("project_root") or key_lower.endswith("projectpath"):
+                if (target_lower == "vrcforge_create_project"
+                        and key_lower.split(".")[-1].replace("_", "") == "templatepath"):
+                    # The explicit template is a frozen read source.
                     continue
                 if is_read_source_path(key_lower):
                     continue
-                text_value = str(value or "").strip()
-                if looks_like_absolute_path(text_value) and not is_path_within(Path(text_value), project_root):
+                text = str(value or "").strip()
+                if (looks_like_absolute_path(text) or ".." in Path(text).parts) and not is_path_within(root / text, root):
                     return "Write requests that reference paths outside the selected project require manual approval in Auto Approve mode."
-
-        if isinstance(preview, dict):
-            preview_root = project_root or extract_project_root(preview)
-            if preview_root:
-                # Only this host-generated top-level projection is lossy.
-                # Owner arguments and genuine/nested preview paths stay intact.
-                path_preview = {key: value for key, value in preview.items() if key != "paramsSummary"}
-                for key, value in iter_param_leaf_values(path_preview):
-                    key_lower = key.lower()
-                    if not any(marker in key_lower for marker in WRITE_PATH_KEY_MARKERS):
-                        continue
-                    if (
-                        target_lower == "vrcforge_create_project"
-                        and key_lower.split(".")[-1].replace("_", "") == "templatepath"
-                    ):
-                        continue
-                    if is_read_source_path(key_lower):
-                        continue
-                    text_value = str(value or "").strip()
-                    if looks_like_absolute_path(text_value) and not is_path_within(Path(text_value), preview_root):
-                        return "Write requests that reference paths outside the selected project require manual approval in Auto Approve mode."
         return ""
 
     def _prior_target_write_history(

@@ -25,7 +25,7 @@ class AgentGoalStoreTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
-    def make_store(self, *, runner_instance_id: str | None = None) -> AgentGoalStore:
+    def make_store(self, *, runner_instance_id: str | None = None, tool_effect=None) -> AgentGoalStore:
         def append(path: Path, schema: str, event: dict):
             row = {
                 "schema": schema,
@@ -50,6 +50,10 @@ class AgentGoalStoreTests(unittest.TestCase):
             read_events=read,
             lock=self.lock,
             normalize_path=lambda value: str(Path(value)).lower(),
+            tool_effect=tool_effect or (lambda name: (
+                "session" if name in {"vrcforge_ask_user", "vrcforge_call_user"} else
+                "write" if name == "vrcforge_execute_transaction" else "read"
+            )),
             runner_instance_id=runner_instance_id,
         )
 
@@ -238,7 +242,7 @@ class AgentGoalStoreTests(unittest.TestCase):
         self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {})
         store.record_acceptance(goal_id, scope, {**subjective, "source": "authenticated_question_answer"})
         self.assertEqual(store.handoff_acceptances(session_id="session-a", project_root=str(self.root)), [])
-        gm = {"id": "gm-a", "tool": "vrcforge_gesture_manager_status", "arguments": {"avatarPath": "Avatar A"},
+        gm = {"id": "gm-a", "kind": "read", "tool": "vrcforge_gesture_manager_status", "arguments": {"avatarPath": "Avatar A"},
               "result": {"isPlayMode": True, "managers": [{"avatarPath": "Avatar A", "moduleConnected": True}]}}
         store.record_acceptance(goal_id, {**scope, "sessionId": "session-b"}, gm)
         store.record_acceptance(goal_id, scope, {**gm, "arguments": {"avatarPath": "Avatar B"}})
@@ -286,11 +290,13 @@ class AgentGoalStoreTests(unittest.TestCase):
         self.assertEqual(store.project_goals()[other]["acceptanceReceipts"], {})
 
     def test_driver_pages_join_distinct_batch_steps_between_ordinary_calls_after_reload(self):
-        from tests.test_blendshape_impact_and_drivers import AVATAR, DRIVERS, driver_page
+        from tests.test_blendshape_impact_and_drivers import AVATAR, DRIVERS, RENDERER, driver_page
 
         scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
         check = {"kind": "readback", "tool": DRIVERS, "arguments": {"avatarPath": AVATAR},
-                 "result": {"driverScanComplete": True, "fxClipDriverCount": 4}}
+                 "result": {"driverScanComplete": True, "fxClipDriverCount": 4,
+                            "fxClipDrivers": [{"rendererPath": RENDERER, "blendshapeName": f"Fit{i}"}
+                                              for i in range(4)]}}
         store = self.make_store()
         goal_id = store.create({**scope, "title": "Scan", "sourceMessageId": "msg",
                                 "acceptanceChecks": [check]}, bind_acceptance=True)["goalId"]
@@ -309,6 +315,134 @@ class AgentGoalStoreTests(unittest.TestCase):
         self.assertEqual(handoff["receiptSteps"], [
             {"receiptId": "proof", "stepId": "p1"}, {"receiptId": "proof", "stepId": "p2"},
         ])
+
+    def test_new_terminal_counterevidence_reopens_acceptance_and_latest_success_recloses_it(self):
+        scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
+        check = {"kind": "readback", "tool": "vrcforge_read_text_file",
+                 "arguments": {"path": "Assets/Avatar.prefab"}, "result": {"status": "verified"}}
+        store = self.make_store()
+        goal_id = store.create({**scope, "title": "Verify avatar", "sourceMessageId": "msg",
+                                "acceptanceChecks": [check]}, bind_acceptance=True)["goalId"]
+
+        def receipt(ref, status, step_id=""):
+            return {"id": ref, "kind": "read", "tool": check["tool"], "arguments": check["arguments"],
+                    "result": {"status": status}, "outcome": {"status": "ok"},
+                    **({"stepId": step_id} if step_id else {})}
+
+        store.record_acceptance(goal_id, scope, receipt("verified-a", "verified", "old-step"))
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"0": "verified-a"})
+        store.record_acceptance(goal_id, scope, receipt("reverted-b", "reverted"))
+        reopened = store.project_goals()[goal_id]
+        self.assertEqual(reopened["acceptanceReceipts"], {})
+        self.assertEqual(reopened["acceptanceReceiptSteps"], {})
+        store = self.make_store()
+        with self.assertRaisesRegex(AgentGoalStoreError, "acceptance receipts"):
+            store.update_from_agent(goal_id, {**scope, "status": "complete", "reason": "Finished."})
+        store.record_acceptance(goal_id, scope, receipt("verified-c", "verified", "new-step"))
+        closed = store.project_goals()[goal_id]
+        self.assertEqual(closed["acceptanceReceipts"], {"0": "verified-c"})
+        self.assertEqual(closed["acceptanceReceiptSteps"], {"0": {"stepId": "new-step"}})
+        store.update(goal_id, {"status": "completed"})
+        store.record_acceptance(goal_id, scope, receipt("late-reversion", "reverted"))
+        finished = store.project_goals()[goal_id]
+        self.assertEqual(finished["status"], "completed")
+        self.assertEqual(finished["acceptanceReceipts"], {"0": "verified-c"})
+
+    def test_concurrent_readback_changes_reopen_only_the_same_complete_result(self):
+        scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
+        check = {"kind": "readback", "tool": "vrcforge_read_text_file", "arguments": {"path": "Assets/A.prefab"},
+                 "result": {"objectPath": "Assets/A.prefab", "id": "entry-a", "status": "verified", "count": 1}}
+        store = self.make_store()
+        goal_id = store.create({**scope, "title": "Verify the same object", "sourceMessageId": "msg",
+                                "acceptanceChecks": [check]}, bind_acceptance=True)["goalId"]
+        proof = {**check, "id": "verified", "kind": "read", "outcome": {"status": "ok"}}
+        store.record_acceptance(goal_id, scope, proof)
+        changed = {**check["result"], "status": "reverted", "count": 0}
+        for ref, result in (
+            ("other-object", {**changed, "objectPath": "Assets/B.prefab"}),
+            ("other-entry", {**changed, "id": "entry-b"}),
+            ("missing", {k: v for k, v in changed.items() if k != "count"}),
+            ("partial", {**changed, "hasMore": True}),
+        ):
+            store.record_acceptance(goal_id, scope, {**proof, "id": ref, "result": result})
+            self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"0": "verified"}, ref)
+        store.record_acceptance(goal_id, scope, {**proof, "id": "reverted", "result": changed})
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {})
+
+    def test_terminal_readbacks_compare_values_but_unrelated_pages_and_write_milestones_stand(self):
+        scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
+        read = {"kind": "readback", "tool": "vrcforge_read_text_file", "arguments": {"path": "A"},
+                "result": {"text": "ready"}}
+        write = {"kind": "readback", "tool": "vrcforge_execute_transaction", "arguments": {"target": "A"},
+                 "result": {"created": True}}
+        store = self.make_store()
+        goal_id = store.create({**scope, "title": "Deliver A", "sourceMessageId": "msg",
+                                "acceptanceChecks": [read, write]}, bind_acceptance=True)["goalId"]
+        proof = {**read, "id": "first", "kind": "read", "outcome": {"status": "ok"}}
+        event = {**write, "id": "event", "kind": "write", "outcome": {"status": "done"}}
+        store.record_acceptance(goal_id, scope, proof)
+        store.record_acceptance(goal_id, scope, event)
+        for change in ({"arguments": {"path": "B"}}, {"result": {}}, {"result": {"text": "changed", "hasMore": True}},
+                       {"outcome": {"status": "partial"}}):
+            store.record_acceptance(goal_id, scope, {**proof, "id": "unrelated", "result": {"text": "changed"}, **change})
+        store.record_acceptance(goal_id, scope, {**event, "id": "next", "result": {"created": False}})
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"0": "first", "1": "event"})
+        store.record_acceptance(goal_id, scope, {**proof, "id": "new", "result": {"text": "changed"}})
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"1": "event"})
+
+    def test_visual_goal_reopens_only_for_counterevidence_on_its_avatar_digest(self):
+        import hashlib
+
+        scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
+        avatar_path = "Assets/Avatar.prefab"
+        digest = hashlib.sha256(avatar_path.encode()).hexdigest()
+        check = {"kind": "visual_audit", "tool": "vrcforge_vision_audit_multi", "avatarPath": avatar_path,
+                 "result": {"angles": ["front"]}}
+        store = self.make_store()
+        goal_id = store.create({**scope, "title": "Review the avatar", "sourceMessageId": "msg",
+                                "acceptanceChecks": [check]}, bind_acceptance=True)["goalId"]
+
+        def receipt(ref, *, verified, avatar=digest):
+            return {"id": ref, "kind": "read", "tool": check["tool"], "arguments": {},
+                    "result": {"angles": ["FRONT"], "avatarDigest": avatar,
+                               "visualVerified": verified, "coverageComplete": True,
+                               "captureEvidenceVerified": True, "captureEvidenceId": ref},
+                    "outcome": {"verification": {"state": "passed" if verified else "failed"}}}
+
+        store.record_acceptance(goal_id, scope, receipt("visual-a", verified=True))
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"0": "visual-a"})
+        store.record_acceptance(goal_id, scope, receipt("same-angles", verified=True))
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"0": "visual-a"})
+        store.record_acceptance(goal_id, scope, receipt("other-avatar", verified=False, avatar="f" * 64))
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"0": "visual-a"})
+        store.record_acceptance(goal_id, scope, receipt("visual-reverted", verified=False))
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {})
+        store.record_acceptance(goal_id, scope, receipt("visual-latest", verified=True))
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {"0": "visual-latest"})
+        failed = receipt("visual-incomplete", verified=False)
+        failed["result"]["coverageComplete"] = False
+        store.record_acceptance(goal_id, scope, failed)
+        self.assertEqual(store.project_goals()[goal_id]["acceptanceReceipts"], {})
+
+    def test_scheduled_goal_with_acceptance_cannot_claim_delivery_without_receipts(self):
+        scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
+        check = {"kind": "subjective", "tool": "vrcforge_call_user",
+                 "result": {"question": "Was the requested delivery completed?"}}
+        store = self.make_store()
+        goal = store.create({**scope, "title": "Deliver the reviewed result", "sourceMessageId": "msg",
+                             "wakeAt": self.due_time(), "acceptanceChecks": [check]}, bind_acceptance=True)
+        with self.assertRaisesRegex(AgentGoalStoreError, "acceptance receipts"):
+            store.update_from_agent(goal["goalId"], {**scope, "status": "complete", "reason": "Delivery complete."})
+
+    def test_goal_creation_rejects_an_unregistered_acceptance_tool(self):
+        store = self.make_store(tool_effect=lambda _tool: None)
+        scope = {"chatId": "owner", "sessionId": "session", "projectRoot": str(self.root)}
+        check = {"kind": "readback", "tool": "unregistered_reader", "arguments": {"path": "x"},
+                 "result": {"text": "verified"}}
+        with self.assertRaisesRegex(AgentGoalStoreError, "supported tool"):
+            store.create({**scope, "title": "Verify the file", "sourceMessageId": "msg",
+                          "acceptanceChecks": [check]}, bind_acceptance=True)
+        self.assertFalse(store._log_path().exists())
 
     def test_wake_does_not_consume_schedule_and_completion_is_restart_safe(self) -> None:
         store = self.make_store()

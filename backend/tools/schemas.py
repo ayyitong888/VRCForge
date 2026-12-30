@@ -175,7 +175,8 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
         schema["properties"]["acceptanceChecks"] = {
             "type": "array", "minItems": 1,
             "description": ("Register verifiable effects of the user's objective before collecting receipts. "
-                            "For readback, name the exact tool, target arguments and expected result fields."),
+                            "For readback, name the exact tool, target arguments and expected result fields. "
+                            "For fxClipDrivers use a full ordered array or {contains: <driver fields>} across all pages."),
             "items": {
                 "type": "object", "required": ["kind", "tool", "result"],
                 "properties": {

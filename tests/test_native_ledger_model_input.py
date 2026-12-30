@@ -81,6 +81,7 @@ def _gateway(root):
     service = gateway.approval_transactions
     reader = composition.AGENT_GATEWAY.turns.tool_for_name(BUILD_READER)
     gateway._tools[BUILD_READER] = reader
+    gateway._tools["vrcforge_read_text_file"] = composition.AGENT_GATEWAY.turns.tool_for_name("vrcforge_read_text_file")
     service.register_write_handler(BUILD_TEST, "Local build", "medium",
                                    AsyncJobWriter(lambda _: _startup("build_test")[2], reader),
                                    pre_write_checkpoint_required=False)

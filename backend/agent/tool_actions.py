@@ -358,7 +358,7 @@ class TurnToolDispatch:
             shell_outcome = normalize_agent_tool_result(
                 receipt,
                 fallback_summary=shell_failure_fallback,
-                write=False,
+                write=receipt.get("status") == "pending_approval",
             )
             if shell_outcome.get("status") == "ok" and shell_outcome.get("summary") == shell_failure_fallback:
                 shell_outcome["summary"] = (

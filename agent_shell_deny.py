@@ -162,6 +162,7 @@ def destructive_shell_denial(
     checkpoint_paths: tuple[Path, ...],
     transaction_root: Path | None = None, environment: dict[str, str] | None = None,
     meta_warnings: list[dict] | None = None,
+    write_targets: set[Path] | None = None,
     _depth: int = 0,
 ) -> ShellDenial | None:
     roots = (workspace_root, *(Path(root) for root in registered_roots))
@@ -202,7 +203,7 @@ def destructive_shell_denial(
                     script = strip_quotes(tail[0]) if len(tail) == 1 else " ".join(tail)
                     reason = destructive_shell_denial(
                         script, cwd, workspace_root, registered_roots, find_project, _depth=_depth + 1,
-                        checkpoint_paths=checkpoint_paths,
+                        checkpoint_paths=checkpoint_paths, write_targets=write_targets,
                         transaction_root=transaction_root, environment=environment, meta_warnings=meta_warnings,
                     )
                     if reason:
@@ -312,6 +313,9 @@ def destructive_shell_denial(
         if denial := checkpoint_denial(write_paths):
             return denial
         if transaction_root:
+            if write_targets is not None:
+                for path in _option_paths(args, "-outfile"):
+                    write_targets.add(literal_shell_path(path, cwd, environment) or Path())
             for path in write_paths + removal_paths:
                 target = literal_shell_path(path, cwd, environment)
                 if target is None:
@@ -321,6 +325,8 @@ def destructive_shell_denial(
                 if issue := _checkpoint_path_issue(target, transaction_root):
                     return reject(issue[0], issue[1],
                                   f"Use a literal path to a regular file or directory beneath {transaction_root}.", path)
+                if write_targets is not None:
+                    write_targets.add(target)
         elif any(_protected_path(path, cwd, roots, find_project, tree=False) for path in write_paths):
             return reject("shell_protected_write", "Shell cannot overwrite or clear a protected project or application file.",
                           "Use the dedicated VRCForge tool for the exact asset.")

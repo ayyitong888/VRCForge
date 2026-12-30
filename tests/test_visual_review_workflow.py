@@ -93,6 +93,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     gateway.resources.registry = McpResourceRegistry(tmp_path / "images")
     gateway.turns.runtime_planner._tool_image_reader = partial(read_native_tool_image_resource, gateway.resources)
     _set_mode(gateway, "roslyn_full_auto")
+    gateway.approval_transactions.auto_approval_reviewer = lambda _approval: "allow_auto"
     gateway.register_tool("vrcforge_progress_replace", "Update the task TODO.", "plan/preview",
                           gateway.progress_writes.replace, effect="session")
     gateway.register_tool(ASK, "Ask the user to review the images.", "plan/preview",
@@ -206,9 +207,8 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     assert len(original_writes) == 1
 
 
-@pytest.mark.parametrize("entry", ["chat", "card"])
-def test_verdict_settles_only_reviewed_todo_and_new_feedback_reopens_it(tmp_path, entry):
-    quote = "The sleeve looks right now."
+@pytest.mark.parametrize("quote", ["不通过", "先看看", "The sleeve looks right now.", None])
+def test_only_linked_pass_settles_a_visual_failure_and_never_the_missing_capture(tmp_path, quote):
     gateway, model, _ = _write_gateway_for_mode(tmp_path, [
         call("accept", "vrcforge_progress_update", {
             "progressId": "appearance", "acceptanceQuote": quote, "status": "completed",
@@ -237,7 +237,7 @@ def test_verdict_settles_only_reviewed_todo_and_new_feedback_reopens_it(tmp_path
     first = review("appearance", "fail")
     other = review("other", "fail")
     assert open_ids() == {first, other}
-    if entry == "chat":
+    if quote:
         gateway.register_tool("vrcforge_progress_update", "Update progress.", "plan/preview",
                               lambda args: writes.update(args["progressId"], args), effect="session")
         run(gateway, tmp_path, **scope, message=quote)
@@ -245,14 +245,17 @@ def test_verdict_settles_only_reviewed_todo_and_new_feedback_reopens_it(tmp_path
             return {issue["questionId"] for task in runtime_contexts(request, "questionTask")
                     for issue in task.get("openVisualFeedback", [])}
         assert sent(model.requests[0]) == {first, other}
-        assert sent(model.requests[1]) == {other}
+        assert sent(model.requests[1]) == {first, other}
     else:
         review("appearance", "pass", first)
     gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
     item = gateway.progress.find("appearance", scope)
-    assert item["status"] == "completed" and not item["pendingVisualReviewIds"]
-    assert open_ids() == {other}
+    assert item["status"] == "in_progress" and not item["completionEvidence"]
+    assert item["pendingVisualReviewIds"] == ([first] if quote else [])
+    assert open_ids() == ({first, other} if quote else {other})
     assert gateway.progress.find("other", scope)["status"] != "completed"
+    if quote:
+        review("appearance", "pass", first)
     latest = review("appearance", "fail")
     assert open_ids() == {latest, other}
     reopened = gateway.progress.find("appearance", scope)
@@ -277,12 +280,42 @@ def test_shared_feedback_tracks_each_todo_after_acceptance_and_replacement(tmp_p
     assert gateway.progress.find("left", scope)["status"] == "completed"
     assert gateway.progress.find("right", scope)["status"] == "in_progress"
 
-    quote = "Right is fixed too"
+    quote = "Cancel the right sleeve review."
     token = gateway.progress.turn.set(ProgressTurn("s", str(tmp_path), "", None, (), user_inputs=(("input", quote),)))
     try:
-        writes.update("right", {**scope, "acceptanceQuote": quote})
+        changed = writes.update("right", {**scope, "status": "cancelled",
+                                          "scopeChanges": [{"questionId": first, "quote": quote}]})
+        assert changed["progress"]["pendingVisualReviewIds"] == []
+        assert changed["progress"]["status"] == "cancelled"
     finally:
         gateway.progress.turn.reset(token)
     writes.replace({**scope, "items": [{"id": "next", "title": "Next item"}]})
     gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
     assert not gateway.questions.unresolved_visual_feedback(session_id="s", project_root=str(tmp_path))
+
+
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize("tool, expected", [
+    ("vrcforge_scene_save", {"sceneSaved": True}),
+    ("vrcforge_read_text_file", {"text": "expected"}),
+])
+def test_visual_verdict_never_supplies_technical_evidence(tmp_path, later, tool, expected):
+    gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
+    scope = {"sessionId": "s", "projectRoot": str(tmp_path)}
+    checks = [{"tool": tool, "result": expected}]
+    writes = gateway.progress_writes
+    writes.replace({**scope, "items": [{"id": "look", "title": "Look", "status": "in_progress",
+                                        "completionChecks": [] if later else checks}]})
+    card = gateway.questions.create({**scope, "kind": "visual_checkpoint", "question": "Looks good?",
+                                     "reviewedTodoIds": ["look"]})["question"]
+    gateway.questions.answer(card["questionId"], {**scope, "resolution": "pass", "answer": "Yes"})
+    if later:
+        assert gateway.progress.find("look", scope)["status"] == "completed"
+        writes.update("look", {**scope, "completionChecks": checks})
+    gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
+    item = gateway.progress.find("look", scope)
+    assert item["status"] == "in_progress" and item["completionEvidence"] == {}
+    assert item["milestones"][0]["receiptId"] == card["questionId"]
+    gateway.progress.advance("s", str(tmp_path), [{"id": "real", "tool": tool, "arguments": {}, "result": expected}])
+    item = gateway.progress.find("look", scope)
+    assert item["status"] == "completed" and item["completionEvidence"] == {"0": "real"}

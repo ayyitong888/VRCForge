@@ -203,6 +203,7 @@ def test_driver_scan_advances_across_reloaded_todo_pages(progress):
     {"unreadableDriverSources": [{"source": "FX"}]}, {"observationMode": "play"},
     {"scenePath": "Assets/Other.unity"}, {"avatarPath": "Other"}, {"clipPaths": ["Assets/Other.anim"]},
     {"blendshapeNames": ["Other"]}, {"fxClipDrivers": [{"rendererPath": "Other/mesh"}]},
+    {"blendshapeNames": ["Fit", "Fit"]},
     {"fxClipOffset": 3}, {"nextFxClipOffset": 4}, {"fxClipDrivers": []}, {"fxClipDriversTruncated": 0},
     {"renderers": [{"rendererPath": RENDERER, "totalBlendshapeCount": 9}]},
 ])
@@ -226,7 +227,7 @@ def test_driver_scan_goal_and_registration_use_actual_row_count(progress, kind):
     first = driver_page("first", 0, 3, True, kind=kind)
     last = driver_page("last", 3, 1, False, kind=kind)
     pages = {}
-    goal = {**check, "kind": "readback"}
+    goal = {**check, "kind": "readback", "toolEffect": "read"}
     assert not goal_acceptance_receipt(goal, last, page_coverage=pages)
     assert not goal_acceptance_receipt(goal, {**first, "result": {**first["result"], "nextFxClipOffset": 4}},
                                        page_coverage=pages)

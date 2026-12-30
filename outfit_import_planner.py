@@ -27,25 +27,6 @@ from unity_dependency_preflight import validation_project_type
 IMPORT_PLAN_SCHEMA = "vrcforge.outfit_import_plan.v1"
 DEFAULT_TARGET_ROOT = "Assets/VRCForge/ImportedOutfits"
 IMPORTABLE_COMPANION_EXTENSIONS = {".unitypackage", ".zip"}
-SUPPORT_PACKAGE_PATTERNS = [
-    r"material(?:s)?",
-    r"mat(?:erial)?[_ -]?pack",
-    r"matetial[_ -]?pack",
-    r"texture(?:s)?",
-    r"\btex(?:ture)?[_ -]?pack\b",
-    r"tex[_ -]?mat",
-    r"\bcommon[_ -]?material\b",
-    r"\bfirst[_ -]?import\b",
-    r"\bshader(?:s)?\b",
-    r"lil[_ -]?toon",
-    r"poiyomi",
-    r"arktoon",
-    r"\buts2?\b",
-    r"unlitwf",
-    r"wf[_ -]?shader",
-    r"\b\u5171\u901a\u30de\u30c6\u30ea\u30a2\u30eb\b",
-]
-NON_IMPORT_SUPPORT_PATTERNS = [r"\bpsd\b", r"\bphotoshop\b"]
 
 # Built-in defaults. These are a *heuristic* name-matching seed for common public
 # avatar bases, not an allow-list: any VRChat-standard avatar still imports. The
@@ -291,9 +272,17 @@ def build_outfit_import_plan(
     dependency_mode_packages = [
         entry for entry in inspection.get("unityPackages") or [] if isinstance(entry, dict)
     ]
-    if dependency_mode == "selected_only" and source_type in {"folder", "zip"} and not explicit_selected_package:
-        selected_package = dependency_mode_packages[0] if len(dependency_mode_packages) == 1 else None
-        resolved_single_package = len(dependency_mode_packages) == 1
+    if source_type in {"folder", "zip"} and not explicit_selected_package:
+        if dependency_mode == "selected_only":
+            selected_package = dependency_mode_packages[0] if len(dependency_mode_packages) == 1 else None
+            resolved_single_package = len(dependency_mode_packages) == 1
+        else:
+            automatic_targets = [
+                entry for entry in dependency_mode_packages
+                if classify_package_role(entry, selected=False) == "target"
+            ]
+            selected_package = automatic_targets[0] if len(automatic_targets) == 1 else None
+            resolved_single_package = len(automatic_targets) == 1
     else:
         selected_package = select_entry(inspection.get("unityPackages"), selected_unitypackage)
         resolved_single_package = False
@@ -317,7 +306,7 @@ def build_outfit_import_plan(
     avatar_project = project_root is not None and validation_project_type(project_root) in {"avatar", "avatar_world"}
     effective_base_avatar_name = ""
     if avatar_project:
-        effective_base_avatar_name = (base_avatar_name or "").strip() or infer_avatar_name_from_project(project_root)
+        effective_base_avatar_name = (base_avatar_name or "").strip()
     package_cache: dict[tuple[str, str], dict[str, Any]] = {}
     package_order_preflight = build_package_order_preflight(
         inspection=inspection,
@@ -325,7 +314,6 @@ def build_outfit_import_plan(
         selected_package=selected_package,
         selected_package_path=selected_package_path,
         project_root=project_root,
-        base_avatar_name=effective_base_avatar_name,
         explicit_selected_package=selected_package_for_queue,
         dependency_mode=dependency_mode,
         selected_prefab_path=str((selected_prefab_entry or {}).get("path") or "") if explicit_selected_prefab else "",
@@ -338,29 +326,25 @@ def build_outfit_import_plan(
         package_order_preflight["selectedUnityPackage"] = target_paths[0]
     else:
         package_order_preflight["selectedUnityPackage"] = ""
-    compatibility_preflight = build_avatar_compatibility_preflight(
-        inspection=inspection,
-        source_path=source_path,
-        selected_package=selected_package,
-        base_avatar_name=effective_base_avatar_name,
-    ) if avatar_project else {}
+    paths = dependency_scan_paths(inspection, package_order_preflight["importQueue"], package_cache, source_path)
+    compatibility_preflight = build_avatar_compatibility_preflight(paths, effective_base_avatar_name) if avatar_project else {}
+    chosen_prefab = str((selected_prefab_entry or {}).get("path") or "")
+    owner, separator, prefab_path = chosen_prefab.partition("!/")
+    if separator:
+        chosen_prefab = prefab_path if owner in target_paths else ""
+    if selected_package and chosen_prefab not in paths:
+        chosen_prefab = ""
     dependency_preflight = build_dependency_preflight(
-        inspection,
-        project_root,
-        source_path,
-        package_order_preflight=package_order_preflight,
-        compatibility_preflight=compatibility_preflight,
-        selected_prefab_path=(
-            str((selected_prefab_entry or {}).get("path") or "")
-            if explicit_selected_prefab
-            else ""
-        ),
+        paths, project_root, package_order_preflight, compatibility_preflight,
+        selected_prefab_path=chosen_prefab if explicit_selected_prefab else "",
     )
     warnings.extend(dependency_preflight.get("warnings") or [])
 
     selection_error = ""
     if explicit_selected_package and not selected_package:
         selection_error = f"The requested selectedUnityPackage was not found: {selected_unitypackage}."
+    elif dependency_mode == "auto" and source_type in {"folder", "zip"} and len(dependency_mode_packages) > 1 and not selected_package:
+        selection_error = "Choose one UnityPackage before dependency and compatibility preflight."
     elif dependency_mode == "selected_only" and source_type in {"folder", "zip"} and not selected_package:
         selection_error = "selected_only requires exactly one resolvable UnityPackage or an explicit selectedUnityPackage."
     elif selected_package and len(target_paths) != 1:
@@ -389,7 +373,7 @@ def build_outfit_import_plan(
             inspection=inspection,
             warnings=warnings,
             dependency_preflight=dependency_preflight,
-            selected_prefab_path=str((selected_prefab_entry or {}).get("path") or ""),
+            selected_prefab_path=chosen_prefab,
             package_cache=package_cache,
         )
     elif selected_loose_entry or (
@@ -515,14 +499,7 @@ def build_unitypackage_plan(
         if package:
             unsupported_targets.extend({"packagePath": package["path"], "pathname": row["path"]}
                                        for row in package_pathname_evidence(package) if row.get("path") not in approved_paths)
-        complete = bool(
-            package
-            and package.get("pathnamesEvidenceComplete") is True
-            and int(package.get("unsafePathnameCount") or 0) == 0
-            and paths
-            and all(row.get("path") in approved_paths for row in package_pathname_evidence(package))
-            and all(path in approved_paths for path in package.get("folderPathnamesEvidence", []))
-        )
+        complete = package_manifest_complete(package, approved_paths)
         item["expectedAssetPaths"] = paths
         item["expectedAssetPathsComplete"] = complete
         if package and package.get("packageSource"):
@@ -648,7 +625,7 @@ def build_unitypackage_plan(
             "actualPackagePath": str(actual_package_path) if actual_package_path else "",
             "importQueue": import_queue,
         },
-        "selectedPrefab": selected_prefab_path or first_prefab_path(inspection),
+        "selectedPrefab": selected_prefab_path or next((path for path in expected_assets if path.casefold().endswith(".prefab")), ""),
         "expectedAssetPaths": expected_assets,
         "unsupportedImportTargets": unsupported_targets,
         "expectedAssetPathCount": len(expected_assets),
@@ -900,15 +877,12 @@ def build_manual_review_plan(
 
 
 def build_dependency_preflight(
-    inspection: dict[str, Any],
+    package_paths: list[str],
     project_root: Path | None,
-    source_path: Path,
-    package_order_preflight: dict[str, Any] | None = None,
-    compatibility_preflight: dict[str, Any] | None = None,
+    package_order_preflight: dict[str, Any],
+    compatibility_preflight: dict[str, Any],
     selected_prefab_path: str = "",
 ) -> dict[str, Any]:
-    package_paths = dependency_scan_paths(inspection)
-    source_tokens = [source_path.name, str((inspection.get("source") or {}).get("name") or "")]
     manifest_dependencies = read_project_manifest_dependencies(project_root)
     entries: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -926,7 +900,7 @@ def build_dependency_preflight(
         label = str(rule["label"])
         package_ids = [str(item) for item in rule.get("packageIds") or []]
         bundled_evidence = matching_evidence(package_paths, [str(item) for item in rule.get("bundledPatterns") or []])
-        hint_evidence = matching_evidence([*package_paths, *source_tokens], [str(item) for item in rule.get("hintPatterns") or []])
+        hint_evidence = matching_evidence(package_paths, [str(item) for item in rule.get("hintPatterns") or []])
         project_evidence = project_dependency_evidence(project_root, manifest_dependencies, rule)
 
         detected = bool(bundled_evidence or hint_evidence or project_evidence)
@@ -982,15 +956,11 @@ def build_dependency_preflight(
             }
         )
 
-    package_order_preflight = package_order_preflight or {}
-    compatibility_preflight = compatibility_preflight or {}
     warnings.extend(str(item) for item in package_order_preflight.get("warnings") or [])
     warnings.extend(str(item) for item in compatibility_preflight.get("warnings") or [])
     blocking_entries = [entry for entry in entries if entry.get("blockingBeforeImport") and entry.get("status") == "missing"]
     blocking_issue_count = len(blocking_entries)
     if package_order_preflight.get("blockingBeforeImport"):
-        blocking_issue_count += 1
-    if compatibility_preflight.get("blockingBeforeImport"):
         blocking_issue_count += 1
     detected_entries = [entry for entry in entries if entry.get("status") != "not_detected"]
     return {
@@ -1020,25 +990,16 @@ def build_dependency_preflight(
     }
 
 
-def dependency_scan_paths(inspection: dict[str, Any]) -> list[str]:
-    paths: list[str] = []
-    for package in inspection.get("unityPackages") or []:
-        if isinstance(package, dict):
-            path = str(package.get("path") or "").replace("\\", "/").strip("/")
-            if path:
-                paths.append(path)
-            for item in package_pathname_evidence(package):
-                if isinstance(item, dict):
-                    nested = str(item.get("path") or "").replace("\\", "/").strip("/")
-                    if nested:
-                        paths.append(nested)
-    for key in ("prefabCandidates", "textures", "materials", "models", "assemblyDefinitions"):
-        for item in inspection.get(key) or []:
-            if isinstance(item, dict):
-                path = str(item.get("path") or "").replace("\\", "/").strip("/")
-                if path:
-                    paths.append(path)
-    return sorted(dict.fromkeys(paths), key=str.lower)
+def dependency_scan_paths(inspection, queue, package_cache, source_path) -> list[str]:
+    """Only the authorized import queue can supply or require dependencies."""
+    paths = set()
+    for item in queue:
+        paths.add(item["path"])
+        package = package_cache.get(_package_cache_key(item, source_path), {})
+        paths.update(row["path"] for row in package_pathname_evidence(package))
+    if not inspection.get("unityPackages"):
+        paths.update(loose_asset_paths_from_inspection(inspection))
+    return sorted(paths, key=str.casefold)
 
 
 def build_package_order_preflight(
@@ -1047,7 +1008,6 @@ def build_package_order_preflight(
     selected_package: dict[str, Any] | None,
     selected_package_path: Path | None,
     project_root: Path | None = None,
-    base_avatar_name: str | None = None,
     explicit_selected_package: bool = False,
     dependency_mode: str = "auto",
     selected_prefab_path: str = "",
@@ -1062,45 +1022,28 @@ def build_package_order_preflight(
     selected_only = dependency_mode == "selected_only"
     if source_type == "unitypackage":
         import_queue.append(import_queue_item(source_path.name, "direct", "target", "Selected UnityPackage.", actual_path=source_path, selected=True))
-    elif source_type == "folder":
-        for entry in inspection.get("unityPackages") or []:
-            if not isinstance(entry, dict):
-                continue
+    elif source_type in {"folder", "zip"}:
+        entries = (inspection.get("unityPackages") or []) if selected_package is not None else []
+        for entry in entries:
             rel_path = str(entry.get("path") or "").replace("\\", "/").strip("/")
-            if not rel_path:
+            selected = bool(explicit_selected_package and rel_path == selected_rel)
+            if not rel_path or (selected_only and not selected) or (explicit_selected_package and not selected_rel):
                 continue
-            selected = bool(explicit_selected_package and selected_rel and rel_path == selected_rel)
-            role = classify_package_role(rel_path, selected=selected)
-            actual_path = (source_path / rel_path).resolve()
-            import_queue.append(import_queue_item(rel_path, "folder", role, package_role_reason(role), actual_path=actual_path, selected=selected))
-        if explicit_selected_package and selected_rel:
-            import_queue = [item for item in import_queue if item.get("selected") or (item.get("role") == "support" and not selected_only)]
-    elif source_type == "zip":
-        for entry in inspection.get("unityPackages") or []:
-            if not isinstance(entry, dict):
+            role = classify_package_role(entry, selected)
+            if explicit_selected_package and not selected and role != "support":
                 continue
-            rel_path = str(entry.get("path") or "").replace("\\", "/").strip("/")
-            if not rel_path:
-                continue
-            selected = bool(explicit_selected_package and selected_rel and rel_path == selected_rel)
-            role = classify_package_role(rel_path, selected=selected)
-            import_queue.append(
-                import_queue_item(
-                    rel_path,
-                    "zip",
-                    role,
-                    package_role_reason(role),
-                    container_path=source_path,
-                    selected=selected,
-                )
-            )
-        if explicit_selected_package and selected_rel:
-            import_queue = [item for item in import_queue if item.get("selected") or (item.get("role") == "support" and not selected_only)]
+            import_queue.append(import_queue_item(
+                rel_path, source_type, role, package_role_reason(role), selected=selected,
+                actual_path=(source_path / rel_path).resolve() if source_type == "folder" else None,
+                container_path=source_path if source_type == "zip" else None,
+            ))
     elif selected_package_path is not None:
         import_queue.append(import_queue_item(selected_package_path.name, "direct", "target", "Selected UnityPackage.", actual_path=selected_package_path, selected=True))
 
-    ordered, avatar_skipped = filter_queue_for_base_avatar(order_import_queue(import_queue), base_avatar_name)
-    ordered, dependency_skipped = filter_installed_dependency_packages(ordered, project_root)
+    ordered = order_import_queue(import_queue)
+    ordered, dependency_skipped = filter_installed_dependency_packages(
+        ordered, project_root, inspection=inspection, source_path=source_path
+    )
     ordered, appearance = resolve_material_appearance(
         ordered, inspection, source_path, project_root, selected_prefab_path,
         search_siblings=not selected_only and source_type in {"unitypackage", "zip"},
@@ -1113,8 +1056,6 @@ def build_package_order_preflight(
         warnings.append(f"Import {support_count} material/texture/shader support package(s) before the outfit package.")
     if source_type == "zip" and ordered:
         warnings.append("VRCForge will extract nested UnityPackage files to a local temp folder after approval, then import them in order.")
-    if avatar_skipped:
-        warnings.append(f"Skipped {len(avatar_skipped)} package(s) that appear to target a different avatar.")
     if dependency_skipped:
         labels = sorted({str(item.get("dependencyLabel") or "dependency") for item in dependency_skipped}, key=str.lower)
         warnings.append(f"Skipped {len(dependency_skipped)} already-installed dependency package(s): {', '.join(labels)}.")
@@ -1124,13 +1065,13 @@ def build_package_order_preflight(
         "selectedUnityPackage": selected_rel,
         "dependencyMode": dependency_mode,
         "importQueue": ordered,
-        "skippedPackages": avatar_skipped,
+        "skippedPackages": [],
         "skippedInstalledSupportPackages": dependency_skipped,
         "skippedInstalledSupportCount": len(dependency_skipped),
         "importCount": len(ordered),
         "supportPackageCount": support_count,
-        "requiresManualExtract": source_type == "zip" and not ordered,
-        "blockingBeforeImport": source_type == "zip" and not ordered,
+        "requiresManualExtract": source_type == "zip" and selected_package is not None and not ordered,
+        "blockingBeforeImport": source_type == "zip" and selected_package is not None and not ordered,
         "materialAppearance": appearance,
         "warnings": warnings,
     }
@@ -1221,11 +1162,11 @@ def _package_cache_key(item: dict[str, Any], source: Path) -> tuple[str, str]:
 def find_material_companions(
     source: Path, wanted: set[str], package_cache: dict[tuple[str, str], dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], set[str], str]:
-    """Use names only to prioritize work, then require an actual material GUID match."""
+    """Require an actual material GUID match before adding a companion."""
     try:
         candidates = sorted((item for item in source.parent.iterdir()
             if item != source and not item.is_symlink() and item.suffix.lower() in IMPORTABLE_COMPANION_EXTENSIONS and item.is_file()),
-            key=lambda item: (classify_package_role(item.name) != "support", item.name.casefold()))
+            key=lambda item: item.name.casefold())
     except OSError:
         return [], set(), "partial"
     kept: list[dict[str, Any]] = []
@@ -1279,13 +1220,10 @@ def import_queue_item(
     return item
 
 
-def classify_package_role(path: str, selected: bool = False) -> str:
-    normalized = path.replace("\\", "/")
-    if selected:
-        return "target"
-    if any(re.search(pattern, normalized, flags=re.IGNORECASE) for pattern in SUPPORT_PACKAGE_PATTERNS) and not any(
-        re.search(pattern, normalized, flags=re.IGNORECASE) for pattern in NON_IMPORT_SUPPORT_PATTERNS
-    ):
+def classify_package_role(package, selected: bool) -> str:
+    rows = package_pathname_evidence(package)
+    if not selected and rows and all(row.get("category") in {"material", "texture"}
+                                     or row["path"].casefold().endswith(".shader") for row in rows):
         return "support"
     return "target"
 
@@ -1293,9 +1231,7 @@ def classify_package_role(path: str, selected: bool = False) -> str:
 def package_role_reason(role: str) -> str:
     if role == "support":
         return "Material, texture, shader, or common support package should be imported before the outfit package."
-    if role == "target":
-        return "Avatar/outfit package is imported after support packages."
-    return "Package order was inferred from file names."
+    return "The target package is imported after support packages."
 
 
 def order_import_queue(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1320,34 +1256,20 @@ def order_import_queue(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
-def filter_queue_for_base_avatar(items: list[dict[str, Any]], base_avatar_name: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    base = canonical_avatar_name(base_avatar_name or "")
-    if not base:
-        return items, []
-    kept: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-    for item in items:
-        if item.get("role") == "support" or item.get("selected"):
-            kept.append(item)
-            continue
-        detected = detect_avatar_aliases([str(item.get("path") or ""), str(item.get("actualPackagePath") or ""), str(item.get("containerPath") or "")])
-        if detected and base not in detected:
-            skipped_item = dict(item)
-            skipped_item["detectedAvatarNames"] = sorted(detected)
-            skipped.append(skipped_item)
-            continue
-        kept.append(item)
-    return kept, skipped
-
-
-def filter_installed_dependency_packages(items: list[dict[str, Any]], project_root: Path | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def filter_installed_dependency_packages(
+    items: list[dict[str, Any]], project_root: Path | None, *,
+    inspection: dict[str, Any], source_path: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if project_root is None:
         return items, []
     manifest_dependencies = read_project_manifest_dependencies(project_root)
     kept: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     for item in items:
-        installed_rule = installed_dependency_rule_for_queue_item(item, project_root, manifest_dependencies)
+        package = _inspection_for_import_queue_item(item, inspection, source_path) if item["role"] == "support" else None
+        installed_rule = installed_dependency_rule_for_queue_item(
+            item, project_root, manifest_dependencies, package=package
+        )
         if not installed_rule:
             kept.append(item)
             continue
@@ -1364,38 +1286,42 @@ def installed_dependency_rule_for_queue_item(
     item: dict[str, Any],
     project_root: Path | None,
     manifest_dependencies: dict[str, Any],
+    *, package: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     if item.get("role") != "support":
         return None
-    values = [
-        str(item.get("path") or ""),
-        str(item.get("actualPackagePath") or ""),
-        str(item.get("containerPath") or ""),
-    ]
+    if not package_manifest_complete(package, set(expected_asset_paths_from_package(package))):
+        return None
+    rows = package_pathname_evidence(package)
+    materials = [row for row in rows if row.get("category") == "material"]
+    guids = {row.get("assetGuid") for row in materials}
+    if materials and (None in guids or len(guids) != len(materials)
+                      or installed_material_guids(project_root, guids).keys() != guids):
+        return None
+    shaders = [row["path"] for row in rows if row["path"].casefold().endswith(".shader")]
+    if not shaders or len(shaders) + len(materials) != len(rows):
+        return None
     for rule in DEPENDENCY_RULES:
-        dependency_package_hint = matching_evidence(values, [str(pattern) for pattern in rule.get("hintPatterns") or []])
-        dependency_package_hint.extend(matching_evidence(values, [re.escape(str(package_id)) for package_id in rule.get("packageIds") or []]))
-        if not dependency_package_hint:
+        if rule["kind"] != "shader":
             continue
-        if project_dependency_evidence(project_root, manifest_dependencies, rule):
+        roots = [*rule["assetFolders"], *("Packages/" + key for key in rule["packageIds"])]
+        if (all(any(path.startswith(root + "/") for root in roots) for path in shaders)
+                and project_dependency_evidence(project_root, manifest_dependencies, rule)):
             return rule
     return None
 
 
-def build_avatar_compatibility_preflight(
-    inspection: dict[str, Any],
-    source_path: Path,
-    selected_package: dict[str, Any] | None,
-    base_avatar_name: str | None,
-) -> dict[str, Any]:
-    evidence_values = [source_path.name, str((inspection.get("source") or {}).get("name") or "")]
-    if selected_package:
-        evidence_values.append(str(selected_package.get("path") or ""))
-    evidence_values.extend(dependency_scan_paths(inspection))
+def package_manifest_complete(package, approved_paths) -> bool:
+    return bool(package and package.get("pathnamesEvidenceComplete") is True and approved_paths
+                and not package.get("unsafePathnameCount")
+                and all(row["path"] in approved_paths for row in package_pathname_evidence(package))
+                and all(path in approved_paths for path in package.get("folderPathnamesEvidence", [])))
+
+
+def build_avatar_compatibility_preflight(evidence_values: list[str], base_avatar_name: str) -> dict[str, Any]:
     detected = detect_avatar_aliases(evidence_values)
     base_canonical = canonical_avatar_name(base_avatar_name or "")
     warnings: list[str] = []
-    blocking = False
 
     if detected and base_canonical and base_canonical in detected:
         status = "matched"
@@ -1403,11 +1329,10 @@ def build_avatar_compatibility_preflight(
     elif detected and base_canonical and base_canonical not in detected:
         status = "mismatch"
         message = f"Package appears to target {', '.join(sorted(detected))}, not {base_avatar_name}."
-        blocking = True
         warnings.append(message)
     elif detected and not base_canonical:
         status = "needs_confirmation"
-        message = f"Package target model appears to be {', '.join(sorted(detected))}; select the matching avatar before import."
+        message = f"Package target model appears to be {', '.join(sorted(detected))}. Confirm the avatar before setup."
         warnings.append(message)
     else:
         status = "unknown"
@@ -1419,7 +1344,7 @@ def build_avatar_compatibility_preflight(
         "status": status,
         "baseAvatarName": (base_avatar_name or "").strip(),
         "detectedAvatarNames": sorted(detected),
-        "blockingBeforeImport": blocking,
+        "blockingBeforeImport": False,
         "message": message,
         "evidence": avatar_alias_evidence(evidence_values, detected),
         "warnings": warnings,
@@ -1568,13 +1493,6 @@ def build_post_import_outfit_validation(
         "message": message,
         "remediation": remediation,
     }
-
-
-def infer_avatar_name_from_project(project_root: Path | None) -> str:
-    if project_root is None:
-        return ""
-    aliases = detect_avatar_aliases([project_root.name])
-    return next(iter(aliases)) if len(aliases) == 1 else ""
 
 
 def read_project_manifest_dependencies(project_root: Path | None) -> dict[str, Any]:

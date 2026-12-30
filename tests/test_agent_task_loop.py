@@ -74,6 +74,45 @@ def test_reporting_uncertainty_does_not_hide_execution_failure(status):
     assert result["completionGate"]["status"] == status
 
 
+@pytest.mark.parametrize("profile", ["", "persisted_scene_write", "persisted_scene_write_console"])
+def test_an_edit_is_not_persistence_without_a_later_verified_save_of_its_scene(profile):
+    target = {"projectPath": "D:/Project", "scenePath": "Assets/Main.unity"}
+    edit = {**target, "sceneGuid": "c" * 32, "inMemoryReadback": True, "readbackVerified": True,
+            "committed": True, "sceneSaved": False, "persistedReadback": False}
+    saved = {**target, "schema": "vrcforge.scene_save.v1", "operation": "scene_save_save",
+             "sceneSaved": True, "sceneVerified": True, "readbackVerified": True, "savedAssets": [],
+             "remainingDirtyAssets": [], "assetSaveErrors": [], "unattemptedAssets": [],
+             "readback": {"path": target["scenePath"], "guid": edit["sceneGuid"]}}
+    loop = AgentTaskLoop("Edit and persist")
+    def save(key, **change):
+        receipt = {**saved, **change}
+        loop.record_action(kind="write", tool="vrcforge_scene_save", action_id=key,
+                           arguments={name: receipt[name] for name in target}, raw_result=receipt,
+                           outcome={"status": "done", "committed": True, "persistenceState": "persisted"})
+    save("before")
+    write = dict(kind="write", tool="vrcforge_create_gameobject", action_id="edit", arguments=target)
+    loop.require_action(**write, verification_profile=profile)
+    action = loop.record_action(**write, raw_result=edit, outcome={"status": "done", "committed": True})
+    assert action["status"] == "completed"
+    if not profile:
+        assert not loop.has_unmet_requirements() and not loop.pending_receipts()
+        return
+    assert loop.has_unmet_requirements()
+    resume = AgentTaskLoop("Still needs persistence")
+    resume.resume_pending_task({"receipts": loop.pending_receipts(), "obligations": loop.pending_obligations()})
+    loop = resume
+    save("wrong-project", projectPath="D:/Other")
+    save("wrong-guid", readback={**saved["readback"], "guid": "d" * 32})
+    save("wrong-scene", scenePath="Assets/Other.unity", readback={**saved["readback"], "path": "Assets/Other.unity"})
+    save("incomplete", readbackVerified=False)
+    assert loop.has_unmet_requirements()
+    save("after")
+    assert not loop.has_unmet_requirements() and not loop.pending_receipts()
+    original = loop.snapshot()["actions"][0]
+    assert original["completionReadActionId"] == "after"
+    assert original["outcome"]["persistenceState"] == "in_memory"
+
+
 def test_scene_save_settlement_requires_the_same_scene_and_all_outstanding_assets():
     target = {"projectPath": "D:/Project", "scenePath": "Assets/Main.unity"}
     failed = {"path": "Assets/A.mat", "guid": "a" * 32}

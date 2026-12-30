@@ -1254,9 +1254,9 @@ def test_native_blocker_report_without_an_outstanding_check_is_not_retried(tmp_p
     assert result["plan"]["task"]["status"] != "completed"
 
 
-def test_native_incomplete_reply_continues_and_drops_rejected_candidate(tmp_path):
+def test_native_incomplete_reply_keeps_unverified_check_without_retrying(tmp_path):
     candidate = call("bad-final", "vrcforge_runtime_action", {
-        "action": "reply", "reply": "Premature summary",
+        "action": "reply", "reply": "The file is unavailable.",
         "completion_claim": {"satisfied": False},
     })
     gateway, model, invoked = setup_gateway(tmp_path, [
@@ -1270,13 +1270,11 @@ def test_native_incomplete_reply_continues_and_drops_rejected_candidate(tmp_path
                    "completionChecks": [{"tool": "vrcforge_read_text_file", "arguments": {"path": "a.txt"}}]}],
     })
     result = run(gateway, tmp_path, maxAgenticTurns=5)
-    assert len(model.requests) == 3 and len(invoked) == 1
-    assert result["plan"]["reply"] == "Different verified summary."
-    assert "Premature summary" not in json.dumps(result["plan"])
-    assert all("Premature summary" not in event["payload"].get("summary", "")
-               for event in result["timeline"] if event.get("kind") == "assistant")
-    assert any(any(message.get("tool_calls") for message in request["messages"])
-               for request in model.requests[1:])
+    assert len(model.requests) == 1 and not invoked
+    assert result["plan"]["reply"] == "The file is unavailable."
+    assert result["plan"]["task"]["status"] != "completed"
+    item, = gateway.progress.scoped_todos("native-session", str(tmp_path))
+    assert item["status"] == "in_progress" and not item["completionEvidence"]
 
 
 @pytest.mark.parametrize("report_blocker", [True, False])
@@ -1371,7 +1369,7 @@ def test_native_incomplete_reply_cap_stays_explicitly_incomplete(tmp_path):
     candidates = [
         call(f"bad-final-{index}", "vrcforge_runtime_action", {
             "action": "reply", "reply": f"Premature summary {index}",
-            "completion_claim": {"satisfied": False},
+            "completion_claim": {"satisfied": True},
         })
         for index in range(3)
     ]

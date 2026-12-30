@@ -1505,7 +1505,8 @@ def classify_face_blendshape_usage(
             "classificationConfidence": "high",
             "classificationReason": "The name matches a known VRC/viseme/face-tracking naming pattern.",
         }
-    if not is_face_related_blendshape(renderer, blendshape, avatar_path=avatar_path):
+    face_related = is_face_related_blendshape(renderer, blendshape, avatar_path=avatar_path)
+    if not face_related and not any(term in normalized_name for term in FACE_BLENDSHAPE_TERMS):
         return {
             "usageCategory": "non_face",
             "classificationSource": "existing_face_relevance_filter",
@@ -1530,7 +1531,7 @@ def classify_face_blendshape_usage(
 
     has_shape_language = any(term in normalized_name for term in _STATIC_SHAPE_TERMS)
     has_shape_section = any(term in section for term in ("option", "morph", "shape", "oral cavity"))
-    if has_shape_language and has_shape_section:
+    if face_related and has_shape_language and has_shape_section:
         return {
             "usageCategory": "static_shape",
             "classificationSource": "author_section_and_blendshape_name",

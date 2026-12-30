@@ -16,13 +16,14 @@ from backend.providers.model_catalog_service import (
 )
 
 
-def _descriptor(_provider: str, _model: str, _api_type: str | None) -> dict[str, Any]:
+def _descriptor(_provider: str, model: str, _api_type: str | None) -> dict[str, Any]:
     return {
         "apiType": "chat_completions",
         "resolvedApiType": "chat_completions",
         "supportedApiTypes": ["chat_completions"],
-        "capabilities": ["text"],
+        "capabilities": [] if model == "non-text" else ["text"],
         "capabilitySource": "fake",
+        "reasoningEfforts": ["low"],
     }
 
 
@@ -103,29 +104,49 @@ def test_catalog_owner_has_no_dashboard_host_or_implementation_facade() -> None:
     assert ProviderModelCatalogSdkPorts.__dataclass_params__.frozen is True
 
 
-@pytest.mark.parametrize(("models", "expected"), [
-    (["model-sol", "model-mini", "model-luna"], "model-luna"),
-    (["model-sol", "model-mini", "model-mini-transcribe"], "model-mini"),
-    (["model-sol", "model-vision"], "selected-model"),
+@pytest.mark.parametrize(("models", "configured", "expected", "thinking"), [
+    (["model-sol", "model-mini", "model-luna", "selected-model"], "selected-model", "selected-model", "low"),
+    (["model-sol", "model-mini", "model-luna"], "selected-model", "selected-model", "low"),
+    (["non-text"], "non-text", "non-text", "low"),
 ])
-def test_review_uses_advertised_lightweight_text_model_or_active_model(models, expected):
+def test_review_preserves_configured_model_when_no_declared_text_route(models, configured, expected, thinking):
     calls = []
     service = _service(calls=calls, response={"data": [{"id": model} for model in models]})
-    config = replace(_config("openai"), thinking_level="high")
+    config = replace(_config("openai"), model=configured, thinking_level="high")
     reviewer = service.resolve_review_config(config)
     assert reviewer.model == expected
     assert (reviewer.provider, reviewer.api_type, reviewer.base_url, reviewer.api_key) == (
         config.provider, config.api_type, config.base_url, config.api_key,
     )
-    assert reviewer.thinking_level == ("high" if expected == config.model else "")
+    assert reviewer.thinking_level == thinking
     assert service.resolve_review_config(config) == reviewer
     assert sum(row[0] == "openai" for row in calls) == 1
+
+
+@pytest.mark.parametrize("levels,expected", [
+    (["high", "none"], "none"), ([], "none"), (["minimal", "high"], "minimal"), (["high", "medium"], "medium"),
+])
+def test_review_uses_advertised_effort_on_the_explicit_route(levels, expected):
+    service = _service(response={"data": [{"id": "selected-model", "reasoningEfforts": levels}]})
+    config = replace(_config("openai"), thinking_level="high")
+    assert service.resolve_review_config(config).thinking_level == expected
+
+
+def test_review_route_is_independent_of_namespace_order_and_cold_cache():
+    config = replace(_config("openai"), model="vendor/text", thinking_level="high")
+    models = [{"id": "vendor/text"}, {"id": "luna/haiku-mini"}, {"id": "lightweight/text"}]
+    for order in (models, models[::-1]):
+        calls = []
+        service = _service(calls=calls, response={"data": order})
+        assert service.resolve_review_config(config, discover=False) == replace(config, thinking_level="low")
+        assert not calls
+        assert service.resolve_review_config(config) == replace(config, thinking_level="low")
 
 
 def test_review_can_use_the_active_model_when_the_provider_catalog_is_unavailable():
     config = _config("openai")
     service = _service(response={"data": []})
-    assert service.resolve_review_config(config) == config
+    assert service.resolve_review_config(config) == replace(config, thinking_level="low")
 
 
 @pytest.mark.parametrize(
