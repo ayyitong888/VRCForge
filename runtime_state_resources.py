@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -113,47 +114,6 @@ def _select_inline_states(result, selection):
     return result
 
 
-def _outfit_clipping_samples(result):
-    """Keep every image. Only a delayed follow-up can be checked for a settled outfit."""
-    if "stateIndices" in (result.get("stateBatch") or {}):
-        from backend.unity.observation_series import review_pairs
-        return review_pairs(result)
-    steps = result.get("stepReceipts", [])
-    batch = result.get("stateBatch") is not None
-    expected = result.get("requestedValue")
-    cursor, changed_at, previous = 0, 0.0, None
-    followups = set()
-    frames = result.get("frames", [])
-    for frame in frames:
-        sample = frame["sampleIndex"]
-        if sample < 0:
-            continue
-        # Batch sample i precedes write i, sometimes within the same Unity frame.
-        # Timed sampling instead consumes every due write before capture.
-        while cursor < len(steps):
-            step = steps[cursor]
-            applied = cursor < sample if batch else step["unityFrame"] <= frame["unityFrame"]
-            if not applied:
-                break
-            if step["parameterName"] == result["parameterName"]:
-                expected = step["afterValue"]
-            if step["beforeValue"] != step["afterValue"]:
-                changed_at, previous = step["actualElapsedSeconds"], None
-            cursor += 1
-        if previous is not None:
-            # Only the last sample of this uninterrupted setting can be reviewed.
-            # The review delay and Animator flags cannot prove the target clip has settled.
-            followups.discard(previous)
-            if (frame["actualElapsedSeconds"] - changed_at >= 1.1
-                    and expected is not None and frame.get("parameterValue") == expected
-                    and frame.get("stability") not in ("parameter_mismatch", "in_transition")
-                    and frame.get("states") and all(s.get("inTransition") is False for s in frame["states"])):
-                followups.add(sample)
-        previous = sample
-    return {"diagnostic_only": [f["sampleIndex"] for f in frames if f["sampleIndex"] not in followups],
-            "confirm_settled_target_first": sorted(followups)}
-
-
 def project_receipt(registry, receipt, execution_target, *, state_detail="resource", state_selection=None):
     """Project only after the caller's complete domain readback validation.
 
@@ -169,7 +129,8 @@ def project_receipt(registry, receipt, execution_target, *, state_detail="resour
             raise StateSelectionError("state_selection_requires_inline", "stateSelection is only available with stateDetail=inline; resource mode returns complete page URIs.")
     result = copy.deepcopy(receipt)
     if result.get("status") == "completed" and result.get("verified") is True:
-        result["outfitClipping"] = _outfit_clipping_samples(result)
+        from backend.unity.observation_series import settled_sample_indices
+        result["settledSampleIndices"] = settled_sample_indices(result)
     if state_detail == "inline":
         return _select_inline_states(result, state_selection)
     frames = result.get("frames", [])
@@ -183,7 +144,7 @@ def project_receipt(registry, receipt, execution_target, *, state_detail="resour
         raise ValueError("Captured state frames exceed observation bound.")
     if result.get("status") == "completed" and (result.get("verified") is not True or not isinstance(result.get("readback"), dict)):
         raise ValueError("Completed state evidence must be validated before projection.")
-    identity = {"executionTarget": execution_target or {}, "jobId": job,
+    identity = {"executionTarget": _resource_execution_target(execution_target), "jobId": job,
                 "avatarPath": result["avatarPath"], "coreIdentity": result.get("coreIdentity")}
     sealed = []
     for index, frame in enumerate(frames):
@@ -199,7 +160,10 @@ def project_receipt(registry, receipt, execution_target, *, state_detail="resour
             existing = None
         if existing is not None:
             data = existing["data"]
-            if existing["identity"] != identity or data["stateSetHash"] != state_hash or data["unityFrame"] != frame["unityFrame"] or data["sampleIndex"] != frame["sampleIndex"]:
+            stored_identity = existing.get("identity", {})
+            if (not _same_sample_identity(stored_identity, identity)
+                    or data["stateSetHash"] != state_hash or data["unityFrame"] != frame["unityFrame"]
+                    or data["sampleIndex"] != frame["sampleIndex"]):
                 raise ValueError("Captured job/frame state identity changed; original evidence preserved.")
             # Verify every registered page, including after registry restart.
             uri = first_uri
@@ -248,3 +212,31 @@ def project_receipt(registry, receipt, execution_target, *, state_detail="resour
     registry.publish_many(entries, validate_records=validate_pages)
     result.update(stateDetail="resource", statesInline=False)
     return result
+
+
+def _resource_execution_target(value):
+    """Keep stable project identity; editor process fields describe the current read."""
+    if not isinstance(value, dict):
+        return {}
+    project = value.get("project") if isinstance(value.get("project"), dict) else value
+    root = project.get("root", project.get("projectRoot", project.get("projectPath")))
+    project_id = project.get("projectId")
+    stable = {}
+    if isinstance(root, str) and root.strip():
+        stable["root"] = os.path.normcase(os.path.abspath(os.path.expanduser(root.strip())))
+    if isinstance(project_id, str) and project_id.strip():
+        stable["projectId"] = project_id.strip()
+    return stable
+
+
+def _same_sample_identity(stored, current):
+    if not isinstance(stored, dict) or not isinstance(current, dict):
+        return False
+    if any(stored.get(key) != current.get(key) for key in ("jobId", "avatarPath", "coreIdentity")):
+        return False
+    previous_target = _resource_execution_target(stored.get("executionTarget"))
+    current_target = _resource_execution_target(current.get("executionTarget"))
+    # An omitted target cannot rewrite an existing historical page. When both
+    # are present, compare only the durable project namespace, not Editor PID,
+    # Core instance, or the sampling-time Animator instance.
+    return all(previous_target[key] == current_target[key] for key in previous_target.keys() & current_target.keys())

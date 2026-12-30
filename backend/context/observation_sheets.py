@@ -16,7 +16,6 @@ def groups(result, limit):
     frames = result.get("frames")
     batch = result.get("stateBatch")
     scene = result.get("schema") == "vrcforge.scene_observation.v1"
-    followups = result.get("outfitClipping", {}).get("confirm_settled_target_first", [])
     extra = batch.get("additionalViews", []) if isinstance(batch, Mapping) else []
     if (not isinstance(frames, list) or not frames or not isinstance(extra, list)
             or (not scene and result.get("sampledFrameCount") != len(frames) - 1)):
@@ -35,9 +34,7 @@ def groups(result, limit):
                 yield {"error": "Observation sample or view order is unavailable."}
                 return
             cells.append({"schema": "vrcforge.runtime_observation_frame.v1", "jobId": result.get("jobId"),
-                          **({"scenePath": result["scenePath"]} if scene else {
-                              "avatarPath": result.get("avatarPath"),
-                              "outfitClipping": "confirm_settled_target_first" if sample in followups else "diagnostic_only"}),
+                          **({"scenePath": result["scenePath"]} if scene else {"avatarPath": result.get("avatarPath")}),
                           "fileIndex": len(cells),
                           **({"viewRegion": view["viewRegion"]} if view.get("viewRegion") else {}),
                           "width": result.get("width"), "height": result.get("height"),
@@ -91,14 +88,13 @@ def render(group, reader, project, cache, limit):
             sheet.paste(tile, (x, y))
         draw.rectangle(draw.textbbox((x + 3, y + 2), label, font=font, stroke_width=2), fill="black")
         draw.text((x + 3, y + 2), label, fill="white", font=font)
-    for fmt, options in (("PNG", {}), ("JPEG", {"quality": 95, "subsampling": 0})):
-        output = io.BytesIO()
-        sheet.save(output, fmt, **options)
-        if output.tell() <= MAX_PREVIEW_BYTES:
-            result = output.getvalue(), "image/" + fmt.lower()
-            if cache is not None:
-                if len(cache) >= limit:
-                    cache.pop(next(iter(cache)))
-                cache[key] = result
-            return result
-    raise ValueError(f"Sheet from {labels[0]} to {labels[-1]} exceeds the {MAX_PREVIEW_BYTES}-byte image budget.")
+    output = io.BytesIO()
+    sheet.save(output, "WEBP", quality=85)
+    if output.tell() > MAX_PREVIEW_BYTES:
+        raise ValueError(f"Sheet from {labels[0]} to {labels[-1]} exceeds the {MAX_PREVIEW_BYTES}-byte image budget.")
+    result = output.getvalue(), "image/webp"
+    if cache is not None:
+        if len(cache) >= limit:
+            cache.pop(next(iter(cache)))
+        cache[key] = result
+    return result

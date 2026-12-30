@@ -1915,8 +1915,10 @@ def run_turn_body(
             )
             todo_gate_hooks.after_tool_result(self.progress, native_turn, session_id, project_root, steps[-1], receipt, action_arguments,
                 utc_now_iso(), None if queued_native_action else planner_observe.get("activeTodo", ()),
-                requested_arguments=planned_arguments)
+                requested_arguments=planned_arguments, steps=steps)
             if receipt:
+                if receipt.get("milestones"):
+                    loop_state[-1]["capabilityFacts"] = receipt["milestones"]
                 recorded.archive_acceptance(
                     steps[-1], receipt, visual_id, step_timeline_outcome, native_turn,
                     PROJECT_MEMORY_TOOLS, self.goal, acceptance_goal_id, acceptance_scope,

@@ -26,8 +26,7 @@ def test_native_instruction_allows_independent_calls_with_serial_write_and_contr
     instructions = request["instructions"]
     assert "Call one advertised tool at a time" not in instructions
     assert "Batch ready independent reads" in instructions
-    assert "Independent writes may share a response" in instructions
-    assert "strictly serially" in instructions
+    assert "Independent top-level calls may share a response and are dispatched serially" in instructions
     assert "Independent reads and Shell or correction calls may be proposed together" in instructions
     assert "final reply and enter_execution in separate responses" in instructions
     assert "parallel execution" not in instructions
@@ -36,6 +35,10 @@ def test_native_instruction_allows_independent_calls_with_serial_write_and_contr
     definitions = {tool["function"]["name"]: tool["function"] for tool in request["tools"]}
     assert "prefer call_batch" in definitions["call_tool"]["description"]
     assert "two or more" in definitions["call_batch"]["description"]
+    assert "read-only operations" in definitions["call_batch"]["description"]
+    assert "explicit vrcforge_execute_transaction" in definitions["call_batch"]["description"]
+    assert "high-level composite writes" in definitions["call_batch"]["description"]
+    assert "separate top-level call" in definitions["call_batch"]["description"]
     assert "one action, a new decision" in definitions["call_batch"]["description"]
     assert "Pass exact paths, IDs, and cursors from prior results" in instructions
     control = next(tool["function"] for tool in request["tools"]

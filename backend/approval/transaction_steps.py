@@ -37,7 +37,6 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
     context = context or {}
     allowed = ports.transaction_step_allowed
     original = context.get("_batchWrites")
-    flat = {}
     if "_batchWrites" in context:
         try:
             compiled = compile_writes(original, context.get("projectRoot"))
@@ -51,7 +50,6 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
         if (tool_block_reason(context.get("skillPolicy"), NAME)
                 or (allowed and not allowed(NAME, context.get("sessionId")))):
             raise _write_rejection(NAME, "Transaction writer outside active tool scope.", 403)
-        flat = {step["id"]: step["arguments"] for step in original if step["tool"] != NAME}
     steps = []
     for index, (name, values) in enumerate(policies(arguments.get("steps"))):
         step_id = arguments["steps"][index].get("id", index)
@@ -63,7 +61,6 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
             external and name in WRAPPER_ONLY_WRITE_TARGETS and not external_mcp_typed_wrapper_allowed(handler)
         ):
             raise _write_rejection(name, f"{step_id}.tool: Transaction operation unavailable: {name}", 403)
-        values = flat.get(step_id, values) if flat else values
         args = {**values, "projectPath": arguments.get("projectPath")}
         steps.append((handler, args, _write_policy(handler, args, None, external=external)))
     return steps

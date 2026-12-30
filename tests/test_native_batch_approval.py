@@ -23,9 +23,10 @@ def setup_group(group, monkeypatch, mode, *, propose=None, **options):
     monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     steps = [{"id": "source", "tool": "vrcforge_read_text_file", "arguments": {"path": "manifest"}}]
     for entry in group["source"]:
-        args = {"projectPath": str(project), **entry["arguments"]}
-        steps.append({"id": entry["id"], "tool": "unity_create_material", "arguments": args})
-    steps[1]["arguments"]["materialPath"] = {"$from": "source", "pointer": "/path"}
+        args = {"mode": "apply", "projectPath": str(project), **entry["arguments"]}
+        if entry["id"] == "x":
+            args["steps"][0]["args"]["path"] = {"$from": "source", "pointer": "/path"}
+        steps.append({"id": entry["id"], "tool": "unity_execute_transaction", "arguments": args})
     if propose:
         propose(steps)
     model = NativeModel([batch(*steps, **options), finish])
@@ -44,8 +45,10 @@ def test_mixed_batch_reaches_one_protected_group(group, monkeypatch, mode):
     assert len(group["apply"]) == 1, (str(result)[-500:], str(batch_result(model))[:950])
     assert len(group["review"]) == len(group["preview"]) == len(group["checkpoint"]) == 1
     writers = group["review"][0]["preview"]["writeGroup"]["writers"]
-    assert [(w["id"], w["tool"], w["arguments"]["materialPath"]) for w in writers] == [
-        (step["id"], OPERATIONS["material"][0], step["arguments"]["materialPath"]) for step in group["source"]]
+    assert [(w["id"], w["tool"], w["arguments"]["path"]) for w in writers] == [
+        ("x", OPERATIONS["material"][0], "Assets/x.mat"),
+        ("y", OPERATIONS["material"][0], "Assets/y.mat"),
+    ]
     assert len(model.requests) == 2
     content = batch_result(model)
     assert content["observations"][0]["stepId"] == "source"
@@ -133,8 +136,10 @@ def test_explicit_operation_requires_each_live_endpoint_even_for_a_deferred_outp
     _, tools = projected("execution")
     root = str(tmp_path)
     steps = [
-        {"id": "paint", "tool": "unity_create_material",
-         "arguments": {"projectPath": root, "materialPath": "Assets/P.mat", "shaderName": "Standard"}},
+        {"id": "paint", "tool": "unity_execute_transaction",
+         "arguments": {"mode": "apply", "projectPath": root, "steps": [
+             {"id": "paint", "op": "material", "args": {"path": "Assets/P.mat", "shader": "Standard"}},
+         ]}},
         {"id": "apply", "tool": "unity_execute_transaction",
          "arguments": {"mode": "apply", "projectPath": root, "steps": [
              {"id": "slot", "op": "slot", "args": {"target": "renderer-id", "index": 0,

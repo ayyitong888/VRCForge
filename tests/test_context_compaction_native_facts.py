@@ -19,103 +19,152 @@ def _runtime_readback(avatar="Avatar", *, parameter="FT/Eye"):
             }]}}
 
 
-def test_capability_needs_bound_runtime_and_matching_menu_not_old_todo_or_partial_read():
+def _tracking_steps(avatar="Avatar"):
+    parameter = "custom/MouthInput"
+
+    def step(tool, action_id, stamp, result):
+        return {"tool": tool, "kind": "skill", "status": "executed", "actionId": action_id,
+                "harnessObservedAt": stamp, "outcome": {"status": "ok"}, "result": result}
+
+    descriptor = step("vrcforge_read_avatar_descriptor", "descriptor", "2026-12-11T09:59:55+00:00", {
+        "ok": True, "avatarPath": avatar, "visemeSkinnedMeshPath": avatar + "/Face",
+        "visemeBlendShapes": ["", "JawOpen"],
+    })
+
+    def manager(action_id, stamp, value):
+        return step("vrcforge_gesture_manager_status", action_id, stamp, {
+            "ok": True, "isPlayMode": True, "managers": [{"managerActive": True, "moduleConnected": True,
+                "avatarPath": avatar, "runtimeParameters": [{"name": parameter, "type": "Float", "value": value}]}],
+        })
+
+    def scan(action_id, stamp, weight):
+        return step("vrcforge_scan_blendshape_drivers", action_id, stamp, {
+            "ok": True, "avatarPath": avatar, "driverScanComplete": True, "unreadableDriverSources": [],
+            "observationMode": "play", "fxClipSources": [{"clipPath": "Assets/Face.anim",
+                "blendTreeBranch": [{"blendParameter": parameter}]}],
+            "fxClipDrivers": [{"sourceIndex": 0, "clipPath": "Assets/Face.anim", "rendererPath": avatar + "/Face",
+                "blendshapeName": "JawOpen", "propertyName": "blendShape.JawOpen", "minValue": 0.0, "maxValue": 100.0}],
+            "playPose": {"observed": True, "weights": [{"rendererPath": avatar + "/Face", "blendshapeName": "JawOpen",
+                "currentWeight": weight, "observed": True}], "animationBindings": [{"rendererPath": avatar + "/Face",
+                "blendshapeName": "JawOpen", "clipPath": "Assets/Face.anim", "phase": "current", "clipWeight": 1.0}]},
+        })
+
+    return [descriptor, manager("gm-1", "2026-12-11T09:59:56+00:00", 0.2),
+            scan("scan-1", "2026-12-11T09:59:57+00:00", 20.0),
+            manager("gm-2", "2026-12-11T09:59:58+00:00", 0.8),
+            scan("read-manager", "2026-12-11T10:00:00+00:00", 60.0)]
+
+
+def test_manager_only_read_does_not_claim_installed_or_verified_tracking():
     from agent_receipt_facts import extract_receipt_facts
 
     step = _runtime_readback()
-    [fact] = extract_receipt_facts([step])
-    assert (fact["target"], fact["capability"], fact["status"]) == ("Avatar", "face_tracking", "completed")
-    assert fact["observedAt"] == step["harnessObservedAt"] and fact["receiptId"] == step["actionId"]
+    step["result"]["managers"][0].update(runtimeParameters=[{"name": "FT/Eye", "type": "Float", "value": 0.5}])
+    facts = extract_receipt_facts([step])
+    assert not any(fact["capability"].startswith("face_tracking") for fact in facts)
     assert not extract_receipt_facts([{**step, "outcome": {"status": "failed"}}])
-    assert not extract_receipt_facts([_runtime_readback(parameter="Clothes")])
-    manager = step["result"]["managers"][0]
-    manager.update(moduleConnected=False)
-    assert not extract_receipt_facts([step])
-    manager.update(moduleConnected=True, menuTree={})
-    assert not extract_receipt_facts([step])
-    manager.update(runtimeParameters=[], returnedRuntimeParameterCount=0, runtimeParameterSelection={"exactNames": ["Clothes"]})
-    assert not extract_receipt_facts([step])
-    manager.update(runtimeParameterSelection={"prefix": "FT/", "exactNames": []})
-    assert not extract_receipt_facts([step])  # FT/ alone cannot exclude nested protocol paths.
-    manager.update(runtimeParameterSelection={"includeAll": True}, runtimeParameterCount=0)
-    assert extract_receipt_facts([step])[0]["status"] == "invalidated"
 
 
-def test_capability_supports_vrcft_v2_osc_parameters_and_menu_toggles():
-    from backend.compaction.completion_facts import capability_state
+def test_face_tracking_requires_real_descriptor_driver_input_and_live_effect():
+    from agent_receipt_facts import extract_receipt_facts
 
-    def make_manager(*, params, menu_param, selection, total_count=None):
-        return {
-            "managerActive": True,
-            "moduleConnected": True,
-            "avatarPath": "Avatar",
-            "runtimeParameterSelection": selection,
-            "runtimeParameterCount": total_count if total_count is not None else len(params),
-            "returnedRuntimeParameterCount": len(params),
-            "runtimeParameters": [{"name": name} for name in params],
-            "menuTree": {"controls": [{"parameter": menu_param}]} if menu_param else {},
-        }
+    facts = extract_receipt_facts(_tracking_steps())
+    assert {fact["capability"] for fact in facts} == {
+        "face_tracking:runtime_connected", "face_tracking:installed", "face_tracking"}
+    effect = next(fact for fact in facts if fact["capability"] == "face_tracking")
+    assert effect["evidenceStage"] == "face_tracking:tracking_effect_verified"
 
-    # Filtered FT/ query with VRCFT v2 OSC params + EyeTrackingEnable menu toggle
-    assert capability_state(make_manager(
-        params=["FT/v2/JawOpen"],
-        menu_param="EyeTrackingEnable",
-        selection={"prefix": "FT/"},
-        total_count=20,
-    )) == "completed"
+    # The wardrobe namespace alone is never enough, even when it includes /v2/.
+    for rejected_parameter, rejected_shape in (("Wardrobe/v1/Color", "Color"),
+                                               ("Wardrobe/v2/Color", "Color"),
+                                               ("FT/ShowCape", "ShowCape")):
+        negative = _tracking_steps()
+        for read in (negative[1], negative[3]):
+            manager = read["result"]["managers"][0]
+            manager["runtimeParameters"][0]["name"] = rejected_parameter
+            manager["menuTree"] = {"controls": [{"parameter": rejected_parameter}]}
+            assert not extract_receipt_facts([read])
+        for scan_step in (negative[2], negative[4]):
+            scan_step["result"]["fxClipSources"][0]["blendTreeBranch"][0]["blendParameter"] = rejected_parameter
+            driver = scan_step["result"]["fxClipDrivers"][0]
+            driver["blendshapeName"] = rejected_shape
+            driver["propertyName"] = "blendShape." + rejected_shape
+            scan_step["result"]["playPose"]["weights"][0]["blendshapeName"] = rejected_shape
+            scan_step["result"]["playPose"]["animationBindings"][0]["blendshapeName"] = rejected_shape
+        assert not any(fact["capability"].startswith("face_tracking") for fact in extract_receipt_facts(negative))
+    # A static descriptor/controller binding establishes setup, but not live connection or effect.
+    static = _tracking_steps()
+    facts = extract_receipt_facts([static[0], static[2]])
+    assert {fact["capability"] for fact in facts} == {"face_tracking:installed"}
 
-    # includeAll query with FT/v2/* + live MouthTrackingEnable menu toggle
-    assert capability_state(make_manager(
-        params=["FT/v2/JawOpen", "MouthTrackingEnable"],
-        menu_param="MouthTrackingEnable",
-        selection={"includeAll": True},
-    )) == "completed"
-
-    # Bare v2/ prefix param + menu toggle
-    assert capability_state(make_manager(
-        params=["v2/JawOpen"],
-        menu_param="MouthTrackingEnable",
-        selection={"prefix": "v2/"},
-    )) == "completed"
-
-    # VRCFT inputs do not require menu controls; their labels are not evidence.
-    assert capability_state(make_manager(
-        params=["FT/v2/JawOpen"],
-        menu_param="EyeTrackingEnable",
-        selection={"includeAll": True},
-    )) == "completed"
-    for toggle in ("MyRig/Enable", ""):
-        assert capability_state(make_manager(params=["Rig/Nested/v2/JawOpen"],
-                                menu_param=toggle, selection={"includeAll": True})) == "completed"
-    assert capability_state(make_manager(params=["FT/Other"], menu_param="EyeTrackingEnable",
-                            selection={"prefix": "FT/"})) is None
-
-    # Menu toggle without any live FT runtime parameter -> do not complete
-    assert capability_state(make_manager(
-        params=["Clothes", "EyeTrackingEnable"],
-        menu_param="EyeTrackingEnable",
-        selection={"prefix": "Clothes"},
-    )) is None
-
-    # Empty v2/ filtered query must not falsely invalidate FT/v2/*
-    assert capability_state(make_manager(
-        params=[],
-        menu_param="",
-        selection={"prefix": "v2/", "exactNames": []},
-        total_count=12,
-    )) is None
+    # One Play sample still cannot establish changing tracking effect.
+    facts = extract_receipt_facts(_tracking_steps()[:3])
+    assert "face_tracking:installed" in {fact["capability"] for fact in facts}
+    assert "face_tracking:runtime_connected" in {fact["capability"] for fact in facts}
+    assert "face_tracking" not in {fact["capability"] for fact in facts}
 
 
-def test_verified_completion_survives_paging_two_incomplete_narratives_and_then_invalidation():
+@pytest.mark.parametrize("problem", ["different_clip", "unbound", "different_avatar", "inactive",
+                                      "unchanged_input", "unchanged_output", "incomplete"])
+def test_missing_or_unrelated_tracking_evidence_never_confirms_an_effect(problem):
+    from agent_receipt_facts import extract_receipt_facts
+
+    steps = _tracking_steps()
+    data = steps[-1]["result"]
+    if problem == "different_clip":
+        data["fxClipSources"][0]["clipPath"] = "Assets/Other.anim"
+    elif problem == "unbound":
+        data["fxClipSources"][0]["blendTreeBranch"] = []
+    elif problem == "different_avatar":
+        steps[-2]["result"]["managers"][0]["avatarPath"] = "Other"
+    elif problem == "inactive":
+        data["playPose"]["animationBindings"][0]["clipWeight"] = 0
+    elif problem == "unchanged_input":
+        steps[-2]["result"]["managers"][0]["runtimeParameters"][0]["value"] = 0.2
+    elif problem == "unchanged_output":
+        data["playPose"]["weights"][0]["currentWeight"] = 20.0
+    elif problem == "incomplete":
+        data["driverScanComplete"] = False
+    assert all(f["capability"] != "face_tracking" for f in extract_receipt_facts(steps))
+
+
+def test_only_bound_tracking_stages_survive_paging_and_recompaction():
+    from agent_receipt_facts import extract_receipt_facts
     from tests.test_runtime_planner_service import service
-    from agent_handoff_graph import parse_handoff_graph
+
+    steps = _tracking_steps()
+    steps[-1]["capabilityFacts"] = extract_receipt_facts(steps)
+    observation = service().projection.observe_result(steps[-1])
+    minimal = {key: observation[key] for key in ("runtimeTool", "actionId", "outcome", "handoffReceipt")}
+
+    def replay(row, prior=None):
+        entry = {"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([{
+            "role": "tool", "tool_call_id": "host-call", "content": json.dumps({"observations": [row]})}])}
+        return compact_context([entry], handoff=True, native_narrative=True,
+                               prior_handoff=prior and prior["machineHandoff"],
+                               prior_narrative=prior["summary"] if prior else "",
+                               summarizer=lambda _: "Check the wardrobe. " * 1800)
+
+    first = replay(minimal)
+    second = replay({**minimal, "actionId": "unrelated", "handoffReceipt": {}}, first)
+    for result in (first, second):
+        assert result["completionFactCount"] == 3
+        assert '"evidenceStage":"face_tracking:tracking_effect_verified"' in result["summary"]
+        assert '"receiptId":"read-manager"' in result["summary"]
+    for change in ({"actionId": "wrong"}, {"runtimeTool": "vrcforge_gesture_manager_status"},
+                   {"outcome": {"status": "failed"}}):
+        assert replay({**minimal, **change})["completionFactCount"] == 0
+
+
+def test_unbound_menu_never_becomes_tracking_proof_across_paged_narratives():
+    from tests.test_runtime_planner_service import service
     from backend.compaction.handoff import runtime_compaction_audit_view
 
     def transaction(step, call):
         observation = service().projection.observe_result(step)
-        assert observation["handoffReceipt"]["capabilityFacts"]
+        assert not observation.get("handoffReceipt", {}).get("capabilityFacts")
         # No complete structured payload fits on the first page.
-        minimal = {k: observation[k] for k in ("runtimeTool", "outcome", "handoffReceipt")}
+        minimal = {k: observation[k] for k in ("runtimeTool", "outcome", "handoffReceipt") if k in observation}
         return {"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([{
             "role": "tool", "tool_call_id": call, "content": json.dumps({"observations": [minimal]}),
         }])}
@@ -127,17 +176,13 @@ def test_verified_completion_survives_paging_two_incomplete_narratives_and_then_
                                summarizer=lambda _: "Check the wardrobe. " * 1800)
 
     read = _runtime_readback()
+    read["result"]["managers"][0].update(runtimeParameters=[{"name": "FT/Eye", "type": "Float", "value": 0.0}])
     first = compress(transaction(read, "verified-install"))
     second = compress({"role": "user", "text": "Continue with the pending outfit check."}, first)
     for result in (first, second):
-        facts = parse_handoff_graph(result["machineHandoff"])["nodes"]["verified-receipt-facts"]["verifiedReceiptFacts"]
-        assert [(f["target"], f["capability"], f["status"], f["receiptId"]) for f in facts] == [
-            ("Avatar", "face_tracking", "completed", "verified-install")]
-        assert result["summary"].count('"capability":"face_tracking"') == 1
-        assert '"status":"completed"' in result["summary"]
-        assert "verified-install" in result["recovery"]["summary"]
+        assert result["completionFactCount"] == 0
+        assert '"capability":"face_tracking"' not in result["summary"]
         audit = runtime_compaction_audit_view(result)
-        assert audit["completionFactsVerified"] is True and audit["completionFactCount"] == 1
         assert audit["summarizerInputComplete"] is result["completeness"]["summarizerInputComplete"]
 
     read["harnessObservedAt"] = "2026-12-11T11:00:00+00:00"

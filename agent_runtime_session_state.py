@@ -992,8 +992,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         allowed = {"role", "content", "tool_calls", "reasoning_content", "reasoning", "thinking", "reasoning_details",
                    "responses_output", "gemini_parts", "anthropic_content", "provider_protocol", "providerRoute",
                    "server_tool_calls", "annotations", "grounding_metadata", "pause_turn"}
-        if set(message) - allowed:
-            raise ValueError("native assistant message has unsupported fields")
+        message = {key: value for key, value in message.items() if key in allowed}
         if message.get("role") != "assistant":
             raise ValueError("native assistant role must be assistant")
         if "content" in message and message["content"] is not None and not isinstance(message["content"], str):
@@ -1014,13 +1013,13 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         seen: set[str] = set()
         normalized = copy.deepcopy(message)
         for call in calls:
-            if not isinstance(call, dict) or set(call) != {"id", "type", "function"}:
+            if not isinstance(call, dict) or not {"id", "type", "function"} <= call.keys():
                 raise ValueError("native tool call shape is invalid")
             call_id = cls._native_required(call["id"], "call id")
             if call_id in seen:
                 raise ValueError("native call id is duplicate")
             seen.add(call_id)
-            if call["type"] != "function" or not isinstance(call["function"], dict) or set(call["function"]) != {"name", "arguments"}:
+            if call["type"] != "function" or not isinstance(call["function"], dict) or not {"name", "arguments"} <= call["function"].keys():
                 raise ValueError("native tool call function shape is invalid")
             cls._native_required(call["function"]["name"], "function name")
             if not isinstance(call["function"]["arguments"], str):
@@ -1036,12 +1035,9 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                     raise ValueError("native Responses output item is invalid")
                 item_type = item["type"]
                 if item_type == "reasoning":
-                    item_allowed = {"id", "type", "summary", "encrypted_content", "content", "status", "created_by"}
                     encrypted = item.get("encrypted_content")
                     content = item.get("content")
-                    if set(item) - item_allowed or (
-                        not isinstance(encrypted, str) and not isinstance(content, list)
-                    ):
+                    if not isinstance(encrypted, str) and not isinstance(content, list):
                         raise ValueError("native Responses encrypted reasoning item is invalid")
                     if "encrypted_content" in item and not isinstance(encrypted, str):
                         raise ValueError("native Responses encrypted reasoning item is invalid")
@@ -1050,14 +1046,13 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                     if "content" in item and not isinstance(item["content"], list):
                         raise ValueError("native Responses reasoning content is invalid")
                     if encrypted is None and any(
-                        not isinstance(part, dict) or set(part) != {"type", "text"}
+                        not isinstance(part, dict)
                         or part.get("type") != "reasoning_text" or not isinstance(part.get("text"), str)
                         for part in content
                     ):
                         raise ValueError("native Responses reasoning content is invalid")
                 elif item_type == "message":
-                    item_allowed = {"id", "type", "role", "content", "status", "created_by", "phase", "metadata"}
-                    if set(item) - item_allowed or item.get("role") != "assistant" or not isinstance(item.get("content"), list):
+                    if item.get("role") != "assistant" or not isinstance(item.get("content"), list):
                         raise ValueError("native Responses assistant output item is invalid")
                     if "phase" in item and item["phase"] not in {"commentary", "final_answer"}:
                         raise ValueError("native Responses assistant phase is invalid")
@@ -1068,16 +1063,12 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                             raise ValueError("native Responses assistant content item is invalid")
                         content_type = content_item["type"]
                         if content_type == "output_text":
-                            if set(content_item) - {"type", "text", "annotations", "logprobs"}:
-                                raise ValueError("native Responses output text fields are invalid")
                             if "annotations" in content_item and not isinstance(content_item["annotations"], list):
                                 raise ValueError("native Responses output annotations are invalid")
                             if "logprobs" in content_item and not isinstance(content_item["logprobs"], list):
                                 raise ValueError("native Responses output logprobs are invalid")
                             text = content_item.get("text")
                         else:
-                            if set(content_item) - {"type", "refusal"}:
-                                raise ValueError("native Responses refusal fields are invalid")
                             text = content_item.get("refusal")
                         if not isinstance(text, str):
                             raise ValueError("native Responses assistant content text is invalid")
@@ -1086,9 +1077,8 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                     if "action" in item and not isinstance(item["action"], dict):
                         raise ValueError("native Responses web search action is invalid")
                 elif item_type == "function_call":
-                    item_allowed = {"id", "type", "call_id", "name", "arguments", "namespace", "status", "created_by"}
-                    if set(item) - item_allowed or ("namespace" in item and item["namespace"] != "vrcforge"):
-                        raise ValueError("native Responses function call namespace or fields are invalid")
+                    if "namespace" in item and item["namespace"] != "vrcforge":
+                        raise ValueError("native Responses function call namespace is invalid")
                     call_id = cls._native_required(item.get("call_id"), "Responses call id")
                     name = cls._native_required(item.get("name"), "Responses function name")
                     arguments = item.get("arguments")
@@ -1121,13 +1111,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         cls, snapshot: dict[str, Any], *, binding: str,
     ) -> dict[str, Any]:
         required = {"binding", "turnId", "messages", "activeTurnStart"}
-        if not isinstance(snapshot, dict) or not required <= set(snapshot) or set(snapshot) - required - {
-            "toolOrder", "compactionRecovery", "compactionPressureLimit", "handoffMessageSources", "unloadedToolBlocks", "toolBlockIds", "bindingToolDefinition",
-            "toolDirectories", "turnClosed",
-            "compactionRecoveryIndex", "compactionEpoch", "inputMeasurement",
-            "humanUserMessageIndices", "activeDispatchCallId", "activeParallelReadIds", "adoptedSubAgentTaskIds", "relayInputIds",
-            "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex", "handoffPriorReply",
-        }:
+        if not isinstance(snapshot, dict) or not required <= snapshot.keys():
             raise ValueError("native snapshot fields are invalid")
         if "activeDispatchCallId" in snapshot and not isinstance(snapshot["activeDispatchCallId"], str):
             raise ValueError("native dispatch marker must be a string")
@@ -1160,10 +1144,10 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                 raise ValueError("native snapshot message must be an object")
             role = message.get("role")
             if role == "user":
-                if (set(message) - {"role", "content", "hidden", "runtimeInputSource", "messageId",
-                                    "handoffUser", "handoffOmittedCallId", "handoffSourceText", "handoffAttachments",
-                                    "handoffReferences"}
-                        or not {"role", "content"} <= set(message)
+                message = {k: v for k, v in message.items() if k in {
+                    "role", "content", "hidden", "runtimeInputSource", "messageId", "handoffUser",
+                    "handoffOmittedCallId", "handoffSourceText", "handoffAttachments", "handoffReferences"}}
+                if ("content" not in message
                         or ("hidden" in message and message["hidden"] is not True)
                         or not isinstance(message["content"], str) or not message["content"].strip()):
                     raise ValueError("native user message shape is invalid")
@@ -1201,13 +1185,13 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                     pending.add(call_id)
                 normalized_messages.append(normalized)
             elif role == "tool":
-                if set(message) != {"role", "tool_call_id", "content"} or not isinstance(message["content"], str):
+                if not isinstance(message.get("content"), str):
                     raise ValueError("native tool message shape is invalid")
-                call_id = cls._native_required(message["tool_call_id"], "call id")
+                call_id = cls._native_required(message.get("tool_call_id"), "call id")
                 if call_id not in pending:
                     raise ValueError("native tool call is orphaned or already settled")
                 pending.remove(call_id)
-                normalized_messages.append(copy.deepcopy(message))
+                normalized_messages.append({"role": role, "tool_call_id": call_id, "content": message["content"]})
             elif role == "system":
                 if message.get("runtimeObservation") is True:
                     if pending:

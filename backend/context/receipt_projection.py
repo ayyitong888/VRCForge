@@ -51,7 +51,7 @@ def _progress_page(step, sanitize):
 
     # Retain the entire returned list, pending reasons and detached trial facts.
     # Historical journal metadata and completed narratives remain in the reader.
-    todos = []
+    projected_items = []
     omitted = set()
     for item in items:
         metadata = {"schema", "event", "owner", "sessionId", "projectRoot", "createdAt", "updatedAt", "order"}
@@ -60,15 +60,14 @@ def _progress_page(step, sanitize):
         if item.get("progressId") and item.get("id") == item["progressId"]:
             metadata.add("id")
         omitted.update(item.keys() & metadata)
-        todos.append({k: v for k, v in item.items() if k not in metadata})
+        projected_items.append({k: v for k, v in item.items() if k not in metadata})
     if not omitted:
         return None
     public = project_structured_tool_evidence(
-        {**result, "items": todos}, sanitize_text=sanitize, mode="runtimecomplete")
+        {**result, "items": projected_items}, sanitize_text=sanitize, mode="runtimecomplete")
     data = public["data"]
     if public["truncated"] or len(data.get("items", [])) != len(items):
         return None
-    data["todos"] = data.pop("items")
     if public["redactedFields"]:
         data["redactedFields"] = public["redactedFields"]
     return _json({**data, "authority": public["authority"], "truncated": True,
@@ -136,12 +135,6 @@ def compact_native_receipt(observation, step=None, *, sanitize=None):
     # outer controls; never substitute inside a quoted page or source text.
     head, marker, page = text.partition("; modelInformationPage=")
     head = _section(head, "canonicalOutcome", canonical)
-    if isinstance(observation.get("summary"), str):
-        # These are renderer-owned adjacent fields, not a search in quoted data.
-        prefix, boundary, suffix = head.partition("; structuredEvidence=")
-        if boundary:
-            prefix = prefix.removesuffix("; outcomeSummary=" + observation["summary"])
-            head = prefix + boundary + suffix
     head = _section(head, "structuredEvidence", structured)
     head = _section(head, "resultContinuation", continuation)
     projected["observation"] = head + marker + page

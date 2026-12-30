@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from agent_completion_verifier import _normalize_diagnostics
-from agent_tool_result_contract import _views
+from agent_tool_result_contract import UNSETTLED_RESULT_STATUSES, _views
 from backend.agent import contracts as turn_contracts
 from backend.common import redaction, values
 from backend.common.values import ensure_dict
@@ -21,6 +21,12 @@ from backend.context.receipt_summary import native_metadata, progress_summary
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from external_tool_result_contract import OPERATION_PROGRESS_FIELDS
 from tool_usage_contract import tool_usage_description
+
+
+OPEN_OBSERVATION_STATUSES = UNSETTLED_RESULT_STATUSES | {
+    "queued", "running", "in_progress", "cancelling", "execution_unknown",
+    "rejected", "incomplete", "pending_recovery", "unconfirmed",
+}
 
 
 @dataclass(frozen=True)
@@ -906,13 +912,6 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
                 observation["desktopWindowObservation"] = anchor
     if recovery_receipt := native_handoff_receipt_fields(step):
         observation["handoffReceipt"] = recovery_receipt
-    if step.get("tool") == "vrcforge_gesture_manager_status":
-        from agent_receipt_facts import extract_receipt_facts
-        from backend.compaction.completion_facts import compact_facts
-
-        read = {**step, "harnessObservedAt": step.get("harnessObservedAt") or values.utc_now_iso()}
-        if facts := compact_facts(extract_receipt_facts([read])):
-            observation.setdefault("handoffReceipt", {})["capabilityFacts"] = facts
     if step.get("tool") == "vrcforge_import_outfit_package":
         from agent_receipt_facts import verified_import_sources
 

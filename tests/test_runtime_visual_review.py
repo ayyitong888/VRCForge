@@ -71,7 +71,7 @@ def observation():
                 observationRunId=JOB, status="completed", runStatus="completed", coverageComplete=True,
                 taskIndex=0, taskCount=1, taskReceipts=[dict(jobId=JOB, taskIndex=0, status="completed", stateIndices=[0], viewIndices=[0,1,2])],
                 restoration=[dict(parameterName=PARAMETER, initialValue=0, actualValue=0, restored=True)],
-                outfitClipping=dict(diagnostic_only=[-1,0], confirm_settled_target_first=[1]))
+                settledSampleIndices=[1])
     read["modelSeenCaptureIds"] = IDS
     return [start, read]
 
@@ -103,6 +103,32 @@ def test_native_observation_frames_bind_to_exact_question_and_run(tmp_path):
     assert answer["question"]["resolution"] == "pass"
 
 
+@pytest.mark.parametrize("change", ["unchanged", "not_settled", "avatar_changed"])
+def test_timed_frames_bind_by_job_and_sample_without_inventing_a_series(change):
+    steps = observation()
+    result = steps[-1]["result"]
+    for key in ("observationRunId", "runStatus", "taskIndex", "taskCount", "taskReceipts"):
+        result.pop(key)
+    result.update(parameterSteps=[dict(parameterName=PARAMETER, value=7, timeSeconds=1.1)],
+                  stateBatch={"additionalViews": [{}, {}]}, animatorInstanceId=0)
+    for frame in result["frames"]:
+        frame.pop("stateIndex")
+        for view in [frame, *frame["additionalViews"]]:
+            view.pop("sourceViewIndex")
+    if change == "not_settled":
+        result.pop("settledSampleIndices")
+    if change == "avatar_changed":
+        result["avatarInstanceId"] += 1
+    evidence = prepare(steps)["_validatedVisualEvidence"]
+    assert evidence["observationRunId"] == JOB
+    assert len(evidence["reviewedCaptures"]) == 3
+    facts = evidence["reviewFacts"]
+    group, = facts["observations"]
+    assert group["stateIndex"] is None
+    assert group["coverageComplete"] == (change == "unchanged")
+    assert facts.get("status") == (None if change == "unchanged" else "inconclusive")
+
+
 @pytest.mark.parametrize("problem",["diagnostic","unseen","unstable","mismatch","restoration","wrong_identity",
                                      "drift","old_read","hidden","missing","no_mesh"])
 def test_diagnostic_images_are_displayable_without_technical_acceptance(tmp_path,problem):
@@ -117,7 +143,7 @@ def test_diagnostic_images_are_displayable_without_technical_acceptance(tmp_path
     if problem == "unstable": frame["stability"] = "in_transition"
     if problem == "mismatch": frame["parameters"][0]["actual"] = 16
     if problem == "restoration": result["restoration"][0]["restored"] = False
-    if problem == "wrong_identity": result["avatarInstanceId"] = 123
+    if problem == "wrong_identity": result["coreIdentity"] = "different-core"
     if problem in ("drift","old_read"):
         steps.append(step("write_animation_curve",write=True))
         if problem == "old_read": steps.append(deepcopy(read))
@@ -402,9 +428,11 @@ def test_successful_media_history_uses_the_post_budget_cells_only(monkeypatch):
 
     read = observation()[-1]
     read.pop("modelSeenCaptureIds")
+    read["result"].pop("observationRunId")
     rows = []
     for index in range(5):
-        label = {"tool": read["tool"], "jobId": JOB, "views": [{"fileIndex": index}]}
+        label = {"tool": read["tool"], "jobId": JOB,
+                 "views": [{"fileIndex": index, "sampleIndex": index // 3 - 1, "viewIndex": index % 3}]}
         rows.append({"runtimeToolMedia": True, "content": tool_images.MESSAGE_MARKER + " " + json.dumps(label),
                      "runtimeTurnMedia": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}]})
     request = {"messages": rows}

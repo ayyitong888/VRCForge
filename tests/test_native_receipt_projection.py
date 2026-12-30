@@ -64,11 +64,39 @@ def test_progress_page_includes_every_returned_status_and_pending_reason():
             "result": {"schema": "vrcforge.agent_progress.v1", "items": items, "count": len(items), "ok": True}}
     receipt = project(step)
     summary = json.loads(receipt["observation"])
-    assert [row["progressId"] for row in summary["todos"]] == [row["progressId"] for row in items]
-    assert summary["todos"][-1]["completionPending"]["reason"] == "new input"
+    assert [row["progressId"] for row in summary["items"]] == [row["progressId"] for row in items]
+    assert summary["items"][-1]["completionPending"]["reason"] == "new input"
     assert summary["truncated"] and "detail" not in receipt["observation"]
     assert summary["nextRequest"]["arguments"]["offset"] == 0
     assert summary["nextRequest"]["arguments"]["resultRef"] == step["resultRead"]["resultRef"]
+
+def test_projection_preserves_quoted_summary_in_free_text():
+    from backend.context.receipt_projection import compact_native_receipt
+
+    text = 'Quoted source; outcomeSummary=keep; structuredEvidence={"data":{}}'
+    row = {"status": "executed", "outcome": {"status": "ok"}, "summary": "keep", "observation": text}
+    assert compact_native_receipt(row)["observation"] == text
+
+
+def test_tool_history_pressure_uses_tokens_for_both_cjk_and_ascii():
+    from backend.context.budget import estimate_runtime_context_tokens as measure
+    from backend.context.tool_history import project_tool_history
+
+    def projected(unit, n):
+        messages = []
+        for cid, length in (("first", n), ("recent", 10), ("tail", 10)):
+            item = {"kind": "skill", "status": "executed", "outcome": {"status": "ok"},
+                    "observation": unit * length, "runtimeTool": "read", "actionId": cid}
+            messages.extend([{"role": "assistant", "tool_calls": [{"id": cid}]},
+                             {"role": "tool", "tool_call_id": cid,
+                              "content": json.dumps({"observations": [item]}, ensure_ascii=False)}])
+        result, count = project_tool_history(messages, 10_000, measure)
+        assert result[-4:] == messages[-4:]
+        return count
+
+    for n, count in ((4000, 0), (7000, 1)):
+        assert projected("abc", n) == projected("图", n) == count
+
 
 def test_history_at_standard_window_retires_only_settled_pages_and_keeps_the_receipt():
     from agent_handoff_operations import lookup_native_handoff_receipt

@@ -1,5 +1,6 @@
 """The batch transport carries no extra tool authority."""
 from dataclasses import replace
+import json
 
 import pytest
 
@@ -9,6 +10,7 @@ from backend.context.selection import current_authority, model_tool_payload
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from backend.tools.schemas import validate_planner_tool_arguments
 from tests.test_runtime_planner_service import FakeCatalog
+from tool_effect import ToolEffect
 
 
 LEAF = "behavior/animator_clips_bindings"
@@ -17,6 +19,7 @@ READ = PlannerTool("inspect", "Inspect.", "read", "registered_read", write=False
 PREVIEW = PlannerTool("preview_edit", "Preview.", "read", "registered_preview", write=False, block=LEAF,
                       preview_for="edit")
 WRITE = PlannerTool("edit", "Edit.", "write", "registered_edit", write=True, block=LEAF)
+CONTROL = PlannerTool("control", "Control.", "runtime/control", "vrcforge_control", effect=ToolEffect.SESSION)
 LIVE = PlannerCatalogSnapshot(visible_tools=(READ, PREVIEW, WRITE))
 
 
@@ -81,3 +84,44 @@ def test_skill_restrictions_exclude_even_resident_operations_from_dispatch():
     _, tools = project(live, skillPolicy={"disallowedTools": [READ.runtime_name]})
     for name in (READ.name, READ.runtime_name):
         assert decode(tools, name, {"key": "x"}, live)[0] is None
+
+
+def test_batch_write_group_requires_explicit_transaction_and_names_separate_write_boundary():
+    from backend.agent.batch_arguments import BatchError, parse_batch, write_group
+    from backend.unity.transaction_contract import NAME, SCHEMA
+
+    transaction = PlannerTool("unity_execute_transaction", "Execute an explicit transaction.", "write", NAME,
+                              write=True, input_schema=SCHEMA)
+    catalog = replace(LIVE, visible_tools=(*LIVE.visible_tools, transaction))
+    _, tools = project(catalog)
+    raw = json.dumps({"steps": [{"id": "write", "tool": WRITE.name,
+                                  "arguments": {"mode": "apply"}}]})
+    steps, _ = parse_batch(raw, tools, catalog)
+    with pytest.raises(BatchError, match="only explicit vrcforge_execute_transaction calls") as error:
+        write_group(steps, tools, catalog, {}, "C:/fixture")
+    assert error.value.issues[0]["path"] == "steps[0].tool"
+    assert "High-level composite writes must be separate top-level calls" in str(error.value)
+
+
+def test_batch_rejects_a_read_after_the_explicit_write_lane_with_readback_guidance():
+    from backend.agent.batch_arguments import BatchError, parse_batch
+
+    _, tools = project()
+    raw = json.dumps({"steps": [
+        {"id": "write", "tool": WRITE.name, "arguments": {"mode": "apply"}},
+        {"id": "read", "tool": READ.name, "arguments": {"key": "after"}},
+    ]})
+    with pytest.raises(BatchError, match="Place batch reads before an explicit transaction write") as error:
+        parse_batch(raw, tools, LIVE)
+    assert error.value.issues[0]["code"] == "transaction_boundary"
+
+
+def test_batch_reports_session_control_as_a_separate_top_level_action():
+    from backend.agent.batch_arguments import BatchError, parse_batch
+
+    catalog = replace(LIVE, visible_tools=(*LIVE.visible_tools, CONTROL))
+    _, tools = project(catalog)
+    raw = json.dumps({"steps": [{"id": "control", "tool": CONTROL.name, "arguments": {}}]})
+    with pytest.raises(BatchError, match="Session and control operations are top-level calls") as error:
+        parse_batch(raw, tools, catalog)
+    assert error.value.issues[0]["code"] == "separate_action"

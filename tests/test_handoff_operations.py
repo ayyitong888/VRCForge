@@ -386,7 +386,8 @@ def test_recompaction_retires_host_job_after_next_action_and_verified_milestone(
     operations = native_handoff_operations({"messages": [], "compactionRecovery": [archived(job, suggestion)]},
                                            current_updates_only=True)
     milestone = {"target": "Avatar/Dial", "capability": "face_tracking", "status": "completed",
-                 "observedAt": "2026-12-11T10:12:00Z", "source": "vrcforge_gesture_manager_status", "receiptId": "read-manager"}
+                 "observedAt": "2026-12-11T10:12:00Z", "source": "vrcforge_scan_blendshape_drivers",
+                 "evidenceStage": "face_tracking:tracking_effect_verified", "receiptId": "read-manager"}
     options = dict(handoff=True, native_narrative=True, project_root=project, handoff_session_id="owner")
     text = "Observe the current measurements."
     first = compact_context([{"role": "user", "text": "Check current work."}], summarizer=lambda _: text,

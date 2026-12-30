@@ -39,6 +39,15 @@ def focus(message):
     return json.loads(message["content"].removeprefix(CONTEXT))["investigationContext"]
 
 
+def test_extra_snapshot_metadata_is_preserved_without_disabling_references():
+    original = [snapshot({**FOCUS, "display": {"badge": i}}, telemetry=i) for i in range(2)]
+    first, second = send(original)
+    assert focus(second)["recentResults"] == [{"sameAs": focus(first)["snapshotId"] + ".recentResults[0]"}]
+    assert focus(second)["display"] == {"badge": 1}
+    assert json.loads(second["content"][len(CONTEXT):])["telemetry"] == 1
+    assert "snapshotId" not in focus(original[0])
+
+
 def test_model_only_references_keep_original_positions_and_use_full_sources():
     question = {"priorAnswers": [{"questionId": "q", "resolution": "answered",
                                   "question": "A or B?", "answer": "A"}]}

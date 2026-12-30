@@ -70,6 +70,47 @@ def test_chat_image_resource_is_read_only_for_exact_chat_turn_and_project(tmp_pa
     assert actual["pngBase64"]
 
 
+def test_chat_image_resource_accepts_owned_verified_runtime_frame(tmp_path):
+    import hashlib
+    from runtime_frame_resources import publish_verified_frames
+
+    project = tmp_path / "UnityProject"
+    project.mkdir()
+    job = "a" * 32
+    image_path = tmp_path / "runtime" / job / "000.png"
+    second_path = tmp_path / "runtime" / job / "001.png"
+    image_path.parent.mkdir(parents=True)
+    Image.new("RGB", (12, 8), (35, 80, 140)).save(image_path, format="PNG")
+    Image.new("RGB", (12, 8), (80, 35, 140)).save(second_path, format="PNG")
+    session_id, client_turn_id = "session-runtime-image", "turn-runtime-image"
+    registry = McpResourceRegistry(tmp_path / "registry")
+    context = registry.context.set(f"runtime:{session_id}")
+    partition = registry.project.set(str(project))
+    try:
+        frames = publish_verified_frames(registry, {
+            "schema": "vrcforge.runtime_observation.v1", "jobId": job, "avatarPath": "Avatar",
+            "coreIdentity": "captured-core", "status": "completed", "verified": True,
+            "readback": {"status": "completed"}, "width": 12, "height": 8,
+            "frames": [
+                {"imagePath": str(image_path), "sha256": hashlib.sha256(image_path.read_bytes()).hexdigest(),
+                 "sampleIndex": 0, "viewIndex": 0, "unityFrame": 10, "actualElapsedSeconds": 1.1},
+                {"imagePath": str(second_path), "sha256": hashlib.sha256(second_path.read_bytes()).hexdigest(),
+                 "sampleIndex": 1, "viewIndex": 0, "unityFrame": 20, "actualElapsedSeconds": 2.2},
+            ],
+        }, tmp_path / "runtime", {"schema": "target", "project": {"root": str(project)}})
+    finally:
+        registry.context.reset(context)
+        registry.project.reset(partition)
+    uri = frames[0]["resourceUri"]
+    chat = {"id": "runtime-chat", "sessionId": session_id, "projectPath": str(project), "items": [{
+        "type": "agent", "response": {"sessionId": session_id, "clientTurnId": client_turn_id,
+                                          "plan": {"reply": f"Review this frame: ![frame]({uri})"}},
+    }]}
+    result = read_chat_scene_image_resource(registry, uri=uri, session_id=session_id,
+        client_turn_id=client_turn_id, project_path=str(project), chat=chat)
+    assert result["uri"] == uri and result["pngBase64"]
+
+
 @pytest.mark.parametrize("change", ["other-turn", "other-session", "other-project", "uri-not-in-reply"])
 def test_chat_image_resource_rejects_nonmatching_chat_binding(tmp_path, change):
     project, registry, uri, session_id, client_turn_id, chat = _scene_resource(tmp_path)

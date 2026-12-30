@@ -3,13 +3,14 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
-from backend.compaction.completion_facts import RUNTIME_READ, completion, pinned_section
+from backend.compaction.completion_facts import DRIVER_SCAN, FACE_TRACKING_EFFECT, RUNTIME_READ, completion, pinned_section
 from backend.context.instructions import project_provider_history
 from context_compaction import MODEL_HANDOFF_PREFIX
 
 
 def test_only_current_host_milestone_replaces_the_matching_handoff_row():
-    current = completion("Avatar", "face_tracking", "completed", "2026-12-11T10:00:00+00:00", "read-manager", RUNTIME_READ)
+    current = completion("Avatar", "face_tracking", "completed", "2026-12-11T10:00:00+00:00", "read-manager",
+                         DRIVER_SCAN, evidence_stage=FACE_TRACKING_EFFECT)
     removed = completion("Avatar/Spare", "face_tracking", "invalidated", "2026-12-11T11:00:00+00:00", "spare-removed", RUNTIME_READ)
     note = "Original handoff narrative."
     handoff = {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + pinned_section([current, removed]) + note}

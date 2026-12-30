@@ -12,8 +12,6 @@ def _json(value):
 
 
 def _routing_state(row, prefix):
-    if row.keys() != {"role", "content"}:
-        return None
     try:
         state = json.loads(row["content"][len(prefix):])
     except ValueError:
@@ -110,13 +108,12 @@ def project_investigations(messages, context_prefix, state_prefix, handoff_prefi
             continue
         if not isinstance(payload, dict):
             continue
-        if payload.keys() - {"runtimeContextTurn", "investigationContext"} or payload.get("runtimeContextTurn"):
+        if payload.get("runtimeContextTurn") or payload.keys() & {"activeTodo", "questionTask", "skillPolicy"}:
             previous = {}
         if "investigationContext" not in payload:
             continue
         focus = payload["investigationContext"]
-        # Do not infer that new scope/version fields are independent of these entries.
-        if not isinstance(focus, dict) or focus.keys() - {*_LINKS, "recentResults"}:
+        if not isinstance(focus, dict) or "snapshotId" in focus:
             previous = {}
             continue
         serial += 1
@@ -126,7 +123,7 @@ def project_investigations(messages, context_prefix, state_prefix, handoff_prefi
         def project(field, value, path):
             # Compare the whole JSON before feedback projection strips visible quotes.
             # Preserve number types, source/version metadata and list order.
-            key = (field, _json(value))
+            key = (field, _json(value), _json(focus.get("version")))
             source = previous.get(key)
             if source:
                 current[key] = source

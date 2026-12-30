@@ -6,6 +6,7 @@ import pytest
 from agent_handoff_guidance import guidance_continuation
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
 from backend.context.budget import estimate_runtime_context_tokens
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from tests.test_compact_guidance_requests import _messages, _settle
 from tests.test_native_context_compaction import fixture, plan
 from tests.test_native_model_handoff import _request
@@ -34,10 +35,15 @@ def _read(state, planner, name, text, *, file="SKILL.md", activation=False):
             {"name": name, "file": file}, observation)
 
 
-def _compact(state, planner, model, turn):
+def _compact(state, planner, model, turn, *, with_media=False):
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Continue."})
     with planner.turn_scope.bind({}):
-        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
+        request = _request(planner, turn.snapshot())
+        tools = list(request.dispatch_catalog.routable_tools)
+        if with_media:
+            from native_request_composition import copy_native_request
+            request = copy_native_request(request, {"messages": request["messages"]})
+        planner.native_compaction.compact(request, turn, force=True, selected_tools=tools)
     assert turn.compaction.get("applied"), turn.compaction.get("failureClass")
     plan(planner, turn)
     messages = _messages(model.requests[-1])
@@ -105,16 +111,21 @@ def test_disabled_uninstalled_and_unread_mains_are_absent_at_commit(tmp_path):
 
 @pytest.mark.parametrize("limit", [16_000, 32_000, 258_000])
 def test_bounded_main_keeps_head_with_exact_file_coverage_and_reader(limit):
-    state, planner, model, turn = fixture(_NarrativeCompactor("Continue."), prior=False, limit=limit)
+    class Catalog:
+        def read(self, *args, **kwargs):
+            reader = PlannerTool("guide_reader", "Read a guide", "read/debug", "vrcforge_read_installed_skill")
+            return PlannerCatalogSnapshot(routable_tools=(reader,))
+
+    state, planner, model, turn = fixture(_NarrativeCompactor("Continue."), prior=False, limit=limit, catalog=Catalog())
     original = 'Start\n' + ('正文 "field"\n' * 3100) + 'Last line'
     planner._skill_mains = lambda keys: {("anchors", "1.2"): original}
     _read(state, planner, "anchors", original)
-    payload, _ = _compact(state, planner, model, turn)
+    payload, _ = _compact(state, planner, model, turn, with_media=limit == 32_000)
     block = payload["skillReattachment"]
     row, = block["deliveries"]
     assert 0 < row["end"] < len(original) == row["totalChars"] and row["start"] == 0
     assert row["text"] == original[:row["end"]] and row["truncated"]
-    assert row["read"] == {"tool": "vrcforge_read_installed_skill", "arguments": {"name": "anchors"}}
+    assert row["read"] == {"tool": "guide_reader", "arguments": {"name": "anchors"}}
     assert estimate_runtime_context_tokens(_json(block)) <= min(16_000, limit * 8 // 100)
     assert estimate_runtime_context_tokens(_json(row)) <= 5_000
     source, = payload["archivedGuidanceReads"]
@@ -134,9 +145,21 @@ def test_last_read_wins_across_deduplication_and_a_second_compact():
         payload, _ = _compact(state, planner, model, turn)
         block = payload["skillReattachment"]
         assert [row["name"] for row in block["deliveries"]] == ["first", "fourth", "third"]
+        assert block["omittedSkills"] == ["second"]
         assert all("truncated" not in row for row in block["deliveries"])
         assert estimate_runtime_context_tokens(_json(block)) <= 16_000
         assert {s["name"] for s in payload["archivedGuidanceReads"] if not s["bodyVisible"]} == {"second"}
+
+
+def test_omitted_large_skill_does_not_hide_a_later_short_one():
+    from backend.compaction.skill_reattachment import _attached_mains
+
+    files = {(name, "1"): "x" * length for name, length in (("short", 80), ("large", 4000), ("recent", 3200))}
+    sources = [{"name": name, "file": "SKILL.md", "version": version} for name, version in files]
+    block = _attached_mains(sources, lambda keys: files, 16_000, None)
+    assert block["omittedSkills"] == ["large"]
+    assert [row["name"] for row in block["deliveries"]] == ["recent", "short"]
+    assert estimate_runtime_context_tokens(_json(block)) <= 1280
 
 
 def test_untrusted_content_cannot_claim_a_frozen_delivery():

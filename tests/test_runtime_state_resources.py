@@ -90,6 +90,36 @@ def test_context_bound_state_page_links_survive_history_read(tmp_path, partition
     assert reopened.read(first["data"]["nextUri"])
 
 
+def test_reread_keeps_sampling_page_across_execution_target_shapes_and_rejects_changed_rows(tmp_path):
+    from runtime_state_resources import project_receipt
+
+    registry = McpResourceRegistry(tmp_path / "store")
+    raw = receipt()
+    first_target = {"schema": "vrcforge.execution_target.v1",
+                    "project": {"root": str(tmp_path), "projectId": "p1"},
+                    "editor": {"coreInstanceId": "editor-at-capture"}}
+    reread_target = {"namespace": "project-scoped-read", "project": {"root": str(tmp_path).swapcase()},
+                     "editor": {"coreInstanceId": "editor-at-reread", "processId": 999}}
+    first = project_receipt(registry, raw, first_target)
+    uri = first["frames"][0]["statesResourceUri"]
+    original_page = registry.read(uri)["contents"][0]["text"]
+    generation = registry.generation
+    repeated = project_receipt(registry, raw, reread_target)
+    assert repeated["frames"][0]["statesResourceUri"] == uri
+    assert registry.read(uri)["contents"][0]["text"] == original_page
+    assert registry.generation == generation
+
+    changed_project = {"project": {"projectId": "different-project", "root": str(tmp_path)}}
+    with pytest.raises(ValueError, match="identity changed"):
+        project_receipt(registry, raw, changed_project)
+
+    tampered = copy.deepcopy(raw)
+    tampered["frames"][0]["states"][0]["stateHash"] = "changed-after-capture"
+    with pytest.raises(ValueError, match="identity changed"):
+        project_receipt(registry, tampered, reread_target)
+    assert registry.read(uri)["contents"][0]["text"] == original_page
+
+
 def test_byte_bound_offsets_unknown_drift_and_restart(tmp_path):
     from runtime_state_resources import project_receipt
     registry=McpResourceRegistry(tmp_path/"store")
@@ -194,10 +224,25 @@ def test_public_mode_schema_and_prepare_do_not_forward_projection_to_core(tmp_pa
             assert "default" not in schema and domain.state_detail({}) == "resource"
         else:
             assert schema["default"] == "resource"
+    assert domain.state_detail({"detailPage": 1}) == "inline"
+    assert domain.state_detail({"detailPage": 1, "stateDetail": "resource"}) == "inline"
     selection = tools["vrcforge_get_runtime_observation"]["inputSchema"]["properties"]["stateSelection"]
     assert selection["type"] == "object" and selection["required"] == ["layerName"]
     assert selection["additionalProperties"] is False
     assert selection["properties"]["layerName"]["maxLength"] == 128
+
+
+def test_detail_page_continuation_preserves_core_inline_mode_and_source_receipt(monkeypatch, tmp_path):
+    raw = {"schema": "vrcforge.runtime_observation.v1", "status": "pending", "ok": True, "frames": [],
+           "nextRequest": {"tool": "vrcforge_get_runtime_observation", "arguments": {
+               "jobId": "a" * 32, "avatarPath": "Root/Avatar", "detailPage": 2, "stateDetail": "inline"}}}
+    before = copy.deepcopy(raw)
+    monkeypatch.setattr(observation, "runtime_observation_status_raw", lambda _: raw)
+    projected = observation.runtime_observation_status_sync({"jobId": "a" * 32, "avatarPath": "Root/Avatar",
+        "projectPath": str(tmp_path), "detailPage": 1, "stateDetail": "resource"})
+    assert raw == before
+    assert projected["nextRequest"]["arguments"]["detailPage"] == 2
+    assert projected["nextRequest"]["arguments"]["stateDetail"] == "inline"
 
 
 def test_actual_798_inline_layer_selection_keeps_source_receipt_and_selects_one_row(tmp_path):

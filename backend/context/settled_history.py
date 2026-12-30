@@ -5,6 +5,8 @@ import json
 
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from backend.common.values import ensure_dict
+from backend.compaction.batch_history import host_batch
+from backend.context.observations import OPEN_OBSERVATION_STATUSES
 from backend.context.tool_history import shorten_receipt
 from responses_native_protocol import public_assistant_messages
 
@@ -23,23 +25,30 @@ def _schema(value):
     return value
 
 
+def _unsettled(row):
+    """Keep failed or open work, interaction and recovery controls in full."""
+    for status in (row.get("status", ""), row.get("resultStatus", "")):
+        if not isinstance(status, str) or status.strip().casefold() in OPEN_OBSERVATION_STATUSES:
+            return True
+    return (row.get("ok") is False or row.get("success") is False or row.get("completionKnown") is False
+            or any(row.get(key) for key in ("isError", "error", "errorCode", "nextAction", "interrupted",
+                                            "pending", "pendingInteraction", "ownsInteraction", "completionPending",
+                                            "checkpointRecoveryRequired", "temporaryCleanupRequired")))
+
+
 def _summary(item):
     """Return a receipt index only for fully settled actions with an original to read."""
     receipt = ensure_dict(item.get("handoffReceipt"))
     outcome = ensure_dict(item.get("outcome"))
     if (not item.get("actionId") or not item.get("runtimeTool") or not item.get("summary")
-            or not isinstance(item.get("observation"), str) or item.get("isError")
+            or not isinstance(item.get("observation"), str) or not (item.get("status") or outcome.get("status"))
             or item.get("skillReadLoads") or item.get("installedSkillRead") or item.get("skillActivationSource")
-            or item.get("ownsInteraction") or item.get("runtimeTool") in {
+            or item.get("runtimeTool") in {
                 "vrcforge_ask_user", "vrcforge_call_user", "vrcforge_read_installed_skill"}
+            # A delivered page can be complete while its source has more data.
+            or (outcome.get("status") == "truncated" and not (receipt.get("resultRef") or item.get("observationRead")))
             or (item.get("observationTruncated") and not item.get("observationRead"))
-            or receipt.get("nextAction") or receipt.get("interrupted") or receipt.get("errorCode")
-            or outcome.get("checkpointRecoveryRequired") or outcome.get("temporaryCleanupRequired")):
-        return None
-    if (item.get("kind"), item.get("status"), outcome.get("status")) not in {
-        ("skill", "executed", "ok"), ("write", "done", "done"), ("shell", "done", "done"),
-        ("shell", "executed", "ok"),
-    }:
+            or any(map(_unsettled, (item, outcome, receipt, ensure_dict(receipt.get("jobStatusReceipt")))))):
         return None
     # The live directory and authorization are independent of historical schemas.
     # Keep actual results, rather than authorizing a new call from old evidence.
@@ -49,7 +58,7 @@ def _summary(item):
     }}
     if item.get("loadedToolDefinitions"):
         result["historicalSchemasWithoutDescriptions"] = _schema(item["loadedToolDefinitions"])
-    if result["status"] == outcome["status"]:
+    if "status" in result and result["status"] == outcome.get("status"):
         del result["status"]
     result.update({k: v for k, v in receipt.items()
                    if k not in {"resultRef", "resultPage"} and k not in result and outcome.get(k) != v})
@@ -70,19 +79,11 @@ def _events(calls, rows):
         except (ValueError, TypeError, KeyError):
             return None
         observations = result.get("observations")
-        batch = ensure_dict(result.get("batch"))
-        if (not isinstance(observations, list) or batch.get("notExecuted")
-                or batch.get("stopped") or (len(observations) > 1 and not batch)
-                or result.get("terminal") or result.keys() - {"observations", "batch", "actionId", "status"}):
-            return None
-        # A terminal failure is kept in full, along with the arguments that
-        # produced it. Outstanding approvals and uncertain writes stay native.
-        if not batch and (result.get("status") == "not_executed" or (
-                observations and ensure_dict(ensure_dict(observations[0]).get("outcome")).get("status")
-                in {"failed", "not_executed", "truncated", "empty", "incomplete"})):
-            events.append({"callId": call["id"], "function": call["function"], **result})
-            continue
-        if not observations:
+        batch = host_batch(result)
+        if (not isinstance(observations, list) or not observations or _unsettled(result)
+                or batch.get("notExecuted") or batch.get("stopped") or batch.get("blockedInputs")
+                or (not batch and (len(observations) > 1 or ensure_dict(call.get("function")).get("name") == "call_batch"))
+                or result.get("terminal")):
             return None
         summaries = []
         for item in observations:
@@ -130,8 +131,6 @@ def _buckets(messages, positions, work_budget, measure):
 def _share_evidence(events, sources):
     """Index only complete, identical facts in earlier successes of this request."""
     for event in events:
-        if "function" in event:  # exact failure transcripts
-            continue
         for item in event["observations"]:
             facts = {k: item[k] for k in ("summary", "readback", "readbackEvidence") if k in item}
             encoded = _json(facts)

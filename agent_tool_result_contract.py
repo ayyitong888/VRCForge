@@ -64,6 +64,8 @@ TERMINAL_JOB_STATUSES = _FAILED_STATUSES | _SUCCESSFUL_EXECUTION_STATUSES | {
     "partial", "incomplete", "rolled_back",
 }
 _UNSUCCESSFUL_JOB_STATUSES = {"expired", "not_found", "not_started"}
+UNSETTLED_RESULT_STATUSES = (_FAILED_STATUSES | _NEEDS_ACTION_STATUSES | _TOP_LEVEL_PENDING_STATUSES
+                             | INCOMPLETE_OPERATION_STATES | _UNSUCCESSFUL_JOB_STATUSES)
 _CARRIER_KEYS = (
     "structuredContent",
     "result",

@@ -15,6 +15,7 @@ from credential_redaction import redact_credential_text
 from outfit_package_inspector import ARCHIVE_CURSOR_PATTERN, INSPECTION_SCHEMA
 from agent_handoff_legacy_receipt import legacy_write_receipt_fields
 from backend.compaction.batch_history import iter_history
+from backend.compaction.completion_facts import compact_facts
 from backend.compaction.scene_receipt_facts import visibility_notice
 from backend.compaction.operation_sources import (
     archive_scopes, current_operations, cursor_scope, operation_key, settled_receipts,
@@ -185,6 +186,7 @@ def native_handoff_receipt_fields(step):
         "resultRef": result_ref if _is_result_ref(result_ref) else None,
     }
     return {**{key: value for key, value in fields.items() if isinstance(value, str) and value.strip()},
+            **({"capabilityFacts": compact_facts(step["capabilityFacts"])} if step.get("capabilityFacts") else {}),
             **({"nextAction": structured_action} if structured_action else {}),
             **({"jobStatusReceipt": step["jobStatusReceipt"]} if step.get("jobStatusReceipt") else {}),
             **({"resultPage": result_page} if result_page else {}),

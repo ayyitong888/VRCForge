@@ -418,7 +418,7 @@ class NativeBudget:
             if not narrative:
                 continuation.pop("recentUserExchange", None)
             elif continuation.get("archivedGuidanceReads") or result.get("archivedGuidanceReads"):
-                continuation.update(boundary_guidance(continuation, result, [*retained_tail, *current_context],
+                continuation.update(boundary_guidance(request, selected_tools, continuation, result, [*retained_tail, *current_context],
                                                       self.skill_mains, guard["contextLimit"] or self.work_context_budget))
             if continuation:
                 blocks["tailObservations"] = [native_runtime_observation(

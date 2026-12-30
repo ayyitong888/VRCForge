@@ -65,6 +65,52 @@ def test_under_pressure_retire_only_closed_pairs_with_an_exact_recovery_key():
     assert len(full) == len(raw)
 
 
+def test_extra_metadata_and_new_settled_statuses_do_not_block_retirement():
+    raw = example()
+    for i, changes in enumerate(({}, {"status": "running"}, {"isError": True}, {"ownsInteraction": True},
+                                 {"outcome": {"status": "success", "temporaryCleanupRequired": True}},
+                                 {"handoffReceipt": {"nextAction": "poll"}}, {"completionKnown": False},
+                                 {"pendingInteraction": {"id": "decision"}})):
+        row = raw[2 + 2 * i]
+        item = json.loads(row["content"])["observations"][0]
+        item.pop("skillReadLoads", None)
+        item.update(kind="inspection", status="completed", outcome={"status": "verified"})
+        item.update(changes)
+        row["content"] = json.dumps({"observations": [item], "trace": {"ordinal": i}})
+    sent = project(raw)
+    assert raw[2] not in sent
+    assert all(raw[2 + 2 * i] in sent for i in range(1, 8))
+    first = json.loads(sent[1]["content"][len(PREFIX):])["priorToolEvents"][0]
+    assert first["observations"][0]["outcome"]["status"] == "verified"
+
+
+def test_delivered_page_with_a_read_pointer_keeps_truncation_evidence_and_does_not_strand_siblings():
+    raw = example()
+    for i in (0, 4):
+        row = raw[2 + i * 2]
+        item = json.loads(row["content"])["observations"][0]
+        item.update(kind="skill", status="executed", outcome={"status": "truncated"},
+                    handoffReceipt={"resultRef": "r1"} if i == 0 else {})
+        row["content"] = json.dumps({"observations": [item]})
+    sent = project(raw)
+    first = json.loads(sent[1]["content"][len(PREFIX):])["priorToolEvents"][0]["observations"][0]
+    assert first["outcome"]["status"] == "truncated"
+    assert raw[10] in sent
+
+
+def test_successful_dispatch_does_not_retire_a_pending_or_failed_job():
+    raw = example()
+    for i, receipt in enumerate(({"resultStatus": "pending"}, {"jobStatusReceipt": {"status": "unconfirmed"}},
+                                 {"jobStatusReceipt": {"status": "failed"}}, {"resultStatus": "completed"})):
+        row = raw[2 + i * 2]
+        item = json.loads(raw[12]["content"])["observations"][0]
+        item.update(actionId=f"job-{i}", handoffReceipt=receipt)
+        row["content"] = json.dumps({"observations": [item]})
+    sent = project(raw)
+    assert all(row in sent for row in raw[2:8:2])
+    assert raw[8] not in sent
+
+
 def test_orphan_and_multiple_calls_are_never_split():
     raw = example()
     raw[1]["tool_calls"].append({"id": "orphan", "type": "function", "function": {"name": "read", "arguments": "{}"}})

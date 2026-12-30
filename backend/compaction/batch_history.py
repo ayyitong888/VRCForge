@@ -12,6 +12,20 @@ def _id(value):
     return value if isinstance(value, str) and value.strip() else ""
 
 
+def host_batch(receipt):
+    """Recognize the host's child envelope even when the parent call is outside the history."""
+    batch = ensure_dict(receipt.get("batch"))
+    count, skipped = batch.get("count"), batch.get("notExecuted")
+    observations = receipt.get("observations")
+    if (type(count) is not int or count <= 0 or not isinstance(skipped, list)
+            or not all(map(_id, skipped)) or not isinstance(observations, list)):
+        return {}
+    children = set(skipped)
+    for _, single, group in _selectors(observations):
+        children.update(group or ([single] if single else []))
+    return batch if len(children) == count else {}
+
+
 def history_key(call_id, step_id="", step_ids=()):
     """Keep a grouped write distinct from a single step, even with one writer."""
     group = tuple(step_ids) if isinstance(step_ids, (list, tuple)) and all(map(_id, step_ids)) else ()
@@ -112,11 +126,13 @@ def _rows(call_id, owner, call, content, canonical):
     envelope = history_object(fn.get("arguments"))
     pending = content is None
     receipt = content or {}
-    batch = name == "call_batch" or "batch" in receipt
+    batch = name == "call_batch" or (not name and bool(host_batch(receipt)))
     steps = _step_index(envelope or {}) if name == "call_batch" else {}
-    skipped = ensure_dict(receipt.get("batch")).get("notExecuted")
+    skipped = ensure_dict(receipt.get("batch")).get("notExecuted") if batch else None
     omitted = dict.fromkeys(item for item in skipped if _id(item)) if isinstance(skipped, list) else {}
     rows = list(_selectors(receipt.get("observations")))
+    if not batch:
+        rows = [(row, "", ()) for row, _, _ in rows]
     # A repeated ID, including overlap with a grouped write, has no unique receipt.
     counts = Counter(key for _, single, group in rows for key in (single, *group) if key)
     if pending:
@@ -132,7 +148,7 @@ def _rows(call_id, owner, call, content, canonical):
         matched = ()
         targets = ()
         arguments = None
-        if batch or keys:
+        if batch:
             if keys and not (single and group) and all(counts[key] <= 1 and steps.get(key) for key in keys):
                 position = min(steps[key][0] for key in keys)
                 matched = tuple(steps[key][1] for key in keys)
@@ -154,7 +170,7 @@ def _rows(call_id, owner, call, content, canonical):
             call_id=call_id, request_order=(*owner, position), call=call, envelope=envelope or {},
             receipt=receipt, observation=observation, step_id=single, step_ids=group, request_steps=matched,
             tools=tuple(names), arguments=arguments, pending=pending, not_executed=not_executed,
-            batch=batch or bool(keys),
+            batch=batch,
         )
 
 

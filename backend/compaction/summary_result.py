@@ -62,10 +62,15 @@ def narrative_response(result: Any, *, select_memory: bool) -> tuple[str, list[A
     for _ in range(2):
         if isinstance(envelope, str):
             break
-        if "action" in envelope and envelope["action"] != "reply":
+        if envelope.get("truncated") or envelope.get("finish_reason") == "length":
+            raise IncompleteSummary("output_truncated")
+        if envelope.get("finish_reason", "stop") != "stop":
+            raise IncompleteSummary("unexpected_finish_reason")
+        if (envelope.get("action", "reply") != "reply" or envelope.get("actions")
+                or envelope.get("tool_calls") or envelope.get("toolCalls")):
             raise ValueError("schema_error")
         reply = envelope.get("reply")
-        if reply is None and set(envelope) <= {"handoff", "memoryCandidates", "supersededSourceIds", "guidanceNeed"}:
+        if reply is None:
             reply = envelope.get("handoff")
         if not isinstance(reply, str):
             raise ValueError("schema_error")

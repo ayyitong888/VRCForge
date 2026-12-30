@@ -65,6 +65,15 @@ def test_incomplete_model_output_does_not_validate_source_page(mode, body, reaso
         assert not result["ok"] and result["summary"] == ""
 
 
+def test_completed_handoff_accepts_extra_metadata_without_accepting_actions_or_truncation():
+    result = _compact((json.dumps({"handoff": "A is done.", "modelNote": {"revision": 2}}), "stop"))
+    assert result["ok"] and result["summary"] == "A is done."
+    for control in ({"action": "enter_execution"}, {"tool_calls": [{"name": "write"}]},
+                    {"truncated": True}, {"finish_reason": "tool_calls"}):
+        result = _compact((json.dumps({"handoff": "Keep going.", **control}), "stop"))
+        assert not result["ok"] and not result["summary"]
+
+
 @pytest.mark.parametrize("body", [
     ACTION, '{"action":"call_tool","reply":"not a handoff"}', '{"reply":"unfinished',
     '```json\n' + ACTION + '\n```', '{"reply":' + json.dumps(ACTION) + '}',

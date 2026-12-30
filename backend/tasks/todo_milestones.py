@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from agent_progress_evidence import investigation_refs
+from backend.compaction.completion_facts import tracking_stage_supported
 from backend.tasks import todo_pointer
 
 
@@ -20,7 +21,7 @@ def cited_refs(values: Mapping[str, Any]) -> set[str]:
 
 
 def _fact(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, Mapping) or value.get("kind") != "completion":
+    if not isinstance(value, Mapping) or value.get("kind") != "completion" or not tracking_stage_supported(value):
         return None
     capability, status = value.get("capability"), value.get("status")
     receipt_id, source, observed_at = value.get("receiptId"), value.get("source"), value.get("observedAt")

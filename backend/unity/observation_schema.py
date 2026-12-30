@@ -18,14 +18,16 @@ OBSERVATION_SCHEMA = {
         "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"},
         "durationSeconds": {"type": "number", "minimum": 0.1, "maximum": 10},
         "frameCount": {"type": "integer", "description": "Required for timed sampling (2–32). Omit with stateBatch. The initial write and each parameter step are sampled once regardless of this value."},
-        "width": {"type": "integer", "minimum": 128, "maximum": 2048}, "height": {"type": "integer", "minimum": 128, "maximum": 2048},
+        "width": {"type": "integer", "minimum": 128, "maximum": 2048, "default": 512}, "height": {"type": "integer", "minimum": 128, "maximum": 2048, "default": 768},
+        "settleDelaySeconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 10, "default": 1.1,
+                               "description": "Only for stateBatch.states: optional earliest spacing between generated state writes. Core paired samples still wait at least 1.1 seconds; task durations include a scheduling margin."},
         **_OBSERVATION_VIEW,
         "stateBatch": {
             "type": "object", "additionalProperties": False,
             "description": "Use states for independent GM switches with paired samples and automatic capacity splitting. Otherwise opt in to an initial baseline and one evaluated sample per trigger, including each parameterStep in order. Step times are earliest offsets, not a fixed cadence. Each sample includes the primary view and every additional view at the same resolution. Budget including baseline: 33 PNGs and 24 MiB raw. Restores touched GM parameters on finish or cancellation while still bound. Check stability, omissions, actual values and restoration separately.",
             "properties": {
                 "states": {"type": "array", "minItems": 1,
-                    "description": "Ordered independent GM settings, restored between tasks. Omit top-level value, parameterName, frameCount, durationSeconds and parameterSteps. Omit all camera fields for automatic full/upper/lower at 960x1280 by default. Up to eight tasks per Play request.",
+                    "description": "Ordered independent GM settings, restored between tasks. Omit top-level value, parameterName, frameCount, durationSeconds and parameterSteps. Omit all camera fields for automatic full/upper/lower at 512x768 by default. settleDelaySeconds defaults to 1.1 and sets earliest spacing between generated writes; Core paired samples still wait at least 1.1 seconds. Up to eight tasks per Play request.",
                     "items": {"type": "object", "additionalProperties": False, "required": ["parameterName", "value"],
                               "properties": {"parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"}}}},
                 "additionalViews": {"type": "array", "items": {"type": "object", "additionalProperties": False,

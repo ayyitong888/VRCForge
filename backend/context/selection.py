@@ -33,13 +33,13 @@ def batch_dispatcher(single):
                            "tool": fields["tool"], "arguments": fields["arguments"]}}
     return tool_contracts.PlannerTool(
         "call_batch",
-        "When to use: prefer one flat list for two or more decided operations. Use exact directory or availableToolNames entries. "
-        "Independent reads may overlap. Put reads first, then supported reversible writes in one serial, approved, checkpointed group. "
-        "Each step needs its own authority. Use a unique id to pass an earlier result field directly by JSON Pointer. "
+        "When to use: batch two or more decided operations. Put read-only operations first. Only explicit vrcforge_execute_transaction calls can form a final write group. "
+        "Use exact directory or availableToolNames entries. Independent reads may overlap. Each transaction step needs its own authority. "
+        "Use a unique id to pass an earlier read result field directly by JSON Pointer. Independent top-level calls in one response are dispatched serially. "
         'Example (replace placeholders): {"steps":[{"id":"s","tool":"<A>","arguments":{}},'
         '{"tool":"<B>","arguments":{"<input>":{"$from":"s","pointer":"/x"}}}]}. '
-        "When NOT to use: one action, a new decision, session controls, arbitrary code or nested dispatch. "
-        "Negative example: never batch a write before the user chooses its target.",
+        "When NOT to use: one action, a new decision, high-level composite writes, session controls, arbitrary code or nested dispatch. "
+        "Negative example: do not put vrcforge_manage_wardrobe or a session control inside the batch; make it a separate top-level call.",
         "runtime/dispatch", effect=ToolEffect.SESSION,
         input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
                       "properties": {"steps": {"type": "array", "minItems": 1, "items": step},

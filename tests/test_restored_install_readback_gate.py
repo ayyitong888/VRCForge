@@ -5,7 +5,7 @@ import pytest
 from agent_runtime_native_turn import NativeRuntimeTurn
 from backend.agent.planner import RuntimePlannerService
 from backend.agent.todo_gate_hooks import attach_install_history, pre_write_pointer_decision
-from backend.compaction.completion_facts import RUNTIME_READ
+from backend.compaction.completion_facts import DRIVER_SCAN, FACE_TRACKING_EFFECT, RUNTIME_READ
 from backend.host import composition
 from tests.app_turn_fixture import bind_tool_blocks
 from tests.test_approval_execution_target_reference_preparation import import_gateway
@@ -31,7 +31,7 @@ def _outfit(path=SOURCE):
 def _ft(status="completed"):
     return {"kind": "completion", "target": "Avatar", "property": "capability:face_tracking",
             "capability": "face_tracking", "status": status, "observedAt": "2026-10-01T01:00:00Z",
-            "source": RUNTIME_READ, "receiptId": "ft-1"}
+            "source": DRIVER_SCAN, "evidenceStage": FACE_TRACKING_EFFECT, "receiptId": "ft-1"}
 
 
 class _Progress:
@@ -92,6 +92,12 @@ def test_ft_history_identifies_only_the_confirmed_avatar(tool):
 ])
 def test_history_only_reports_matching_verified_receipts(tool, arguments, facts):
     assert _observed(tool, arguments, facts) == "Original result."
+
+
+def test_legacy_handoff_without_tracking_effect_does_not_announce_a_verified_install():
+    old = {**_ft(), "source": RUNTIME_READ}
+    old.pop("evidenceStage")
+    assert _observed(INSTALL, {"avatarPath": "Avatar"}, [old]) == "Original result."
 
 
 def test_other_avatar_does_not_load_todos_or_session_history(monkeypatch):

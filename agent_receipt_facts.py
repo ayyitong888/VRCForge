@@ -9,7 +9,7 @@ import posixpath
 from typing import Any, Mapping, Sequence
 
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, readback_error
-from backend.compaction.completion_facts import RUNTIME_READ, capability_state, completion
+from backend.compaction.completion_facts import TRACKING_READS, face_tracking_receipt_facts, receipt_milestones
 
 
 PACKAGE_TOOLS = frozenset({
@@ -265,37 +265,23 @@ def verified_import_sources(step):
     return _import_sources(data, step.get("_importSource"))
 
 
-def _capabilities(step, data, receipt_id):
-    if step.get("tool") != RUNTIME_READ:
-        return
-    if data.get("ok") is True and data.get("isPlayMode") is True:
-        for manager in _rows(data.get("managers")):
-            avatar = manager.get("avatarPath")
-            if _label(avatar) and (state := capability_state(manager)):
-                yield completion(_hierarchy_path(avatar), "face_tracking", state,
-                                 step.get("harnessObservedAt"), receipt_id, RUNTIME_READ)
-    # The runtime preserved the scoped readback before a large result was paged.
-    for row in _rows(step.get("capabilityFacts")):
-        if row.get("source") == RUNTIME_READ and row.get("capability") == "face_tracking":
-            yield completion(row.get("target"), row["capability"], row.get("status"),
-                             row.get("observedAt"), receipt_id, RUNTIME_READ)
-
-
 def extract_receipt_facts(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Keep the latest confirmed value for each exact target and property."""
     facts: dict[tuple[str, str], dict[str, Any]] = {}
+    tracking_reads = []
     for step in steps:
         receipt_id = step.get("receiptId") or step.get("actionId")
         tool = step.get("tool")
         if not isinstance(receipt_id, str) or not receipt_id or not isinstance(tool, str):
             continue
         outcome, data = _settled(step, tool)
-        if data or outcome:
-            for fact in _capabilities(step, data, receipt_id):
-                if fact:
-                    facts[fact["target"], fact["property"]] = fact
         if not data and not outcome:
             continue
+        if tool in TRACKING_READS:
+            if data.get("ok") is True:
+                tracking_reads.append((tool, receipt_id, step.get("harnessObservedAt"), data))
+            for fact in receipt_milestones(step):
+                facts[fact["target"], fact["property"]] = fact
         verified = (data.get("verified") is True or data.get("readbackVerified") is True
                     or _mapping(outcome.get("verification")).get("state") == "passed")
         for path in _paths(tool, data, step.get("installedPackageSources")):
@@ -316,4 +302,7 @@ def extract_receipt_facts(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, 
             key = recipe["target"], recipe["property"]
             facts.pop(key, None)
             facts[key] = {**recipe, "receiptId": receipt_id}
+    for fact in face_tracking_receipt_facts(tracking_reads):
+        if fact:
+            facts[fact["target"], fact["property"]] = fact
     return list(facts.values())

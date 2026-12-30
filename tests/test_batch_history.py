@@ -111,6 +111,34 @@ def test_mixed_parent_order_pending_and_group_ownership_in_decoded_history():
     assert [r.request_order for r in (pending, read, group)] == [(1, 0, -1), (1, 1, 0), (1, 1, 1)]
 
 
+@pytest.mark.parametrize("metadata", [True, "raw", {"index": 3}, {"count": 1},
+                                      {"count": True, "notExecuted": []}, {"count": 1, "notExecuted": []}])
+def test_ordinary_batch_metadata_does_not_take_ownership_of_a_single_call(metadata):
+    from backend.compaction.batch_history import iter_history
+
+    call = {"id": "one", "function": {"name": "read", "arguments": '{"frame":7}'}}
+    result = {"batch": metadata, "observations": [{"stepId": "job-step", "status": "ok"}]}
+    row, = iter_history([{"role": "assistant", "tool_calls": [call]},
+                         {"role": "tool", "tool_call_id": "one", "content": json.dumps(result)}])
+    assert not row.batch and not row.step_id and row.arguments == {"frame": 7} and row.tools == ("read",)
+
+
+def test_orphaned_host_batch_retains_only_its_explicit_selectors():
+    from backend.compaction.batch_history import iter_history
+
+    _, result = _batch([_step("left"), _step("right")], [{"stepId": "1", "status": "ok"}], ["2"])
+    first, second = iter_history([result])
+    assert first.batch and first.step_id == "1" and second.step_id == "2" and second.not_executed
+
+
+def test_count_without_matching_child_ownership_is_not_a_host_batch():
+    from backend.compaction.batch_history import host_batch
+
+    metadata = {"count": 2, "notExecuted": []}
+    assert not host_batch({"batch": metadata, "observations": [{"stepId": "only-one"}]})
+    assert not host_batch({"batch": metadata, "observations": [{"status": "ok"}, {"status": "ok"}]})
+
+
 def test_duplicate_observations_cannot_claim_one_step_twice():
     from backend.compaction.batch_history import iter_history
 

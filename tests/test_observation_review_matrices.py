@@ -44,7 +44,7 @@ def observation_run(*, protruding=(), missing_region=(), read_tasks=(0, 1), bad_
                   "coverageComplete": True, "taskIndex": task_index, "taskCount": 2,
                   "taskReceipts": receipts, "frames": frames,
                   "restoration": [{"parameterName": "Wardrobe", "initialValue": 0, "actualValue": 0, "restored": True}],
-                  "outfitClipping": {"confirm_settled_target_first": [1], "diagnostic_only": [0]}}
+                  "settledSampleIndices": [1]}
         steps.append({"tool": "vrcforge_get_runtime_observation", "actionId": f"read-{task_index}",
                       "result": result, "modelSeenCaptureIds": [f"{job}:{index}" for index in range(4)]})
     return steps
@@ -124,7 +124,7 @@ def test_invalid_measurements_cannot_contribute_confirmed_findings(invalid):
     steps = observation_run(protruding=("lower",))
     result = steps[-1]["result"]
     if invalid == "identity":
-        result["avatarInstanceId"] += 1
+        result["coreIdentity"] = "different-core"
     elif invalid == "task":
         result["taskReceipts"][1]["jobId"] = ROOT
     elif invalid == "state":
@@ -132,10 +132,19 @@ def test_invalid_measurements_cannot_contribute_confirmed_findings(invalid):
     elif invalid == "unverified":
         result["verified"] = False
     elif invalid == "transient":
-        result["outfitClipping"]["diagnostic_only"].append(1)
+        result["settledSampleIndices"] = []
     else:
         result["frames"][-1]["parameters"][0]["actual"] = 8
     assert not any(group["confirmedFindings"] for group in observation_evidence(steps))
+
+
+def test_read_time_animator_instance_change_does_not_erase_bound_sample_evidence():
+    steps = observation_run(protruding=("lower",))
+    result = steps[-1]["result"]
+    result["animatorInstanceId"] = 0
+    group, = observation_evidence(steps)
+    assert group["identityVerified"] is True
+    assert group["confirmedFindings"][0]["region"] == "lower"
 
 
 def test_undersampling_and_empty_mesh_region_reduce_coverage_but_keep_confirmed_fact():
@@ -179,7 +188,7 @@ def test_projected_receipt_preserves_pair_finding_when_global_coverage_is_incomp
             "taskReceipts": task_receipts, "stateBatch": {"stateIndices": [0], "viewIndices": [0]}, "frames": frames,
             "restoration": [{"parameterName": "Wardrobe", "initialValue": 0, "actualValue": 0, "restored": True}]}
         projected = project_receipt(None, receipt, {}, state_detail="inline")
-        assert projected["outfitClipping"]["confirm_settled_target_first"] == [1]
+        assert projected["settledSampleIndices"] == [1]
         steps.append({"tool": "vrcforge_get_runtime_observation", "result": projected,
                       "modelSeenCaptureIds": [f"{job}:{index}" for index in range(3)]})
     group, = observation_evidence(steps)

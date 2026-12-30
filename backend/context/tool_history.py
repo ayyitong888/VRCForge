@@ -4,6 +4,7 @@ import json
 
 from agent_tool_result_reader import TOOL_NAME
 from backend.common.values import ensure_dict
+from backend.compaction.batch_history import host_batch
 
 
 def shorten_receipt(row):
@@ -17,7 +18,7 @@ def shorten_receipt(row):
     items = ensure_dict(result).get("observations")
     if not isinstance(items, list) or not items:
         return None
-    batch = ensure_dict(result.get("batch"))
+    batch = host_batch(result)
     if batch.get("stopped") or batch.get("notExecuted") or (len(items) > 1 and not batch):
         return None
     changed = False
@@ -127,7 +128,7 @@ def project_tool_history(messages, budget, measure):
     # Savings count only removable bodies, not the entire request. With the
     # default budget each prefix change must recover at least 32k tokens.
     batch_tokens = max(1, budget // 4)
-    if sum(len(row["content"]) for row in messages
+    if sum(measure(row["content"]) for row in messages
            if row.get("role") == "tool" and isinstance(row.get("content"), str)) < 2 * batch_tokens:
         return messages, 0
     calls = [i for i, row in enumerate(messages) if row.get("role") == "assistant" and row.get("tool_calls")]

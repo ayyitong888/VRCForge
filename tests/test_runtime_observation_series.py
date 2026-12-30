@@ -33,7 +33,7 @@ def test_execution_schema_directory_and_one_approved_command(tmp_path):
     [(command, claimed)] = gateway._write_handlers[name].approved_execution_plan_builder(prepared)
     assert command == "vrc_start_runtime_observation"
     assert claimed["observationTasks"] == preview["request"]["observationTasks"]
-    assert (claimed["width"], claimed["height"]) == (960, 1280)
+    assert (claimed["width"], claimed["height"]) == (512, 768)
 
 
 @pytest.mark.parametrize("n,width,height,count", [(4,512,768,2), (4,960,1280,6), (10,128,128,2)])
@@ -65,6 +65,30 @@ def test_manual_views_and_separate_parameter_baselines(tmp_path):
     assert request["stateBatch"]["additionalViews"] == [view]
 
 
+def test_four_states_three_simultaneous_views_fit_in_one_play_with_dynamic_durations(tmp_path):
+    values = {"avatarPath": "Root/Avatar", "stateBatch": {"states": [
+        {"parameterName": "MilltinaOutfit", "value": value} for value in (1, 2, 3, 0)]}}
+    request = domain.prepare_request(values, tmp_path)
+    tasks = [request, *request["observationTasks"]]
+    assert len(tasks) <= 8
+    assert all((task["width"], task["height"]) == (512, 768) for task in tasks)
+    assert len(tasks) == 2
+    assert [task["stateBatch"]["stateIndices"] for task in tasks] == [[0, 1, 2], [3]]
+    assert all(task["stateBatch"]["viewIndices"] == [0, 1, 2] for task in tasks)
+    assert [task["durationSeconds"] for task in tasks] == [4.05, 1.35]
+    assert [step["timeSeconds"] for step in tasks[0]["parameterSteps"]] == [1.1, 2.2]
+
+
+def test_state_batch_custom_earliest_delay_respects_core_fixed_pair_delay(tmp_path):
+    request = domain.prepare_request(series(3, settleDelaySeconds=.7), tmp_path)
+    assert [step["timeSeconds"] for step in request["parameterSteps"]] == [.7, 1.4]
+    assert request["durationSeconds"] == 4.05
+    slower = domain.prepare_request(series(3, settleDelaySeconds=2.0), tmp_path)
+    assert [step["timeSeconds"] for step in slower["parameterSteps"]] == [2.0, 4.0]
+    assert slower["durationSeconds"] == 5.35
+    assert domain.prepare_request(series(1, settleDelaySeconds=10), tmp_path)["durationSeconds"] == 1.35
+
+
 def test_reject_unrepresentable_inputs_before_any_write(tmp_path):
     for values in (series(0), series(1, width=2048, height=2048), series(1, frameCount=2),
                    series(1, observationTasks=[]), series(1, cameraPosition=args()["cameraPosition"]),
@@ -79,7 +103,7 @@ def test_status_publishes_verified_pairs_with_next_task_and_diagnostic_roles(tmp
     from PIL import Image
     from mcp_resource_registry import McpResourceRegistry
 
-    request = domain.prepare_request(series(1), tmp_path)
+    request = domain.prepare_request(series(1, width=960, height=1280), tmp_path)
     tasks = [request, *request["observationTasks"]]
     assert len(tasks) == 2
     receipts = [dict(taskIndex=i, status="completed", jobId=t["jobId"],
@@ -123,15 +147,41 @@ def test_status_publishes_verified_pairs_with_next_task_and_diagnostic_roles(tmp
                                                               projectPath=str(tmp_path)))
     assert result["nextTaskRequest"]["arguments"]["jobId"] == tasks[1]["jobId"]
     assert result["coverageComplete"] is True and result["coverageScope"] == "current_task_only"
-    assert result["outfitClipping"] == dict(diagnostic_only=[-1,0], confirm_settled_target_first=[1])
+    assert result["settledSampleIndices"] == [1]
+    assert "outfitClipping" not in result
     assert len({image["resourceUri"] for image in domain.frame_images(result["frames"])}) == 6
     assert all(frame["statesResourceUri"] for frame in result["frames"])
     from backend.unity.observation_series import review_pairs
     raw["frames"][-1]["actualElapsedSeconds"] = .9
-    assert not review_pairs(raw)["confirm_settled_target_first"]
+    assert review_pairs(raw) == []
     raw["frames"][-1]["actualElapsedSeconds"] = 1.25
     raw["frames"][-1]["states"][0]["stateHash"] = 2
-    assert not review_pairs(raw)["confirm_settled_target_first"]
+    assert review_pairs(raw) == []
     raw["frames"][-1]["stateIndex"] = 1
     with pytest.raises(ValueError, match="state anchor"):
         domain.validate_result(raw, request)
+
+
+def test_detail_clip_truncation_does_not_discard_other_stable_pairs(tmp_path):
+    from backend.unity.observation_series import review_pairs
+    raw = {"runStatus": "completed", "requestedFrameCount": 4,
+           "stateBatch": {"stateIndices": [0, 1]}, "truncated": True,
+           "frames": [
+               {"sampleIndex": -1},
+               {"sampleIndex": 0, "stateIndex": 0, "triggerElapsedSeconds": 0,
+                "actualElapsedSeconds": 0, "stability": "no_transition_observed_stability_unconfirmed",
+                "parameters": [{"matches": True}], "states": [{"controllerIndex": 0, "layerIndex": 0,
+                    "stateHash": 7, "inTransition": False,
+                    "currentClips": {"clips": [], "truncated": True}}]},
+               {"sampleIndex": 1, "stateIndex": 0, "triggerElapsedSeconds": 0,
+                "actualElapsedSeconds": 1.1, "stability": "no_transition_observed_stability_unconfirmed",
+                "parameters": [{"matches": True}], "states": [{"controllerIndex": 0, "layerIndex": 0,
+                    "stateHash": 7, "inTransition": False,
+                    "currentClips": {"clips": [], "truncated": True}}]},
+               {"sampleIndex": 2, "stateIndex": 1, "triggerElapsedSeconds": 1.2,
+                "actualElapsedSeconds": 1.2, "stability": "no_transition_observed_stability_unconfirmed",
+                "parameters": [{"matches": True}], "states": [{"controllerIndex": 0, "layerIndex": 0,
+                    "stateHash": 7, "inTransition": False,
+                    "currentClips": {"clips": [], "truncated": True}}]},
+           ]}
+    assert review_pairs(raw) == [1]

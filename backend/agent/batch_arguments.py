@@ -129,7 +129,8 @@ class Step:
 
 def _target(tools, catalog, name, args, path):
     if name == "call_batch":
-        raise BatchError(path + ".tool", "nested_batch", "Use a flat list of atomic operations.")
+        raise BatchError(path + ".tool", "nested_batch",
+                         "Use call_batch only at the top level; its write group must use an explicit vrcforge_execute_transaction call.")
     op = model_operation(name, args, tools, catalog=catalog)
     if not op:
         _, error = model_tool_payload("call_tool", {"tool": name, "arguments": args}, tools, catalog=catalog)
@@ -140,9 +141,11 @@ def _target(tools, catalog, name, args, path):
     if target is None:
         raise BatchError(path + ".arguments.mode", "mode", "Choose an advertised operation mode.")
     if target.effective_effect is ToolEffect.SESSION or target.category.startswith("runtime/"):
-        raise BatchError(path + ".tool", "separate_action", "Use a separate call for session or control operations.")
+        raise BatchError(path + ".tool", "separate_action",
+                         "Session and control operations are top-level calls, not batch steps. Independent top-level calls in one response are dispatched serially.")
     if target.effective_effect is ToolEffect.WRITE and not target.write:
-        raise BatchError(path + ".tool", "unsupported_write", "The operation has no supervised transaction writer.")
+        raise BatchError(path + ".tool", "unsupported_write",
+                         "This write has no supervised transaction writer; use its separate top-level call if available.")
     return target
 
 
@@ -175,7 +178,7 @@ def parse_batch(raw, tools, catalog):
         target = _target(tools, catalog, item["tool"], item["arguments"], path)
         if writing and not target.write:
             raise BatchError(path + ".tool", "transaction_boundary",
-                             "Place required reads before the atomic write. Its persisted readback belongs to the transaction.")
+                             "Place batch reads before an explicit transaction write. The transaction returns its persisted readback; a later read is a separate top-level call.")
         writing = target.write
         step = Step(i, step_id, item["tool"], item["arguments"], target, dependencies)
         if not dependencies:
@@ -199,7 +202,8 @@ def write_group(steps, tools, catalog, results, project_root):
         params = compile_writes(group, project_root)
     except BatchWriteError as exc:
         failed = next((s for s in steps if s.id == exc.step_id), steps[0])
-        raise BatchError(failed.path + "." + exc.field, "unsupported_transaction", str(exc)) from exc
+        raise BatchError(failed.path + "." + exc.field, "unsupported_transaction",
+                         f"{exc} High-level composite writes must be separate top-level calls; only explicit vrcforge_execute_transaction calls form a batch write group.") from exc
     if transaction.mode_targets:
         params = {**params, "mode": "apply"}
     payload, error = model_tool_payload("call_tool", {"tool": transaction.name, "arguments": params}, tools, catalog=catalog)

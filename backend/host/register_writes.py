@@ -401,16 +401,17 @@ def register_writes(
         approval_category="visual-capture",
         allow_future_category=True,
     )
-    outfit_review = (
-        "For outfit clipping, use diagnostic_only samples solely to note flicker. For confirm_settled_target_first, "
-        "check the active clips (stateSelection.layerName) and image to confirm the intended outfit and pose have "
-        "settled. Without that evidence, report inconclusive. Never pass, fail or repair from a transient frame. "
+    observation_review = (
+        "Review actual parameter values, state transitions, clip details and measured geometry per sample. "
+        "settledSampleIndices identifies delayed samples that meet the runtime timing and state-consistency checks; "
+        "it is only a review cue, not visual acceptance. Preserve measured protrusion evidence even when another "
+        "sample is transient or incomplete. "
     )
     registry.register_tool(
         "vrcforge_get_runtime_observation",
         "When to use: read the existing observation job on its bound Avatar and Editor. Check status, timing and omissions. "
         "After completion, read other taskReceipts jobIds together or follow nextTaskRequest. Each task returns baseline and all samples on up to four native-resolution sheets labelled by sampleIndex and viewIndex. "
-        + outfit_review + "When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
+        + observation_review + "When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
         "runtime/observation", unity_observation.runtime_observation_status_sync,
         polling=True,
         write=False,
@@ -418,9 +419,9 @@ def register_writes(
     register_write_handler(
         "vrcforge_start_runtime_observation",
         "When to use: capture multiple GM states and views in one Play. Requires one active Gesture Manager binding to avatarPath. Generic Play alone does not confirm a binding. "
-        "Supply projectPath, avatarPath and stateBatch:{states:[{parameterName,value},...]} for independent settings, two samples per state with a delayed follow-up, automatic full/upper/lower at 960x1280, capacity splitting and parameter restoration. Keep Play open and query the returned job. "
+        "Supply projectPath, avatarPath and stateBatch:{states:[{parameterName,value},...]} for independent settings, two samples per state with a delayed follow-up, automatic full/upper/lower at 512x768 by default, capacity splitting and parameter restoration. settleDelaySeconds optionally sets earliest spacing between generated state writes (default 1.1; Core still waits at least 1.1 seconds per pair), and task duration scales with the planned state count plus frame-scheduling margin. Keep Play open and query the returned job. "
         "For cumulative switches use stateBatch with top-level parameterSteps and camera fields. Omit frameCount. Each trigger samples once, so repeat the value after at least 1.1 s for a fit check. Timed mode without stateBatch requires frameCount and leaves parameters changed. "
-        + outfit_review + "When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
+        + observation_review + "When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
         request_preparer=unity_observation.prepare_runtime_observation_request,
         requires_approved_execution_context=True,

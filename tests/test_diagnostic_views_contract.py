@@ -33,7 +33,7 @@ def test_portrait_camera_contract_and_native_sheets(tmp_path, monkeypatch, width
     frames = []
     for i, label in enumerate(("full", "upper", "lower")):
         path = root / f"{i:03d}.png"
-        Image.new("RGB", (width, 1280), (i, 100, 200)).save(path)
+        Image.new("RGB", (width, 1280), (i * 60, 100, 200)).save(path)
         frames.append({"sampleIndex": 0, "viewIndex": i, "viewRegion": label, "unityFrame": 14,
                        "projectionVerified": True, "includesFeet": label == "lower", "actualElapsedSeconds": 0,
                        "imagePath": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
@@ -67,8 +67,10 @@ def test_portrait_camera_contract_and_native_sheets(tmp_path, monkeypatch, width
         assert image["type"] == "input_image" and image["detail"] == "high"
         with Image.open(io.BytesIO(base64.b64decode(image["image_url"].split(",")[1]))) as stitched:
             assert stitched.size == (width * count, 1280)
-            pixels.extend(stitched.getpixel((i * width, 1279)) for i in range(count))
-    assert pixels == [(i, 100, 200) for i in range(3)]
+            pixels.extend(stitched.getpixel((i * width + width // 2, 640)) for i in range(count))
+    assert len(pixels) == 3
+    for i, pixel in enumerate(pixels):
+        assert pixel == pytest.approx((i * 60, 100, 200), abs=4)
     frames.pop()
     with pytest.raises(ValueError, match="triptych"):
         diagnostics.invoke("capture_views", args)

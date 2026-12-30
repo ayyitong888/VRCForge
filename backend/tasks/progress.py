@@ -19,7 +19,7 @@ from atomic_file_replace import iter_jsonl_generations
 from backend.common.records import EventJournal
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_dict, ensure_list, summarize_text
-from backend.compaction.completion_facts import RUNTIME_READ
+from backend.compaction.completion_facts import DRIVER_SCAN, RUNTIME_READ
 from backend.tasks import asset_trials, todo_gates, todo_milestones, todo_pointer, todo_progress_state, visual_feedback
 from backend.tools.contracts import AgentGatewayError
 from execution_target import project_root_key
@@ -388,9 +388,10 @@ class AgentProgressDomain:
 
     def completion_tools(self, session_id: str, project_root: str) -> set[str]:
         return {
-            check.get("tool", RUNTIME_READ) for item in self.scoped_todos(session_id, project_root)
+            tool for item in self.scoped_todos(session_id, project_root)
             if item.get("status") in {"pending", "in_progress", "running", "blocked"}
             for check in item.get("completionChecks", [])
+            for tool in ((check["tool"],) if "tool" in check else (RUNTIME_READ, DRIVER_SCAN))
         }
 
     def note_wardrobe_target(self, session_id: str, project_root: str, avatar: str, epoch: int) -> None:

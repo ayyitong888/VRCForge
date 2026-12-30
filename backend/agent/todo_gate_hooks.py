@@ -12,7 +12,9 @@ from agent_progress_evidence import accepted_receipt, matched_checks
 from agent_receipt_facts import extract_receipt_facts
 from backend.approval.review import owned_question_choice
 from backend.common.values import ensure_dict, ensure_list
-from backend.compaction.completion_facts import RUNTIME_READ, confirmed_milestones, merge_receipts
+from backend.compaction.completion_facts import (
+    DRIVER_SCAN, FACE_TRACKING, RUNTIME_READ, TRACKING_READS, confirmed_milestones, merge_receipts,
+)
 from backend.tasks import asset_trials, questions as question_tasks
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
 from backend.tasks.todo_gates import (
@@ -281,20 +283,18 @@ def _latest_ft_receipt(facts, avatar, progress, session_id, project_root, native
     from agent_handoff_operations import _receipts
 
     def matching(rows):
-        return [row for row in rows if row.get("kind") == "completion" and row.get("capability") == "face_tracking"
+        return [row for row in rows if row.get("kind") == "completion" and row.get("capability") == FACE_TRACKING
                 and row.get("target") == avatar]
 
-    prior = matching(facts)
+    prior = matching(confirmed_milestones([{"milestones": facts}]))
     if not prior:
         return {}
     current = matching(confirmed_milestones(progress.scoped_todos(session_id, project_root)))
     for _, observation in _receipts(native_turn.snapshot().get("messages", ())):
-        if observation.get("runtimeTool") == RUNTIME_READ:
+        if observation.get("runtimeTool") in (RUNTIME_READ, DRIVER_SCAN):
             rows = ensure_list(ensure_dict(observation.get("handoffReceipt")).get("capabilityFacts"))
             current.extend(matching(confirmed_milestones([{"milestones": rows}])))
-    if current:
-        return merge_receipts(confirmed_milestones([{"milestones": prior}]), current)[-1]
-    return prior[-1]
+    return merge_receipts(prior, current)[-1]
 
 
 def attach_install_history(step_payload, loop_step, progress, native_turn, session_id, project_root, arguments):
@@ -365,10 +365,13 @@ def retain_evidence_step(step, arguments, observed_at):
 
 
 def after_tool_result(progress, native_turn, session_id, project_root, step, receipt, arguments, observed_at, todo_items,
-                      *, requested_arguments):
+                      *, requested_arguments, steps=()):
     retain_evidence_step(step, arguments, observed_at)
-    if receipt and receipt["tool"] == RUNTIME_READ:
-        receipt["milestones"] = extract_receipt_facts([{**step, "receiptId": receipt["id"]}])
+    if receipt and receipt["tool"] in (RUNTIME_READ, DRIVER_SCAN):
+        reads = [row for row in steps if row is not step and row.get("tool") in TRACKING_READS]
+        reads.append({**step, "receiptId": receipt["id"]})
+        receipt["milestones"] = [fact for fact in extract_receipt_facts(reads)
+                                 if fact.get("kind") == "completion" and fact["receiptId"] == receipt["id"]]
     _settle_trial(progress, session_id, project_root, step, receipt)
     _bind_wardrobe_target(progress, session_id, project_root, receipt, native_turn)
     if not (session_id and receipt and receipt["kind"] in {"read", "skill"}

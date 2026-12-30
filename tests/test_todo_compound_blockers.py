@@ -9,7 +9,7 @@ from backend.tasks.todo_gates import mark_pointer_stale_on_compaction
 from backend.tools.contracts import AgentGatewayError
 from backend.tools.schemas import validate_planner_tool_arguments
 from context_compaction import compact_context
-from tests.test_context_compaction_native_facts import _runtime_readback
+from tests.test_context_compaction_native_facts import _runtime_readback, _tracking_steps
 from tests.test_todo_lean_and_readonly import SCOPE, _domain, _seed
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
@@ -20,6 +20,48 @@ WARDROBE = {"subtaskId": "outfit", "target": "Avatar",
 OLD_TEXT = "安装面捕受阻。衣柜切回待验。"
 CARD = {"id": "mixed", "title": "安装面捕与衣装衣柜", "status": "blocked",
         "summary": OLD_TEXT, "completionChecks": [FACE, WARDROBE]}
+
+
+def _tracking_fact():
+    return next(f for f in extract_receipt_facts(_tracking_steps()) if f["capability"] == FACE["capability"])
+
+
+def test_legacy_and_intermediate_tracking_receipts_cannot_close_effect_check():
+    from backend.tasks import todo_milestones, todo_progress_state
+
+    confirmed = _tracking_fact()
+    legacy = {**confirmed, "source": "vrcforge_gesture_manager_status"}
+    legacy.pop("evidenceStage")
+    stages = extract_receipt_facts(_tracking_steps()[:-2])
+    assert {fact["capability"] for fact in stages} == {"face_tracking:installed", "face_tracking:runtime_connected"}
+    checks = [FACE, {**FACE, "subtaskId": "installed", "capability": "face_tracking:installed"},
+              {**FACE, "subtaskId": "connected", "capability": "face_tracking:runtime_connected"}]
+    evidence = {"0": legacy["receiptId"]}
+    todo_milestones.settle_checks(checks, evidence, [legacy, *stages])
+    assert evidence == {"1": "scan-1", "2": "scan-1"}
+    previous = {"progressId": "face", "status": "completed", "milestones": [legacy], "completionChecks": [FACE],
+                "completionEvidence": {"0": legacy["receiptId"]}}
+    entry = {**previous, "completionEvidence": dict(previous["completionEvidence"])}
+    todo_progress_state.bind_completion(entry, {}, previous, ProgressEvidence(), [])
+    assert entry["status"] == "in_progress" and not entry["completionEvidence"]
+    assert previous["completionEvidence"] == {"0": legacy["receiptId"]}
+
+
+@pytest.mark.parametrize("scan_first", [True, False])
+def test_the_receipt_joining_live_input_to_binding_owns_the_runtime_milestone(tmp_path, scan_first):
+    domain = _domain(tmp_path)
+    check = {**FACE, "capability": "face_tracking:runtime_connected"}
+    _seed(domain, [{**CARD, "completionChecks": [check]}])
+    descriptor, manager, scan = _tracking_steps()[:3]
+    steps = [descriptor, scan, manager] if scan_first else [descriptor, manager, scan]
+    for i, step in enumerate(steps):
+        receipt = accepted_receipt(step["tool"], step["kind"], step["actionId"], {}, step["result"],
+                                   step["outcome"], status=step["status"])
+        after_tool_result(domain, None, *SCOPE.values(), step, receipt, {}, step["harnessObservedAt"], [],
+                          requested_arguments={}, steps=steps[:i+1])
+        if step["tool"] in domain.completion_tools(*SCOPE.values()):
+            domain.advance(*SCOPE.values(), [receipt])
+    assert domain.find("mixed", SCOPE)["completionEvidence"] == {"0": steps[-1]["actionId"]}
 
 
 def test_progress_schema_supports_independent_blockers_without_weakening_tool_checks():
@@ -34,16 +76,22 @@ def test_progress_schema_supports_independent_blockers_without_weakening_tool_ch
 def test_compound_replay_retains_wardrobe_across_two_compactions_and_reordering(tmp_path):
     domain = _domain(tmp_path)
     _seed(domain, [CARD, {"id": "legacy", "title": CARD["title"], "summary": OLD_TEXT, "status": "blocked"}])
-    step = _runtime_readback()
-    assert step["tool"] in domain.completion_tools(*SCOPE.values())
-    receipt = accepted_receipt(step["tool"], step["kind"], step["actionId"], {}, step["result"],
-                               step["outcome"], status=step["status"])
-    after_tool_result(domain, None, *SCOPE.values(), step, receipt, {}, step["harnessObservedAt"], [],
-                      requested_arguments={})
-    domain.advance(*SCOPE.values(), [receipt])
+    steps = []
+    for step in [_runtime_readback(), *_tracking_steps()]:
+        if not steps:
+            step["actionId"] = "menu-only"
+        steps.append(step)
+        receipt = accepted_receipt(step["tool"], step["kind"], step["actionId"], {}, step["result"],
+                                   step["outcome"], status=step["status"])
+        after_tool_result(domain, None, *SCOPE.values(), step, receipt, {}, step["harnessObservedAt"], [],
+                          requested_arguments={}, steps=steps)
+        if step["tool"] in domain.completion_tools(*SCOPE.values()):
+            domain.advance(*SCOPE.values(), [receipt])
+        if step["actionId"] != "read-manager":
+            assert not domain.find("mixed", SCOPE)["completionEvidence"]
     row = domain.find("mixed", SCOPE)
     assert row["completionEvidence"] == {"0": step["actionId"]}
-    assert row["milestones"] == extract_receipt_facts([step])
+    assert row["milestones"] == [_tracking_fact()]
     assert row["status"] == "blocked" and row["summary"] == OLD_TEXT
     assert domain.find("legacy", SCOPE)["summary"] == OLD_TEXT
     assert domain.find("legacy", SCOPE)["status"] == "blocked"
@@ -74,7 +122,7 @@ def test_cited_milestone_is_exact_and_revocable_and_never_substitutes_for_a_tool
     domain = _domain(tmp_path)
     tool = {"tool": "verify", "arguments": {"path": "outfit.asset"}}
     _seed(domain, [{**CARD, "completionChecks": [FACE, WARDROBE, tool]}])
-    [fact] = extract_receipt_facts([_runtime_readback()])
+    fact = _tracking_fact()
     def cite(candidate):
         return domain.update("mixed", {**SCOPE, "investigation": {"deliveryRefs": [candidate["receiptId"]]}},
                              ProgressEvidence(receipt_facts=[candidate]))["progress"]
@@ -94,7 +142,7 @@ def test_cited_milestone_is_exact_and_revocable_and_never_substitutes_for_a_tool
 def test_partial_receipt_survives_a_premature_close_without_claiming_focus(tmp_path):
     domain = _domain(tmp_path)
     _seed(domain, [CARD, {"id": "review", "title": "验收", "status": "in_progress"}])
-    [fact] = extract_receipt_facts([_runtime_readback()])
+    fact = _tracking_fact()
     result = domain.update("mixed", {**SCOPE, "status": "completed",
                            "investigation": {"deliveryRefs": [fact["receiptId"]]}},
                            ProgressEvidence(receipt_facts=[fact]))
@@ -106,7 +154,7 @@ def test_partial_receipt_survives_a_premature_close_without_claiming_focus(tmp_p
 
 def test_created_card_uses_only_cited_facts_and_keeps_matching_tool_evidence_after_reorder(tmp_path):
     domain = _domain(tmp_path)
-    [fact] = extract_receipt_facts([_runtime_readback()])
+    fact = _tracking_fact()
     tool = {"tool": "verify", "arguments": {"path": "outfit.asset"}}
     row = domain.create({**SCOPE, "title": CARD["title"], "status": "blocked",
                          "completionChecks": [FACE, WARDROBE, tool],

@@ -49,7 +49,7 @@ def collect_tool_images(
     loop_state: Sequence[Mapping[str, Any]] | None,
     resource_reader: Callable[[Mapping[str, Any], str], Mapping[str, Any]] | None,
     project_path: str,
-    *, sheet_cache: dict | None = None,
+    *, sheet_cache: dict | None = None, delivered_sheets=(), pending_sheets=None,
 ) -> list[dict[str, Any]]:
     """Resolve and validate newly arrived tool observations once, in their original scope."""
     if not isinstance(loop_state, Sequence) or isinstance(loop_state, (str, bytes)):
@@ -69,9 +69,15 @@ def collect_tool_images(
             except ValueError as exc:
                 content = _unavailable_content(step, f"MCP ImageContent rejected: {exc}", uri)
         elif kind == observation_sheets.SHEET:
+            # Page cursors and call IDs can change while the published frames stay identical.
+            sources = tuple(cell["resourceUri"] for cell in candidate.get("cells", ()))
+            if sources and all(isinstance(uri, str) for uri in sources) and sources in delivered_sheets:
+                continue
             try:
                 data, mime = observation_sheets.render(candidate, resource_reader, project_path, sheet_cache, MAX_SHEETS)
                 content = _provider_content(step, data, mime, "", cells=candidate["cells"])
+                if pending_sheets is not None:
+                    pending_sheets[content[0]["text"]] = sources
             except (ValueError, OSError) as exc:
                 content = _unavailable_content(step, str(exc))
         else:
@@ -86,7 +92,9 @@ class ToolMediaBatch:
     def __init__(self, history, steps, reader, project, start):
         self.history = history
         fresh, self.keys = history.pending(steps, start)
-        self.content = collect_tool_images(fresh, reader, project)
+        self.pending_sheets = {}
+        self.content = collect_tool_images(fresh, reader, project, delivered_sheets=history.delivered_sheets,
+                                           pending_sheets=self.pending_sheets)
 
     def bind(self, request, start):
         if self.content:
@@ -100,7 +108,14 @@ class ToolMediaBatch:
         return request
 
     def remember(self, request):
+        retained = len(self.history.rows)
         self.history.remember(self.raw, request["messages"], self.keys)
+        # A dropped image has a different caption. Leave it eligible for a new read.
+        if self.pending_sheets:
+            for _, message in self.history.rows[retained:]:
+                for label in message["content"].split("\n"):
+                    if sources := self.pending_sheets.get(label):
+                        self.history.delivered_sheets.add(sources)
 
 
 def bind_tool_images(
@@ -312,10 +327,8 @@ def _provider_content(
     if uri:
         provenance["sourceUri"] = uri
     if cells:
-        keys = ("sampleIndex", "viewIndex", "viewRegion", "outfitClipping")
-        if (step.get("result") or {}).get("observationRunId"):
-            provenance["jobId"] = cells[0]["jobId"]
-            keys += ("fileIndex",)
+        keys = ("sampleIndex", "viewIndex", "viewRegion", "fileIndex")
+        provenance["jobId"] = cells[0]["jobId"]
         provenance["views"] = [{key: cell[key] for key in keys if key in cell}
                                for cell in cells]
     if frame is not None:

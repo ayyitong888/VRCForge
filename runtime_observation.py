@@ -191,7 +191,10 @@ def validate_start_result(payload, request):
 
 def state_detail(arguments):
     selecting = arguments.get("stateSelection") is not None
-    value = arguments.get("stateDetail", "inline" if selecting else "resource")
+    # Core detailPage pages current/next clip metadata in an inline receipt.
+    # Projecting that response to state Resources would discard the requested page.
+    page = arguments.get("detailPage", 0)
+    value = "inline" if type(page) is int and page > 0 else arguments.get("stateDetail", "inline" if selecting else "resource")
     if selecting and value == "resource":
         from runtime_state_resources import StateSelectionError
         raise StateSelectionError("state_selection_requires_inline", "stateSelection requires stateDetail=inline or omitted.")
@@ -201,6 +204,7 @@ def state_detail(arguments):
 
 
 def prepare_request(arguments, artifact_root):
+    from backend.unity.observation_series import prepare_series, timed_steps
     if any(key in arguments for key in ("jobId", "outputDirectory", "observationTasks")):
         raise ValueError("Observation job identity and artifacts are App-owned.")
     detail = state_detail(arguments)
@@ -208,14 +212,14 @@ def prepare_request(arguments, artifact_root):
     if isinstance(batch, dict) and set(batch) - {"states", "additionalViews", "regions"}:
         raise ValueError("Unexpected stateBatch fields.")
     if isinstance(batch, dict) and "states" in batch:
-        from backend.unity.observation_series import prepare_series
         avatar = arguments.get("avatarPath")
         if not isinstance(avatar, str) or not avatar.strip():
             raise ValueError("Exact Avatar path required.")
         validate_renderer_probes(arguments.get("rendererProbes", []), avatar)
         return prepare_series(arguments, artifact_root, detail)
+    if "settleDelaySeconds" in arguments:
+        raise ValueError("settleDelaySeconds is only available with stateBatch.states; timed parameterSteps already specify their own offsets.")
     values = {key: arguments[key] for key in PUBLIC_KEYS if key in arguments}
-    values["parameterSteps"] = arguments.get("parameterSteps", [])
     for key in PUBLIC_KEYS:
         if key not in values and not (key == "frameCount" and "stateBatch" in arguments):
             raise ValueError(key + " is required.")
@@ -226,32 +230,13 @@ def prepare_request(arguments, artifact_root):
             raise ValueError(key + " must be finite.")
     if not .1 <= values["durationSeconds"] <= 10 or not 1 <= values["fieldOfView"] <= 179:
         raise ValueError("Duration/FOV outside bounded range.")
-    steps = values.get("parameterSteps", [])
-    if steps is None:
-        steps = []
-    if not isinstance(steps, list):
-        raise ValueError("parameterSteps must be an array of steps.")
-    previous_time = -1.0
-    normalized_steps = []
-    for step in steps:
-        if not isinstance(step, dict) or set(step) != {"timeSeconds", "parameterName", "value"}:
-            raise ValueError("Each parameter step requires exactly timeSeconds, parameterName, and value.")
-        time_seconds, name, step_value = step["timeSeconds"], step["parameterName"], step["value"]
-        if type(time_seconds) not in (int, float) or not math.isfinite(time_seconds) or not 0 <= time_seconds <= values["durationSeconds"] or time_seconds <= previous_time:
-            raise ValueError("parameterSteps must be finite, in range, and strictly increasing.")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("Each parameter step requires an exact parameter name.")
-        if type(step_value) not in (int, float) or not math.isfinite(step_value):
-            raise ValueError("Each parameter step value must be finite.")
-        normalized_steps.append({"timeSeconds": time_seconds, "parameterName": name, "value": step_value})
-        previous_time = time_seconds
-    values["parameterSteps"] = normalized_steps
+    values["parameterSteps"] = timed_steps(arguments.get("parameterSteps"), values["durationSeconds"])
     if "rendererProbes" in arguments:
         values["rendererProbes"] = validate_renderer_probes(arguments["rendererProbes"], values["avatarPath"])
     if "stateBatch" in arguments:
         if not isinstance(batch, dict):
             raise ValueError("stateBatch must be an object.")
-        values.update(stateBatch=batch, frameCount=len(normalized_steps) + 1)
+        values.update(stateBatch=batch, frameCount=len(values["parameterSteps"]) + 1)
     for key, low, high in (("frameCount", 1 if batch is not None else 2, 32), ("width", 128, 2048), ("height", 128, 2048)):
         if type(values[key]) is not int or not low <= values[key] <= high:
             raise ValueError(key + " outside bounded range.")

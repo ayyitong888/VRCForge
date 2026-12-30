@@ -121,7 +121,8 @@ def _face_tracking_fact(status="completed"):
         "status": status,
         "observedAt": "2026-12-11T20:01:17.510908+00:00",
         "receiptId": "action-face-tracking-readback",
-        "source": "vrcforge_gesture_manager_status",
+        "source": "vrcforge_scan_blendshape_drivers",
+        "evidenceStage": "face_tracking:tracking_effect_verified",
     }
 
 

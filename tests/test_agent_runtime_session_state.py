@@ -21,6 +21,27 @@ def make_state() -> tuple[AgentRuntimeSessionState, threading.RLock]:
     return AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(shared_state_lock=lock)), lock
 
 
+def test_native_restore_tolerates_provider_metadata_but_keeps_call_identity():
+    state, _ = make_state()
+    call = {"id": "op", "type": "function", "index": 1,
+            "function": {"name": "read", "arguments": "{}", "display": "Read"}}
+    output = [{"type": "reasoning", "content": [{"type": "reasoning_text", "text": "ok", "tag": 1}], "tag": 2},
+              {"type": "message", "role": "assistant", "tag": 3,
+               "content": [{"type": "output_text", "text": "read", "tag": 4}]},
+              {"type": "function_call", "name": "read", "arguments": "{}", "call_id": "op", "tag": 5}]
+    snapshot = {"binding": "b", "turnId": "t", "activeTurnStart": 0, "display": "old",
+                "messages": [{"role": "user", "content": "go", "badge": 1},
+                             {"role": "assistant", "content": "read", "tool_calls": [call],
+                              "responses_output": output, "runtimeTurnMedia": ["untrusted"], "trace": 2},
+                             {"role": "tool", "tool_call_id": "op", "content": "ok", "elapsed": 3}]}
+    state.restore_native_conversation("s", binding="b", snapshot=snapshot)
+    restored = state.native_conversation("s", binding="b")["messages"]
+    assert "runtimeTurnMedia" not in restored[1] and restored[2]["tool_call_id"] == "op"
+    output[-1]["call_id"] = "different"
+    with pytest.raises(ValueError, match="do not match"):
+        state.restore_native_conversation("other", binding="b", snapshot=snapshot)
+
+
 def test_stalled_native_history_does_not_block_another_session(tmp_path, monkeypatch):
     from agent_native_history_store import NativeHistoryStore
 

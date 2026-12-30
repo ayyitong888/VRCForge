@@ -20,7 +20,9 @@ def writer(step, op, **arguments):
 
 
 def materials():
-    return [writer(i, "material", materialPath=f"Assets/{i}.mat", shaderName="Standard") for i in ("x", "y")]
+    return [{"id": i, "tool": NAME, "arguments": {"steps": [
+        {"id": i, "op": "material", "args": {"path": f"Assets/{i}.mat", "shader": "Standard"}},
+    ]}} for i in ("x", "y")]
 
 
 @pytest.mark.parametrize("grouped", [False, True])
@@ -62,12 +64,13 @@ def test_compile_exact_arguments_and_typed_output(tmp_path):
         "target": {"$ref": "root.object"}, "material": {"$from": "m", "pointer": "/material"}}}
     component = {"id": "p", "op": "component", "args": {"target": "existing", "type": "Light"}}
     src = [explicit("first", component),
-           writer("m", "material", materialPath="Assets/Q.mat", shaderName="S", colors={"Tint": [0, 1, 0, 1]}),
+           explicit("m", {"id": "m", "op": "material", "args": {
+               "path": "Assets/Q.mat", "shader": "S", "values": {"Color": {"Tint": [0, 1, 0, 1]}}}}),
            explicit("last", obj, slot)]
     before = deepcopy(src)
     assert compile_writes(src, tmp_path) == {"projectPath": str(tmp_path), "steps": [
         component, {"id": "m", "op": "material", "args": {"path": "Assets/Q.mat", "shader": "S",
-                                                           "values": {"Color": {"Tint": [0, 1, 0, 1]}}}},
+                                                                       "values": {"Color": {"Tint": [0, 1, 0, 1]}}}},
         obj, {"id": "slot", "op": "slot", "args": {
             "target": {"$ref": "root.object"}, "material": {"$ref": "m.material"}}},
     ]}
@@ -77,7 +80,8 @@ def test_compile_exact_arguments_and_typed_output(tmp_path):
 
 @pytest.mark.parametrize("reference", [
     {"$ref": "x.material"}, {"$ref": "inner.object"}, {"$ref": "future.object"},
-    {"$from": "earlier", "pointer": "/object"}, {"$from": "x", "pointer": "/material/more"},
+    {"$from": "earlier", "pointer": "/object"}, {"$from": "inner", "pointer": "/object"},
+    {"$from": "x", "pointer": "/material/more"},
     {"$from": {"$from": "x", "pointer": "/material"}, "pointer": "/object"},
     {"$from": "x", "pointer": "/material", "$ref": "inner.object"},
 ])
@@ -93,6 +97,17 @@ def test_no_accidental_rebinding_across_explicit_groups(tmp_path, reference):
     assert error.value.field == "arguments.steps[0].args.edits[0].values.nested"
 
 
+def test_deferred_output_cannot_rebind_to_a_different_transactions_child(tmp_path):
+    from backend.unity.batch_writes import BatchWriteError, compile_writes
+
+    first = explicit("a", {"id": "b", "op": "create", "args": {"name": "Other"}})
+    second = explicit("b", {"id": "c", "op": "create", "args": {"name": "Requested"}})
+    last = explicit("use", {"id": "set", "op": "properties", "args": {
+        "target": {"$from": "b", "pointer": "/object"}}})
+    with pytest.raises(BatchWriteError, match="earlier transaction"):
+        compile_writes([first, second, last], tmp_path)
+
+
 @pytest.mark.parametrize("last, field", [
     (writer("end", "component", globalObjectId="id", componentType="Light"), "tool"),
     (writer("end", "active", globalObjectId="id", active=True), "tool"),
@@ -100,7 +115,7 @@ def test_no_accidental_rebinding_across_explicit_groups(tmp_path, reference):
     (writer("end", "create", name="Test"), "tool"),
     (writer("end", "instantiate", name="N", assetPath="Assets/X.prefab"), "tool"),
     (writer("end", "material", materialPath="Assets/M.mat", shaderName={"$from": "x", "pointer": "/material"}),
-     "arguments.shaderName"),
+     "tool"),
     ({"id": "end", "tool": "vrcforge_import_outfit_package", "arguments": {}}, "tool"),
     (explicit("end"), "arguments.steps"),
     (explicit("end", {"id": "y", "op": "create", "args": {"name": "N"}}), "arguments.steps[0].id"),
@@ -114,7 +129,8 @@ def test_refuse_entire_group(tmp_path, last, field):
 
 def test_capacity_is_not_a_split_point(tmp_path):
     from backend.unity.batch_writes import BatchWriteError, compile_writes
-    src = [writer(str(i), "material", materialPath=f"Assets/{i}.mat", shaderName="S") for i in range(33)]
+    src = [explicit(str(i), {"id": f"material{i}", "op": "material",
+                             "args": {"path": f"Assets/{i}.mat", "shader": "S"}}) for i in range(33)]
     with pytest.raises(BatchWriteError) as error:
         compile_writes(src, tmp_path)
     assert error.value.step_id == "32"
@@ -195,8 +211,9 @@ def test_one_review_approval_checkpoint_and_dispatch(group, mode):
     assert preview["scope"] == group["apply"][0]["scope"]
     assert "_authoring" not in group["review"][0]["arguments"]
     rows = preview["writeGroup"]["writers"]
-    assert [(row["id"], row["tool"], row["arguments"]["materialPath"]) for row in rows] == [
-        (step["id"], step["tool"], step["arguments"]["materialPath"]) for step in group["source"]]
+    assert [(row["id"], row["tool"], row["arguments"]["path"]) for row in rows] == [
+        (step["id"], OPERATIONS["material"][0], step["arguments"]["steps"][0]["args"]["path"])
+        for step in group["source"]]
     assert group["checkpoint"][0] == preview["scope"]["absent"]
     assert result["approval"]["checkpoint"]["id"]
     assert len(group["owner"]._ports.state.approvals) == 1
@@ -210,16 +227,26 @@ def test_new_work_in_same_turn_needs_one_fresh_review_for_the_whole_group(group)
     live = {**request["openWork"][0], "ownerTaskId": context["taskId"]}
     extra = {**live, "progressId": "extra", "instanceId": "new"}
     context["currentWriteRequest"] = current_write_scope(request, context, [live, extra])
-    assert "openWork" not in context["currentWriteRequest"]
+    work, = context["currentWriteRequest"]["openWork"]
+    assert work["progressId"] == live["progressId"]
+    assert work["instanceId"] == live["instanceId"]
+    assert all(row.get("progressId") != "extra" for row in context["currentWriteRequest"]["openWork"])
     result = group["run"]()
     assert result["status"] == "done"
+    assert len(group["review"]) == len(group["checkpoint"]) == len(group["apply"]) == 1
+    assert len(group["owner"]._ports.state.approvals) == 1
     review, = group["review"]
-    assert "unfinishedAssignment" not in review
+    work, = review["unfinishedAssignment"]["openWork"]
+    assert (work["progressId"], work["instanceId"]) == (live["progressId"], live["instanceId"])
+    assert all(row.get("progressId") != "extra" for row in review["unfinishedAssignment"]["openWork"])
     assert [w["id"] for w in review["preview"]["writeGroup"]["writers"]] == ["x", "y"]
     assert len(group["apply"]) == len(group["checkpoint"]) == 1
 
 
 @pytest.mark.parametrize("change", [{"replacesClientTurnId": "edited"}, {"openWork": []},
+                                   {"replacesClientTurnId": "edited", "openWork": [
+                                       {"progressId": "extra", "instanceId": "new",
+                                        "title": "Unrequested task", "status": "in_progress"}]},
                                    {"text": "Only the first choice.", "question": "Which variant?"}])
 def test_no_auto_dispatch_for_unselected_or_retired_context(group, change):
     group["context"]["currentWriteRequest"].update(change)
@@ -237,9 +264,9 @@ def test_no_auto_dispatch_for_unselected_or_retired_context(group, change):
 @pytest.mark.parametrize("fault", ["disabled", "disallowed", "drift"])
 def test_refuse_before_preview_or_write(group, fault):
     if fault == "disallowed":
-        group["context"]["skillPolicy"] = {"disallowedTools": [group["source"][1]["tool"]]}
+        group["context"]["skillPolicy"] = {"disallowedTools": [OPERATIONS["material"][0]]}
     if fault == "drift":
-        group["source"][1]["arguments"]["materialPath"] = "Assets/Other.mat"
+        group["source"][1]["arguments"]["steps"][0]["args"]["path"] = "Assets/Other.mat"
     result = group["run"](enabled=fault != "disabled")
     assert result["status"] in {"not_executed", "denied"}
     assert not group["preview"] and not group["review"] and not group["checkpoint"] and not group["apply"]
@@ -296,9 +323,9 @@ def test_changed_writer_policy_cannot_reuse_a_review(group, monkeypatch):
     owner = group["owner"]
     result = group["run"]("approval")
     owner.approve(result["approvalId"])
-    handler = owner.registered_write_handler(group["source"][0]["tool"])
+    handler = owner.registered_write_handler(OPERATIONS["material"][0])
     monkeypatch.setattr(handler, "manual_approval_resolver",
-                        lambda values, _: "Changed" if values["materialPath"] == "Assets/y.mat" else "")
+                        lambda values, _: "Changed" if values["path"] == "Assets/y.mat" else "")
     with pytest.raises(AgentGatewayError, match="y.tool"):
         owner.apply_approved({"approval_id": result["approvalId"]})
     assert not group["apply"]
@@ -360,16 +387,14 @@ def test_several_explicit_groups_preserve_each_owner_policy_and_once_only_approv
     from backend.unity.batch_writes import compile_writes
     first, second = group["args"]["steps"]
     third = {"id": "z", "op": "material", "args": {"path": "Assets/z.mat", "shader": "Standard"}}
-    flat = writer("q", "material", materialPath="Assets/q.mat", shaderName="Standard")
-    group["source"][:] = [explicit("ab", first, second), flat, explicit("c", third)]
+    group["source"][:] = [explicit("ab", first, second), explicit("c", third)]
     group["args"].update(compile_writes(group["source"], group["project"]))
     result = group["run"]()
     assert result["status"] == "done", result.get("error")
     assert len(group["preview"]) == len(group["checkpoint"]) == len(group["apply"]) == len(group["review"]) == 1
     writers = group["review"][0]["preview"]["writeGroup"]["writers"]
-    assert [(row["id"], row["sourceStepId"]) for row in writers] == [("x", "ab"), ("y", "ab"), ("q", "q"), ("z", "c")]
-    assert writers[2]["arguments"]["materialPath"] == "Assets/q.mat"
-    assert writers[3]["arguments"]["path"] == "Assets/z.mat"
+    assert [(row["id"], row["sourceStepId"]) for row in writers] == [("x", "ab"), ("y", "ab"), ("z", "c")]
+    assert writers[2]["arguments"]["path"] == "Assets/z.mat"
 
 
 def test_merged_inner_tool_not_authorized_by_outer_transaction(group):

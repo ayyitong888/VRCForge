@@ -243,6 +243,11 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
         entry["completionEvidence"] = evidence
         if pages:
             entry["completionPages"] = pages
+        # A previously closed slot can lose its only proof on re-evaluation.
+        # Do not carry the old completed state into the new TODO projection.
+        if (previous.get("status") == entry["status"] == "completed"
+                and todo_milestones.open_subtasks(checks, evidence)):
+            entry["status"] = "in_progress"
         if (previous.get("status") == "blocked" and entry["status"] in (*todo_gates.ACTIVE_STATUSES, "completed")
                 and set(evidence.values()) - set(old_evidence.values())
                 and (remaining := todo_milestones.open_subtasks(checks, evidence))):

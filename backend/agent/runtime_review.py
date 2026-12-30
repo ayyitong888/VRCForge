@@ -11,7 +11,7 @@ from chat_resource_image import avatar_view_previews
 
 START = "vrcforge_start_runtime_observation"
 READ = "vrcforge_get_runtime_observation"
-IDENTITY = ("avatarPath", "coreIdentity", "avatarInstanceId", "animatorInstanceId", "managerPath")
+SAMPLE_IDENTITY = ("avatarPath", "coreIdentity", "avatarInstanceId", "managerPath")
 
 
 def record_seen(steps, media):
@@ -19,7 +19,7 @@ def record_seen(steps, media):
     if not media or not media.rows:
         return
     pending = [s for s in steps if s.get("tool") == READ and "modelSeenCaptureIds" not in s
-               and ensure_dict(s.get("result")).get("observationRunId")]
+               and ensure_dict(s.get("result")).get("jobId")]
     if not pending:
         return
     jobs = {}
@@ -30,9 +30,14 @@ def record_seen(steps, media):
             if source.get("status"):
                 continue
             image = next(parts, {})
+            views = source.get("views")
+            job = source.get("jobId")
             if (line.startswith(MESSAGE_MARKER) and source.get("tool") == READ
-                    and image.get("type") == "image_url" and (job := source.get("jobId"))):
-                jobs.setdefault(job, set()).update(f"{job}:{view['fileIndex']}" for view in source["views"])
+                    and image.get("type") == "image_url" and isinstance(job, str) and isinstance(views, list)):
+                file_indices = {view.get("fileIndex") for view in views
+                                if isinstance(view, dict) and type(view.get("fileIndex")) is int
+                                and 0 <= view["fileIndex"] < 33}
+                jobs.setdefault(job, set()).update(f"{job}:{index}" for index in file_indices)
     for step in pending:
         if ids := jobs.get(step["result"].get("jobId")):
             step["modelSeenCaptureIds"] = sorted(ids)
@@ -58,13 +63,14 @@ def observation_evidence(steps):
     output = []
     for run_id, run_steps in runs.items():
         start = ensure_dict(starts[run_id].get("result"))
-        start_identity = tuple(start.get(key) for key in IDENTITY)
+        start_identity = tuple(start.get(key) for key in SAMPLE_IDENTITY)
         run_tasks = {ensure_dict(step.get("result")).get("taskIndex"): step for step in run_steps}
         groups = {}
         for step in run_steps:
             result = ensure_dict(step.get("result"))
             task_index = result.get("taskIndex")
-            identity = tuple(result.get(key) for key in IDENTITY)
+            # The Animator may have been unloaded by the time a job is polled.
+            identity = tuple(result.get(key) for key in SAMPLE_IDENTITY)
             identity_verified = (all(identity) and identity == start_identity
                                  and result.get("scenePath") == start.get("scenePath"))
             receipts = [row for row in ensure_list(result.get("taskReceipts")) if isinstance(row, dict)]
@@ -72,9 +78,12 @@ def observation_evidence(steps):
                                  and row.get("jobId") == result.get("jobId")), {})
             task_states = ensure_list(task_receipt.get("stateIndices"))
             task_views = set(ensure_list(task_receipt.get("viewIndices")))
-            clipping = ensure_dict(result.get("outfitClipping"))
-            settled = set(ensure_list(clipping.get("confirm_settled_target_first")))
-            diagnostic_samples = set(ensure_list(clipping.get("diagnostic_only")))
+            batch = ensure_dict(result.get("stateBatch"))
+            timed = (not result.get("observationRunId") and not receipts and "stateIndices" not in batch
+                     and bool(ensure_list(result.get("parameterSteps"))))
+            if timed:
+                task_views = set(range(1 + len(ensure_list(batch.get("additionalViews")))))
+            settled = set(ensure_list(result.get("settledSampleIndices")))
             restored = {row.get("parameterName") for row in rows(result, "restoration")
                         if row.get("restored") is True and row.get("initialValue") is not None
                         and row.get("initialValue") == row.get("actualValue")}
@@ -83,12 +92,13 @@ def observation_evidence(steps):
             seen = {value for value in ensure_list(step.get("modelSeenCaptureIds")) if isinstance(value, str)}
             for frame in rows(result, "frames"):
                 state_index = frame.get("stateIndex")
+                sample_index = frame.get("sampleIndex")
                 params = list(rows(frame, "parameters"))
-                if type(state_index) is not int or not params:
+                if type(sample_index if timed else state_index) is not int or not params:
                     continue
                 parameter_state = tuple(sorted((p.get("parameterName"), p.get("expected"), p.get("actual"))
                                                for p in params))
-                key = (identity, result.get("scenePath"), parameter_state, state_index)
+                key = (identity, result.get("scenePath"), parameter_state, sample_index if timed else state_index)
                 group = groups.setdefault(key, {
                     "observationRunId": run_id, "avatarPath": result.get("avatarPath"),
                     "stateIndex": state_index, "parameters": [dict(p) for p in params],
@@ -105,17 +115,16 @@ def observation_evidence(steps):
                     group["taskIndices"].add(task_index)
                 group["expectedTaskIndices"].update(row["taskIndex"] for row in receipts
                     if state_index in ensure_list(row.get("stateIndices")) and type(row.get("taskIndex")) is int)
-                sample_index = frame.get("sampleIndex")
                 # Visibility and restoration affect clearance, not a protrusion measured in this state.
                 measurement_valid = (
-                    identity_verified and task_receipt.get("status") == "completed" and state_index in task_states
-                    and result.get("verified") is True and sample_index not in diagnostic_samples
+                    identity_verified and (timed or (task_receipt.get("status") == "completed" and state_index in task_states))
+                    and result.get("verified") is True and sample_index in settled
                     and all(p.get("matches") is True and p.get("expected") is not None
                             and p.get("expected") == p.get("actual") for p in params)
                 )
                 sample_valid = (
-                    measurement_valid and sample_index in settled
-                    and result.get("status") == "completed" and result.get("runStatus") == "completed"
+                    measurement_valid and result.get("status") == "completed"
+                    and (timed or result.get("runStatus") == "completed")
                     and frame.get("stability") == "no_transition_observed_stability_unconfirmed"
                     and not diagnostic(result) and not diagnostic(frame)
                     and all(p.get("parameterName") in restored for p in params)
@@ -127,7 +136,7 @@ def observation_evidence(steps):
                     if not capture_id:
                         continue
                     group["captureIds"].add(capture_id)
-                    source_index = view.get("sourceViewIndex")
+                    source_index = view.get("viewIndex" if timed else "sourceViewIndex")
                     projected = (source_index in task_views and
                                  (not view.get("viewRegion") or view.get("projectionVerified") is True))
                     feet = view.get("viewRegion") != "lower" or view.get("includesFeet") is True
@@ -139,14 +148,17 @@ def observation_evidence(steps):
                         group["diagnosticCaptureIds"].add(capture_id)
                     else:
                         valid_view_indices.add(source_index)
-                if sample_valid:
+                if timed:
+                    group["coverageComplete"] &= (sample_valid and result.get("undersampled") is not True
+                                                  and task_views.issubset(valid_view_indices))
+                elif sample_valid:
                     task_complete = (result.get("undersampled") is not True and task_views
                                      and task_views.issubset(valid_view_indices))
                     if task_complete:
                         group["validTaskIndices"].add(task_index)
                     else:
                         group["uncoveredRegions"].add(f"task:{task_index}:state:{state_index}:views")
-                elif sample_index not in diagnostic_samples:
+                elif sample_index in settled:
                     group["coverageComplete"] = False
                     group["uncoveredRegions"].add(f"task:{task_index}:state:{state_index}")
                 if not measurement_valid:
@@ -172,7 +184,8 @@ def observation_evidence(steps):
                             "taskIndices": set(), "sampleIndices": set(),
                         })
                         finding["confirmedProtrudingCount"] = max(finding["confirmedProtrudingCount"], count)
-                        finding["taskIndices"].add(task_index)
+                        if type(task_index) is int:
+                            finding["taskIndices"].add(task_index)
                         if type(sample_index) is int:
                             finding["sampleIndices"].add(sample_index)
         for group in groups.values():

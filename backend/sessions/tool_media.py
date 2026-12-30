@@ -12,10 +12,12 @@ class ToolMediaHistory:
         self.binding = binding
         self.rows = ()
         self.seen = set()
+        self.delivered_sheets = set()
 
     def compact(self):
         self.rows = ()
-        self.seen.clear()
+        # The loop still supplies old calls. Only a new call may resend their sheets.
+        self.delivered_sheets.clear()
 
     def pending(self, steps, start):
         fresh, keys = [], set()

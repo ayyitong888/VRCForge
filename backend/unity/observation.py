@@ -80,6 +80,9 @@ def runtime_observation_status_sync(arguments):
     result = runtime_observation_status_raw(arguments)
     if result.get("schema") == BLENDSHAPE_REPAIR_SCHEMA or result.get("framesDeferred"):
         return result
+    # The Core receipt is historical job evidence; enrich a returned copy so
+    # paging hints and source payloads remain immutable across projections.
+    result = dict(result)
     # Preserve a terminal Core read error before projection.  A selector cannot
     # be applied when the Editor no longer has the observation job's frames;
     # otherwise it masks the actionable Core error with state_selection_no_frames.
@@ -97,9 +100,10 @@ def runtime_observation_status_sync(arguments):
             "jobId": following["jobId"], "avatarPath": result["avatarPath"]}}
     for key in ("nextRequest", "nextTaskRequest"):
         if isinstance(result.get(key), dict):
-            continuation = result[key]["arguments"]
-            continuation["stateDetail"] = detail
+            continuation = dict(result[key]["arguments"])
+            continuation.setdefault("stateDetail", detail)
             continuation.update({k: arguments[k] for k in ("projectPath", "executionTarget", "stateSelection") if k in arguments})
+            result[key] = {**result[key], "arguments": continuation}
     return project_receipt(resource_registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
 
 

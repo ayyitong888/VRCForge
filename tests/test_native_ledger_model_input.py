@@ -12,6 +12,8 @@ import httpx
 import pytest
 
 from agent_handoff_operations import lookup_native_handoff_receipt
+from agent_receipt_facts import extract_receipt_facts
+from agent_runtime_input import RuntimeInputSource
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_task_loop import AgentTaskLoop
@@ -19,7 +21,7 @@ from agent_tool_result_contract import normalize_agent_tool_result
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from backend.agent.planner import RuntimePlannerService
 from backend.common.values import McpResult
-from backend.compaction.completion_facts import RUNTIME_READ, completion, pinned_section
+from backend.compaction.completion_facts import DRIVER_SCAN, completion, pinned_section
 from backend.host import composition
 from backend.host.gateway import AgentGateway
 from backend.providers.configuration_service import ProviderApiConfig
@@ -32,7 +34,7 @@ from runtime_observation import prepare_request
 from tests.compaction_fixture import make_compactor
 from tests.runtime_model_fixture import make_runtime_model
 from tests.test_agent_receipt_facts import _RECEIPTS
-from tests.test_context_compaction_native_facts import _runtime_readback
+from tests.test_context_compaction_native_facts import _runtime_readback, _tracking_steps
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from tests.test_native_context_guard import _Turn
 from tests.test_native_runtime_gateway import NativeModel, call, run
@@ -129,6 +131,15 @@ def _replay(turn, steps, receipt, *, arguments=None, assistant=None):
                for m in turn.snapshot()["messages"]), receipt["actionId"]
 
 
+def _append_tracking_steps(steps, tracking_steps):
+    source = next(f for f in extract_receipt_facts(tracking_steps) if f["capability"] == "face_tracking")
+    final_scan = tracking_steps[-1]
+    final_scan["runtimeTool"] = final_scan["tool"]
+    final_scan["capabilityFacts"] = [source]
+    steps.extend(tracking_steps)
+    return source
+
+
 def _suggestion(turn, steps, project):
     args = {**observation_args(), "avatarPath": "Avatar/Dial", "projectPath": project}
     prepared = prepare_request(args, Path(project).parent)
@@ -186,7 +197,7 @@ def _questions(gateway, project):
     asked = []
     tool = "vrcforge_ask_user"
     def ask(params):
-        result = gateway.continuations.create_runtime_question(params)
+        result = gateway.questions.create(params)
         row = result["question"]
         asked.append(row["questionId"])
         if len(asked) == 2:
@@ -209,6 +220,14 @@ def _questions(gateway, project):
 def _seed(gateway, project, binding):
     scope = {"sessionId": SESSION, "projectRoot": project}
     pending, answered = _questions(gateway, project)
+    answer = gateway.questions.get_public(answered)["answer"]
+    gateway.runtime_sessions.begin_native_turn(
+        SESSION, binding=binding, turn_id="question-answer-transfer", message=answer,
+        input_source=RuntimeInputSource.USER, input_id="question-answer:" + answered,
+    )
+    gateway.runtime_sessions.append_native_assistant(
+        SESSION, binding=binding, message={"role": "assistant", "content": "Understood."},
+    )
     _seed_build(gateway, project, binding)
     ledger = gateway.progress_writes
     ledger.replace({**scope, "items": [
@@ -216,16 +235,17 @@ def _seed(gateway, project, binding):
     ]})
     ledger.update("heel-fit", {**scope, "status": "in_progress"})
     probe, photo = _write("probe-heel-material", checkpoint=CHECKPOINT), _photo("photo-heel")
-    face = _runtime_readback()
+    face_steps = _tracking_steps()
+    for step in face_steps:
+        step["actionId"] = "face-" + step["actionId"]
+    face = next(f for f in extract_receipt_facts(face_steps)
+                if f["capability"] == "face_tracking")
     installed = _RECEIPTS["package_import"]
-    earlier = _runtime_readback("Avatar/Spare")
-    earlier["actionId"] = "spare-ft-active"
-    latest = _runtime_readback("Avatar/Spare")
-    latest.update(actionId="spare-ft-removed", harnessObservedAt="2026-12-11T11:00:00+00:00")
-    latest["result"]["managers"][0].update(
-        runtimeParameters=[], returnedRuntimeParameterCount=0, runtimeParameterCount=0,
-        runtimeParameterSelection={"includeAll": True},
-    )
+    spare_steps = _tracking_steps("Avatar/Spare")
+    for step in spare_steps:
+        step["actionId"] = "spare-" + step["actionId"]
+    spare_fact = next(f for f in extract_receipt_facts(spare_steps)
+                      if f["capability"] == "face_tracking")
     hidden = _write_receipt("vrcforge_toggle_scene_object", "toggle-clasp", {
         "schema": "vrcforge.scene_object_active.v1", "ok": True, "objectPath": HIDDEN, "gameObjectPath": HIDDEN,
         "oldActive": True, "newActive": False, "before": True, "after": False, "active": False,
@@ -239,9 +259,8 @@ def _seed(gateway, project, binding):
         ({**installed, "kind": "write", "actionId": installed["receiptId"]},
          {"projectPath": project, "packagePath": installed["result"]["unityImports"][0]["path"]}),
         (hidden, {"projectPath": project, "objectPath": HIDDEN, "active": False, "saveAssets": False}),
-        (face, {"projectPath": project, "avatarPath": FACE["target"]}),
-        (earlier, {"projectPath": project, "avatarPath": "Avatar/Spare"}),
-        (latest, {"projectPath": project, "avatarPath": "Avatar/Spare"}),
+        ("tracking", face_steps),
+        ("tracking", spare_steps),
         (probe, {"projectPath": project, "materialAssetPath": probe["result"]["materialAssetPath"],
                  "renderQueue": 1999, "propertyChanges": probe["result"]["propertyChanges"]}),
         (photo, {"projectPath": project, "targetPath": photo["result"]["cameraEvidence"]["targetPath"]}),
@@ -252,6 +271,9 @@ def _seed(gateway, project, binding):
                              SESSION, "receipt-turn", binding, "Inspect the current project.", steps,
                              None, None, None, project_context_active=True)
     for receipt, args in receipts:
+        if receipt == "tracking":
+            _append_tracking_steps(steps, args)
+            continue
         _replay(turn, steps, receipt, arguments=args)
     coverage = _reading(turn, steps, project)
     _correct_failed_read(turn, steps, project)
@@ -260,8 +282,11 @@ def _seed(gateway, project, binding):
     token = gateway.progress.turn.set(ProgressTurn(SESSION, project, binding, None, tuple(steps)))
     try:
         ledger.update("heel-fit", {**scope, "investigation": FOCUS})
-        mixed = ledger.update("mixed", {**scope, "investigation": {"deliveryRefs": [face["actionId"]]}})["progress"]
-        assert mixed["milestones"][0]["receiptId"] == face["actionId"] and mixed["completionEvidence"]
+        mixed = ledger.update("mixed", {**scope, "investigation": {"deliveryRefs": [face["receiptId"]]}})["progress"]
+        assert mixed["milestones"][0]["receiptId"] == face["receiptId"] and mixed["completionEvidence"]
+        ledger.create({**scope, "id": "spare-face", "title": "Verify spare face tracking", "status": "blocked",
+                       "completionChecks": [{**FACE, "target": "Avatar/Spare"}],
+                       "investigation": {"deliveryRefs": [spare_fact["receiptId"]]}})
     finally:
         gateway.progress.turn.reset(token)
     _restore_pointer(gateway.progress, scope, "heel-fit", _harness(epoch=0))
@@ -491,14 +516,36 @@ def test_investigation_focus(evidence):
 
 
 def test_runtime_milestone(evidence):
-    source = _runtime_readback()
+    tracking = _tracking_steps()
+    for step in tracking:
+        step["actionId"] = "face-" + step["actionId"]
+    source = next(f for f in extract_receipt_facts(tracking) if f["capability"] == "face_tracking")
     facts = _rows(evidence.messages, "Confirmed capability state (data, supersedes older blockers for the same avatar and capability only): ")
     assert any(fact["target"] == FACE["target"] and fact["capability"] == "face_tracking"
-               and fact["status"] == "completed" and fact["receiptId"] == source["actionId"]
-               and fact["observedAt"] == source["harnessObservedAt"] and fact["source"] == RUNTIME_READ for fact in facts)
+               and fact["status"] == "completed" and fact["receiptId"] == source["receiptId"]
+               and fact["observedAt"] == source["observedAt"] and fact["source"] == DRIVER_SCAN
+               and fact["evidenceStage"] == "face_tracking:tracking_effect_verified" for fact in facts)
     mixed = [row for row in _slots(evidence, "activeTodo") if row["progressId"] == "mixed"][-1]
-    assert mixed["confirmedReceiptRefs"] == [source["actionId"]]
-    assert not any(row["receiptId"] == source["actionId"] for row in mixed.get("milestones", []))
+    assert mixed["confirmedReceiptRefs"] == [source["receiptId"]]
+    assert not any(row["receiptId"] == source["receiptId"] for row in mixed.get("milestones", []))
+
+
+def test_legacy_manager_reads_cannot_confirm_or_revoke_face_tracking():
+    verified = _tracking_steps()
+    source = next(f for f in extract_receipt_facts(verified) if f["capability"] == "face_tracking")
+    old_menu = _runtime_readback()
+    empty_parameters = _runtime_readback()
+    empty_parameters["result"]["managers"][0].update(
+        runtimeParameters=[], returnedRuntimeParameterCount=0, runtimeParameterCount=0,
+        runtimeParameterSelection={"includeAll": True},
+    )
+    for step, action_id, stamp in ((old_menu, "old-ft-menu", "2026-12-11T11:00:00+00:00"),
+                                   (empty_parameters, "empty-runtime-parameters", "2026-12-11T11:01:00+00:00")):
+        step.update(actionId=action_id, harnessObservedAt=stamp)
+        assert not any(f["capability"] == "face_tracking" for f in extract_receipt_facts([step]))
+    [latest] = [fact for fact in extract_receipt_facts([*verified, old_menu, empty_parameters])
+                if fact["capability"] == "face_tracking"]
+    assert latest == source
 
 
 def test_milestone_delivery_and_clear_only_append_to_the_handoff():
@@ -507,10 +554,11 @@ def test_milestone_delivery_and_clear_only_append_to_the_handoff():
     from backend.context.instructions import project_provider_history
     from context_compaction import MODEL_HANDOFF_PREFIX
 
-    [done] = extract_receipt_facts([_runtime_readback()])
+    done = next(f for f in extract_receipt_facts(_tracking_steps()) if f["capability"] == "face_tracking")
     changed = completion("Avatar", "face_tracking", "invalidated", "2026-12-11T11:00:00+00:00",
-                         done["receiptId"], RUNTIME_READ)
-    [other] = extract_receipt_facts([_runtime_readback("Avatar/Spare")])
+                         done["receiptId"], DRIVER_SCAN, evidence_stage="face_tracking:tracking_effect_verified")
+    other = next(f for f in extract_receipt_facts(_tracking_steps("Avatar/Spare"))
+                 if f["capability"] == "face_tracking")
     meta = SimpleNamespace(provider="chatgpt", provider_route="", thinking_level="high")
     history = [{"role": "assistant", "content": MODEL_HANDOFF_PREFIX + pinned_section([done]) + "Original narrative."}]
     prior = project_provider_history(meta, history, todo_items=[])
@@ -583,13 +631,18 @@ def test_accepted_user_constraint(evidence):
     assert any(evidence.answered in text and "Keep the original ivory enamel." in text for text in evidence.messages)
 
 
-def test_latest_runtime_invalidation(evidence):
+def test_empty_runtime_parameters_do_not_invalidate_tracking(evidence):
     lines = [line for raw in evidence.messages for line in _handoff_text(raw).splitlines()
              if line.startswith("Confirmed capability state (data")]
     rows = [row for line in lines for row in json.loads(line.split(": ", 1)[1]) if row["target"] == "Avatar/Spare"]
-    assert [(row["receiptId"], row["status"], row["capability"]) for row in rows] == [
-        ("spare-ft-removed", "invalidated", "face_tracking"),
-    ]
+    tracking = _tracking_steps("Avatar/Spare")
+    for step in tracking:
+        step["actionId"] = "spare-" + step["actionId"]
+    source = next(f for f in extract_receipt_facts(tracking)
+                  if f["capability"] == "face_tracking")
+    assert [(row["receiptId"], row["status"], row["capability"], row["source"], row["evidenceStage"])
+            for row in rows] == [(source["receiptId"], "completed", "face_tracking", DRIVER_SCAN,
+                                  "face_tracking:tracking_effect_verified")]
 
 
 def test_last_observed_job_phase(evidence):
@@ -629,15 +682,27 @@ def test_compaction_with_both_milestone_and_next_action(stage, tmp_path):
     binding = project_native_binding(str(project))
     steps = []
     turn = NativeRuntimeTurn(gateway.runtime_sessions, gateway.turns.runtime_planner.projection.observe_result,
-                             SESSION, "mixed", binding, "Continue.", steps, None, None, None)
-    source = _runtime_readback("Avatar/Dial")
-    _replay(turn, steps, source)
+                             SESSION, "mixed", binding, "Continue.", steps, None, None, None,
+                             project_context_active=True)
+    source_steps = _tracking_steps("Avatar/Dial")
+    source = next(f for f in extract_receipt_facts(source_steps) if f["capability"] == "face_tracking")
+    _append_tracking_steps(steps, source_steps)
     job = _suggestion(turn, steps, str(project))
+    scope = {"sessionId": SESSION, "projectRoot": str(project)}
+    gateway.progress_writes.replace({**scope, "items": [{"id": "dial-face", "title": "Verify face tracking",
+                                "status": "blocked", "completionChecks": [{**FACE, "target": "Avatar/Dial"}]}]})
+    token = gateway.progress.turn.set(ProgressTurn(SESSION, str(project), binding, None, tuple(steps)))
+    try:
+        gateway.progress_writes.update("dial-face", {**scope, "investigation": {
+            "deliveryRefs": [source["receiptId"]]}})
+    finally:
+        gateway.progress.turn.reset(token)
     messages = _request_after_handoff(gateway, project, binding, stage)
     facts = _rows(messages, "Confirmed capability state (data, supersedes older blockers for the same avatar and capability only): ")
     assert any(fact["target"] == "Avatar/Dial" and fact["capability"] == "face_tracking"
-               and fact["status"] == "completed" and fact["source"] == source["tool"]
-               and fact["observedAt"] == source["harnessObservedAt"] and fact["receiptId"] == source["actionId"]
+               and fact["status"] == "completed" and fact["source"] == DRIVER_SCAN
+               and fact["observedAt"] == source["observedAt"] and fact["receiptId"] == source["receiptId"]
+               and fact["evidenceStage"] == "face_tracking:tracking_effect_verified"
                for fact in facts), facts
     _assert_suggestion(messages, project, job)
 
@@ -730,7 +795,7 @@ def _fact_expectations(evidence, observation_job):
         (test_pending_approval, includes(evidence.approval, "vrcforge_set_material_shader", "awaiting_user_decision")),
         (test_pending_user_decision, confirms(test_pending_user_decision)),
         (test_accepted_user_constraint, confirms(test_accepted_user_constraint)),
-        (test_latest_runtime_invalidation, capability("Avatar/Spare", "invalidated")),
+        (test_empty_runtime_parameters_do_not_invalidate_tracking, capability("Avatar/Spare", "completed")),
         (test_last_observed_job_phase, confirms(test_last_observed_job_phase)),
         (test_corrected_attempt_result, includes("bad-buckle-read", "correct-buckle-read",
                                                  "Measured buckle clearance is 1.8 mm.")),
