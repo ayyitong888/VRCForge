@@ -12,8 +12,11 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from agent_progress_evidence import goal_acceptance_checks, goal_acceptance_receipt
+from backend.tasks.goal_recovery import GoalRecovery
+from background_goal_delivery import completed_goal_result
 
 from background_goal_runtime import (
+    aggregate_bounded_usage,
     PHASE_TIMEOUT_SECONDS,
     PROVIDER_PREFLIGHT_CACHE_SECONDS,
     QUESTION_REMINDER_SECONDS as RUNTIME_QUESTION_REMINDER_SECONDS,
@@ -212,7 +215,9 @@ class AgentGoalStore:
         runner_instance_id: str | None = None,
         run_dir: Callable[[], Path] | None = None,
         uncovered_requirements: Callable[[dict[str, Any]], Sequence[str]] | None = None,
+        recovery: GoalRecovery | None = None,
     ) -> None:
+        self._recovery = recovery
         self._log_path = log_path
         self._result_dir = result_dir
         self._append_event_callback = append_event
@@ -1175,6 +1180,8 @@ class AgentGoalStore:
                 raise AgentGoalStoreError("Goal delivery cannot be started from its current state.", 409)
             event = {
                 "event": "goal_delivery_running",
+                "runRevision": int(delivery.get("revision") or 0) + 1,
+                "runtimeSessionId": str(params.get("sessionId") or "").strip(),
                 "goalId": delivery.get("goalId"),
                 "deliveryId": delivery_id,
                 "status": "running",
@@ -1326,6 +1333,8 @@ class AgentGoalStore:
         durable_completed_at = completed_at or _utc_now()
         payload = {
             "schema": GOAL_DELIVERY_RESULT_SCHEMA,
+            "attempt": delivery.get("attempt"),
+            "runRevision": delivery.get("runRevision"),
             "deliveryId": delivery.get("deliveryId"),
             "goalId": delivery.get("goalId"),
             "clientTurnId": delivery.get("clientTurnId"),
@@ -1362,6 +1371,8 @@ class AgentGoalStore:
         except (json.JSONDecodeError, UnicodeError):
             return None
         if not isinstance(payload, dict) or payload.get("schema") != GOAL_DELIVERY_RESULT_SCHEMA:
+            return None
+        if delivery.get("runRevision") and any(payload.get(k) != delivery[k] for k in ("attempt", "runRevision")):
             return None
         for key in ("deliveryId", "goalId", "clientTurnId"):
             actual = payload.get(key)
@@ -1476,22 +1487,25 @@ class AgentGoalStore:
         owning delivery execution. Only the FastAPI startup path calls it.
         """
 
+        results = {}
+        if self._recovery:
+            # Never acquire the runtime ledger lock under the Goal state lock.
+            for row in self.project_deliveries().values():
+                if row["status"] == "running" and row.get("runnerInstanceId") != self._runner_instance_id:
+                    key = (row["deliveryId"], row.get("runRevision"), row["attempt"])
+                    results[key] = self._recovery.inspect_run(row, completed_goal_result, self._events)
         with self._lock:
-            return self._reconcile_stale_running_deliveries_locked()
+            return self._reconcile_stale_running_deliveries_locked(results)
 
-    def _reconcile_stale_running_deliveries_locked(self) -> list[dict[str, Any]]:
-        """Make deliveries abandoned by an earlier process retryable.
-
-        A second store in the same process may share this log while the first
-        request is still executing, so its matching runner token must retain
-        the normal "already running" conflict. A new process receives a new
-        token. For that case, recover a durable result sidecar first; only a
-        sidecar-free running delivery is marked interrupted for a later retry.
-        """
+    def _reconcile_stale_running_deliveries_locked(self, results) -> list[dict[str, Any]]:
+        """Recover the previous process's durable outcomes before permitting retry."""
 
         reconciled: list[dict[str, Any]] = []
         for delivery in list(self.project_deliveries().values()):
             status = str(delivery.get("status") or "")
+            if self._recovery and (resolved := self._recovery.resolve_linked(delivery, self.resolve_delivery_question)):
+                reconciled.append(resolved)
+                continue
             if status not in {"pending", "claimed", "running", "draining", "applying"}:
                 continue
             runner_instance_id = str(delivery.get("runnerInstanceId") or "")
@@ -1554,6 +1568,25 @@ class AgentGoalStore:
             recovered = self._recover_result_if_needed(delivery)
             if str(recovered.get("status") or "") != "running":
                 reconciled.append(recovered)
+                continue
+            did = delivery["deliveryId"]
+            result = results.get((did, delivery.get("runRevision"), delivery["attempt"]))
+            if self._recovery:
+                question = self._recovery.current_question(delivery)
+                if question:
+                    reconciled.append(self.block_delivery_for_question(did, question["questionId"]))
+                    continue
+            if result and result.response:
+                reconciled.append(self.complete_delivery(
+                    did, result.response, now=result.completed_at,
+                    context_usage=aggregate_bounded_usage(result.response.get("contextUsage") or {}),
+                ))
+                continue
+            if delivery.get("phase") in {"provider_call", "deliver"} and not (result and result.retryable):
+                reconciled.append(self.block_delivery(
+                    did, kind="reconciliation", reference=did,
+                    reason="The previous run may have made changes. Check its outcome before rescheduling or cancelling this goal.",
+                ))
                 continue
             self._append(
                 {
@@ -2034,8 +2067,8 @@ class AgentGoalStore:
         now: datetime | None = None,
     ) -> dict[str, Any]:
         normalized_kind = str(kind or "").strip().lower()
-        if normalized_kind not in {"approval", "question"}:
-            raise AgentGoalStoreError("Goal delivery block kind must be approval or question.")
+        if normalized_kind not in {"approval", "question", "reconciliation"}:
+            raise AgentGoalStoreError("Invalid Goal delivery block kind.")
         normalized_reference = _summarize(reference, 240)
         if not normalized_reference:
             raise AgentGoalStoreError("Goal delivery block reference is required.")
@@ -2043,7 +2076,11 @@ class AgentGoalStore:
             delivery = self.project_deliveries().get(str(delivery_id or "").strip())
             if delivery is None:
                 raise AgentGoalStoreError("Unknown goal delivery.", 404)
+            if normalized_kind == "question" and normalized_reference == delivery.get("questionId") and delivery.get("questionAnsweredAt"):
+                return delivery
             if str(delivery.get("status") or "") == "blocked" and str(delivery.get("blockedKind") or "") == normalized_kind:
+                if self._recovery and normalized_kind == "question" and normalized_reference == delivery.get("questionId"):
+                    return self._recovery.resolve_linked(delivery, self.resolve_delivery_question) or delivery
                 return delivery
             if _delivery_is_terminal(delivery) or str(delivery.get("status") or "") == "draining":
                 return delivery
@@ -2079,14 +2116,17 @@ class AgentGoalStore:
             if normalized_kind == "approval":
                 event["approvalId"] = normalized_reference
                 event["approvalReference"] = normalized_reference
-            else:
+            elif normalized_kind == "question":
                 event["questionId"] = normalized_reference
                 if normalized_reference != delivery.get("questionId"):
                     event["questionAnsweredAt"] = ""
                 event["questionReminderAt"] = _iso(blocked_at + timedelta(seconds=QUESTION_REMINDER_SECONDS))
                 event["questionReminderSentAt"] = ""
             self._append(event)
-            return self.project_deliveries()[str(delivery.get("deliveryId") or "")]
+            blocked = self.project_deliveries()[delivery["deliveryId"]]
+            if self._recovery and normalized_kind == "question":
+                return self._recovery.resolve_linked(blocked, self.resolve_delivery_question) or blocked
+            return blocked
 
     def block_delivery_for_approval(
         self,
@@ -2370,7 +2410,7 @@ class AgentGoalStore:
         continuation_prompt: str = "",
         skipped: bool = False,
         now: datetime | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         reference = str(question_id or "").strip()
         if not reference:
             raise AgentGoalStoreError("Question id is required.")
@@ -2380,12 +2420,10 @@ class AgentGoalStore:
                 for delivery in self.project_deliveries().values()
                 if str(delivery.get("questionId") or "") == reference
             ]
-            matches.sort(
-                key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""),
-                reverse=True,
-            )
-            if not matches:
-                raise AgentGoalStoreError("Unknown goal delivery question.", 404)
+            # An answer may beat the block. The block operation rechecks it
+            # under this same lock; never pick an owner by timestamp.
+            if len(matches) != 1:
+                return None
             delivery = matches[0]
             if str(delivery.get("questionAnsweredAt") or ""):
                 return delivery
@@ -2507,6 +2545,8 @@ class AgentGoalStore:
                 if str(delivery.get("status") or "") != "blocked":
                     continue
                 if str(delivery.get("blockedKind") or "") != "question":
+                    continue
+                if self._recovery and self._recovery.resolve_linked(delivery, self.resolve_delivery_question):
                     continue
                 if str(delivery.get("questionReminderSentAt") or ""):
                     continue

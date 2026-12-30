@@ -290,6 +290,7 @@ async def replay_sub_agent_parent_continuations(
         for event in interrupted_sub_agents:
             await asyncio.to_thread(
                 interrupt,
+                registry_interrupted=True,
                 task_seed=(
                     dict(event.get("taskSeed"))
                     if isinstance(event.get("taskSeed"), dict)

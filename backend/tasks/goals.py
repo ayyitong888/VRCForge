@@ -10,6 +10,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from agent_goal_store import AgentGoalStore, AgentGoalStoreError
 from backend.tasks.goal_context import outstanding_goal_checks
+from backend.tasks.goal_recovery import GoalRecovery, GoalRecoveryPorts
 from backend.tasks.progress import ProgressTurn
 
 
@@ -39,6 +40,7 @@ class GoalStorePorts:
     shared_state_lock: GoalStateLockPort
     normalize_path: Callable[[str], str]
     uncovered_requirements: Callable[[dict[str, Any]], Sequence[str]] | None = None
+    recovery: GoalRecoveryPorts | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +118,8 @@ class AgentGoalService:
             normalize_path=store_ports.normalize_path,
             runner_instance_id=runner_instance_id,
             uncovered_requirements=store_ports.uncovered_requirements,
+            recovery=GoalRecovery(store_ports.recovery, store_ports.normalize_path, self._persistence_dict,
+                                  events.redact_persistence) if store_ports.recovery else None,
         )
 
     @property
@@ -607,17 +611,10 @@ class AgentGoalService:
         skipped: bool = False,
     ) -> dict[str, Any] | None:
         safe_prompt = str(self._events.redact_persistence(continuation_prompt) or "")
-        try:
-            delivery = self._store.resolve_delivery_question(
-                question_id,
-                continuation_prompt=safe_prompt,
-                skipped=skipped,
-            )
-        except AgentGoalStoreError as exc:
-            if exc.status_code == 404:
-                return None
-            self._raise_store_error(exc)
-        return self._delivery_payload(delivery)
+        delivery = self._store_call(
+            self._store.resolve_delivery_question, question_id, continuation_prompt=safe_prompt, skipped=skipped,
+        )
+        return self._delivery_payload(delivery) if delivery else None
 
     def reconcile_agent_goal_watchdogs(self, *, finalize_orphans: bool = False) -> dict[str, Any]:
         draining = self._store.reconcile_phase_watchdogs()

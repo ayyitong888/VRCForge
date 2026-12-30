@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 from backend.context import observations as planner_observations
-from backend.common.values import ensure_dict, ensure_list, summarize_text
+from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime, summarize_text
 from backend.tools.contracts import AgentGatewayError
 from agent_subagent_runtime import child_report_sources
 from agent_shell_service import summarize_shell_result as summarize_owned_shell_result
@@ -230,6 +230,7 @@ class RuntimeContinuations:
             self._question_continuations_inflight.add(stable_id)
         def run() -> None:
             new_turn = True
+            claimed = False
             try:
                 with self._runtime_continuation_condition:
                     self._runtime_continuation_condition.wait_for(lambda: (
@@ -247,6 +248,7 @@ class RuntimeContinuations:
                 new_turn = async_answer or self._blocking_question_turn_closed(task_seed)
                 if not self.questions.claim_runtime_continuation(stable_id, client_turn_id=client_turn_id, continues_parent=not new_turn):
                     return
+                claimed = True
                 if not new_turn and self._runtime_session_state.cancel_requested(
                     session_id=session_id,
                     turn_id=dispatch_turn_id(task_seed),
@@ -282,6 +284,15 @@ class RuntimeContinuations:
             except Exception as exc:  # noqa: BLE001 - durable failure marker for bounded recovery.
                 if isinstance(exc, AgentGatewayError) and exc.cause_code == "sub_agent_parent_delivery_pending":
                     self.questions.record_runtime_continuation(stable_id, "queued", runtimeContinuationTurnId="")
+                    return
+                current = self.questions.get_public(stable_id) or {}
+                if claimed and current.get("runtimeContinuationStatus") != "claimed":
+                    return
+                if current.get("runtimeContinuationStatus") == "claimed" and not current.get("runtimeContinuationTurnId"):
+                    self.interrupt_question(stable_id, {
+                        **current, "runtimeTaskSeed": dict(task_seed), "runtimeContinuesParent": not new_turn,
+                    }, summarize_text(str(exc), 500))
+                    self.turns.publish_question_update(stable_id)
                     return
                 self.questions.record_runtime_continuation(stable_id, "interrupted", error=summarize_text(str(exc), 500))
                 self.turns.publish_question_update(stable_id)
@@ -468,12 +479,7 @@ class RuntimeContinuations:
             raise AgentGatewayError(str(exc), status_code=exc.status_code) from exc
 
     def reconcile_runtime_shell_continuations(self) -> dict[str, Any]:
-        """Recover only never-dispatched Shell continuations after startup.
-
-        A durable ``dispatching`` owner may already have produced external side
-        effects before its process stopped, so restart always closes that state
-        as ``interrupted`` instead of replaying it.
-        """
+        """Reconcile claimed Shell callbacks without replaying them; dispatch only pending work."""
 
         with self._lock:
             accepting = self.turns._runtime_continuation_accepting
@@ -492,21 +498,9 @@ class RuntimeContinuations:
         for state in states:
             if str(state.get("shellContinuationState") or "") != "dispatching":
                 continue
-            shell_session_id = str(state.get("shellSessionId") or "").strip()
-            if self._runtime_run_ledger.interrupt_shell_continuation(
-                shell_session_id,
-                reason="process_restart_after_dispatch_claim",
-            ):
-                interrupted += 1
-                self.record_interrupted_runtime_task(
-                    task_seed=ensure_dict(state.get("continuationTaskSeed")),
-                    continuation_source="shell_process_finished",
-                    owned_id=shell_session_id,
-                    summary=(
-                        "VRCForge restarted after this background Shell continuation was claimed. "
-                        "Its result is ambiguous; inspect the current state before retrying."
-                    ),
-                )
+            result = self._reconcile_shell_claim(state, "process_restart_after_dispatch_claim")
+            delivered += result == "delivered"
+            interrupted += result == "interrupted"
         for state in states:
             if str(state.get("shellContinuationState") or "") != "pending":
                 continue
@@ -742,11 +736,100 @@ class RuntimeContinuations:
         except DesktopActionBrokerError as exc:
             raise AgentGatewayError(str(exc), status_code=exc.status_code) from exc
 
-    def interrupt_question(self, question_id: str, seed: Mapping[str, Any], summary: str) -> None:
-        self.record_interrupted_runtime_task(
-            task_seed=dict(seed), continuation_source="question_answered", owned_id=question_id,
-            summary=summary, continues_parent=seed.get("_continuedParent") is True,
+    def has_sub_agent_receipt(self, task_id: str, seed: dict[str, Any], claimed_at: str) -> bool:
+        client = continuation_client_turn_id(str(seed.get("clientTurnId") or ""), "subagent", task_id)
+        return self._has_dispatch_receipt(seed, client, continuation_identity("sub_agent_finished", seed), claimed_at)
+
+    def _has_dispatch_receipt(self, seed, client_id, identity, claimed_at=None) -> bool:
+        """Bind the latest public receipt to its actual start and settlement, not just the client ID."""
+        session = str(seed.get("sessionId") or "")
+        runs = self._runtime_run_ledger
+        receipt = runs.read_terminal_continuation(session_id=session, client_turn_id=client_id, include_parked=True)
+        if (not receipt or not dispatch_turn_id(seed) or not seed.get("clientTurnId")
+                or receipt["turnId"] == dispatch_turn_id(seed) or receipt["turnId"].startswith("interrupted:")):
+            return False
+        boundaries = runs.read_events(
+            session_id=session, client_turn_id=client_id, limit=2,
+            predicate=lambda row: row.get("turnId") == receipt["turnId"] and row.get("event") in {
+                "runtime_turn_started", "runtime_turn_completed", "runtime_turn_interrupted",
+                "runtime_turn_parked", "runtime_turn_waiting_user"},
         )
+        if len(boundaries) != 2 or boundaries[0]["event"] != "runtime_turn_started":
+            return False
+        start, end = boundaries
+        started = parse_iso_datetime(str(start.get("createdAt") or ""))
+        ended = parse_iso_datetime(str(end.get("createdAt") or ""))
+        if not started or not ended or started > ended:
+            return False
+        if claimed_at is not None:
+            claimed = parse_iso_datetime(str(claimed_at))
+            if not claimed or claimed > started:
+                return False
+        if any(row.get("continuationSource") != identity["continuationSource"] for row in boundaries):
+            return False
+        if any(row.get(key) != identity.get(key) for row in (start, end, receipt)
+               for key in ("parentTurnId", "parentClientTurnId")):
+            return False
+        # A parked sub-agent wait is projected under the wait source; its outer rows retain the trigger.
+        step = receipt["plan"].get("nextStep")
+        if end["event"] == "runtime_turn_parked":
+            return end.get("status") == "parked" and receipt.get("continuationSource") == "sub_agent_waiting"
+        if receipt.get("continuationSource") != identity["continuationSource"] or not step:
+            return False
+        if end["event"] == "runtime_turn_waiting_user":
+            return end.get("status") == "blocked" and step == "needs_user_action"
+        if (step == "cancelled") != (end.get("status") == "cancelled"):
+            return False
+        if step == "done" and end.get("status") != "completed":
+            return False
+        return end["event"] == "runtime_turn_completed" and end.get("status") in {
+            "completed", "failed", "cancelled", "denied", "blocked"}
+
+    def _reconcile_shell_claim(self, state, reason):
+        shell_id = state["shellSessionId"]
+        seed = ensure_dict(state.get("continuationTaskSeed"))
+        identity = continuation_identity("shell_process_finished", seed)
+        client = continuation_client_turn_id(str(seed.get("clientTurnId") or ""), "shell", shell_id)
+        if (state.get("sessionId") == seed.get("sessionId") and state.get("turnId") == dispatch_turn_id(seed)
+                and state.get("clientTurnId") == seed.get("clientTurnId")
+                and self._has_dispatch_receipt(seed, client, identity, state.get("createdAt") or "")):
+            return "delivered" if self._runtime_run_ledger.deliver_shell_continuation(shell_id) else None
+        if self._runtime_run_ledger.interrupt_shell_continuation(shell_id, reason=reason):
+            self._append_interrupted_task(seed, identity, "shell", shell_id, client,
+                "The background Shell continuation was interrupted after dispatch began. "
+                "The command result may already exist; inspect it before retrying.")
+            return "interrupted"
+
+    def interrupt_question(self, question_id: str, question: Mapping[str, Any], summary: str) -> bool:
+        seed = dict(ensure_dict(question.get("runtimeTaskSeed")))
+        seed["_questionKind"] = question.get("kind", seed.get("_questionKind"))
+        seed["_questionFeedbackRevision"] = question.get("questionFeedbackRevision", seed.get("_questionFeedbackRevision"))
+        parent = question.get("runtimeContinuesParent") is True
+        # A new answer turn can retain the round of a parent parked on a child.
+        linked = parent
+        if not parent and seed["_questionKind"] != "visual_checkpoint" and dispatch_turn_id(seed):
+            origin = self._runtime_run_ledger.read_terminal_continuation(
+                session_id=seed.get("sessionId"), client_turn_id=seed.get("clientTurnId"),
+                turn_id=dispatch_turn_id(seed), include_parked=True)
+            linked = bool(origin and origin.get("continuationSource") == "sub_agent_waiting")
+        identity = continuation_identity("question_answered", seed if linked else None)
+        expected = self._question_continuation_client_turn_id(question_id, seed)
+        client = str(question.get("runtimeContinuationClientTurnId") or expected)
+        confirmed = (client == expected and question.get("sessionId", seed.get("sessionId")) == seed.get("sessionId")
+                and question.get("originTurnId", dispatch_turn_id(seed)) == dispatch_turn_id(seed)
+                and question.get("originClientTurnId", seed.get("clientTurnId")) == seed.get("clientTurnId")
+                and self._has_dispatch_receipt(seed, client, identity, question.get("updatedAt") or ""))
+        with self._lock:
+            current = self.questions.get_public(question_id) or {}
+            if current.get("runtimeContinuationStatus") != "claimed" or current.get("updatedAt") != question.get("updatedAt"):
+                return True  # A more recent decision already owns this question.
+            if confirmed:
+                self.questions.record_runtime_continuation(question_id, "delivered",
+                    **({} if parent else {"runtimeQuestionFeedbackPending": False}))
+                return True
+            self.questions.record_runtime_continuation(question_id, "interrupted", error=summary)
+        self._append_interrupted_task(seed, identity, "question", question_id, client, "Your answer was saved. " + summary)
+        return False
 
     def record_interrupted_runtime_task(
         self,
@@ -756,6 +839,7 @@ class RuntimeContinuations:
         owned_id: str,
         summary: str,
         continues_parent: bool = True,
+        registry_interrupted: bool = False,
     ) -> dict[str, Any] | None:
         """Persist a UI-only ambiguous terminal without resampling or executing tools."""
 
@@ -770,15 +854,24 @@ class RuntimeContinuations:
         original_client_turn_id = str(seed.get("clientTurnId") or "").strip()
         suffix = {"shell_process_finished": "shell", "sub_agent_finished": "subagent", "question_answered": "question"}[source]
         client_turn_id = continuation_client_turn_id(original_client_turn_id, suffix, stable_id)
-        if source == "sub_agent_finished" and self._runtime_run_ledger.read_terminal_continuation(
-            session_id=session_id, client_turn_id=client_turn_id, include_parked=True,
-        ):
-            # Dispatch already produced a durable receipt even if its acknowledgement was lost.
-            return None
         if source == "question_answered":
             client_turn_id = str(seed.get("_interruptedRuntimeClientTurnId") or "").strip() or (
                 self._question_continuation_client_turn_id(stable_id, seed)
             )
+        identity = continuation_identity(source, seed if continues_parent else None)
+        if registry_interrupted:
+            # Startup has already ruled out a receipt for this claim. Older invocations
+            # cannot suppress its notice, but the same notice must not be published twice.
+            prior = self._runtime_run_ledger.read_terminal_continuation(
+                session_id=session_id, client_turn_id=client_turn_id, include_parked=True)
+            if prior and prior["turnId"] == f"interrupted:{suffix}:{stable_id}":
+                return None
+        elif self._has_dispatch_receipt(seed, client_turn_id, identity):
+            return None
+        return self._append_interrupted_task(seed, identity, suffix, stable_id, client_turn_id, summary)
+
+    def _append_interrupted_task(self, seed, identity, suffix, stable_id, client_turn_id, summary):
+        session_id = str(seed.get("sessionId") or "").strip()[:180]
         notice = summarize_text(
             summary
             or (
@@ -790,7 +883,6 @@ class RuntimeContinuations:
         requested_action_id = str(seed.get("requestedActionId") or "").strip()[:80]
         requested_kind = str(seed.get("requestedKind") or "").strip()[:32]
         requested_tool = str(seed.get("requestedTool") or "").strip()[:160]
-        identity = continuation_identity(source, seed if continues_parent else None)
         projected = project_runtime_turn_event(
             {
                 **identity,
@@ -893,31 +985,21 @@ class RuntimeContinuations:
                 )
             self.turns._runtime_turn_completed(continuation)
         except Exception as exc:  # noqa: BLE001 - never replay a claimed external action.
+            status = "dispatching"
             try:
-                interrupted = self._runtime_run_ledger.interrupt_shell_continuation(
-                    shell_session_id,
-                    reason=f"dispatch_failed:{type(exc).__name__}",
-                )
-                if interrupted:
-                    self.record_interrupted_runtime_task(
-                        task_seed=ensure_dict(claimed.get("taskSeed")),
-                        continuation_source="shell_process_finished",
-                        owned_id=shell_session_id,
-                        summary=(
-                            "The background Shell continuation was interrupted after dispatch began. "
-                            "The command result may already exist; inspect it before retrying."
-                        ),
-                    )
+                state = self._runtime_run_ledger.read_shell_continuation_state(shell_session_id)
+                if state is not None:
+                    status = self._reconcile_shell_claim(state, f"dispatch_failed:{type(exc).__name__}")
+                return status == "delivered"
             finally:
                 self.audit.append(
                     {
                         "event": "runtime_shell_task_continuation_failed",
                         "shellSessionId": str(shell_session_id or "")[:100],
-                        "status": "interrupted",
+                        "status": status,
                         "failureClass": type(exc).__name__,
                     }
                 )
-            return False
         try:
             return self._runtime_run_ledger.deliver_shell_continuation(shell_session_id)
         except Exception as exc:  # noqa: BLE001 - dispatch already ran; restart must not replay it.

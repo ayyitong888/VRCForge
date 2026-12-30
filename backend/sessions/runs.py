@@ -148,6 +148,7 @@ class _RunScopeIndex:
         self.session_approvals: dict[str, set[str]] = {}
         self.start_times: dict[tuple[str, str], str] = {}
         self.owned_starts: dict[tuple[str, str, str], _RunRow] = {}
+        self.active_clients: dict[tuple[str, str], tuple[str, str, str]] = {}
         self.ended_turns: set[tuple[str, str, str]] = set()
         self.cancelled_turns: dict[str, dict[str, str]] = {}
         self.turn_stops: dict[tuple[str, str, str], list[_RunRow]] = {}
@@ -273,6 +274,15 @@ class _RunScopeIndex:
             self.approval_project_rows.setdefault(approval, {}).setdefault(root, []).append(row)
         if key:
             if session and row.client_turn_id and key[1] == "turn":
+                client = (session, row.client_turn_id)
+                if name == "runtime_turn_started":
+                    self.active_clients[client] = key
+                elif name in _RUN_BOUNDARIES or name == "runtime_turn_interrupted":
+                    # A late recovery for an older invocation is exact history only.
+                    if name == "runtime_turn_interrupted" and self.active_clients.get(client) != key:
+                        continuation = False
+                    else:
+                        self.active_clients.pop(client, None)
                 if stopped:
                     self.cancelled_turns.setdefault(session, {})[row.client_turn_id] = key[2]
                 elif started_at and (old := self.cancelled_turns.get(session, {})).get(row.client_turn_id) != key[2]:
@@ -1394,7 +1404,7 @@ class AgentRuntimeRunLedger:
         except OSError:
             return [], {}, set()
 
-    _CONTINUATIONS_CACHE_VERSION = 1
+    _CONTINUATIONS_CACHE_VERSION = 2
 
     def _continuations_cache_path(self) -> Path:
         return self.log_path.with_name(f"{self.log_path.name}.continuations.json")
@@ -1510,22 +1520,19 @@ class AgentRuntimeRunLedger:
             try:
                 with self.log_path.open("rb") as source:
                     index = self._ensure_scope_index(source)
-                    window_entries = index.continuation_entries[-continuation_window:]
                     key_groups: dict[tuple[str, str], list[tuple[_RunRow, str, tuple[str, str, str] | None]]] = {}
-                    group_order: list[tuple[str, str]] = []
-                    unkeyed_rows: list[_RunRow] = []
-                    for row, session, turn_key, event_name in reversed(window_entries):
+                    selected_rows: list[_RunRow] = []
+                    for row, session, turn_key, event_name in reversed(index.continuation_entries[-continuation_window:]):
                         turn_id_part = row.client_turn_id if isinstance(row.client_turn_id, str) and row.client_turn_id else (
                             turn_key[2] if turn_key and turn_key[1] == "turn" else ""
                         )
                         if not session or not turn_id_part:
-                            unkeyed_rows.append(row)
+                            selected_rows.append(row)
                             continue
                         dedup_key = (session, turn_id_part)
                         group = key_groups.get(dedup_key)
                         if group is None:
                             key_groups[dedup_key] = [(row, event_name, turn_key)]
-                            group_order.append(dedup_key)
                         else:
                             _, latest_name, latest_turn_key = group[0]
                             # A completed row can carry the stop for this same
@@ -1541,19 +1548,12 @@ class AgentRuntimeRunLedger:
 
                     # Decode the newest capped_limit key groups first; only expand if
                     # sub_agent_wait filtering drops any group.
-                    selected_rows = list(unkeyed_rows)
-                    decoded_groups = 0
-                    while True:
-                        target_groups = group_order[decoded_groups : decoded_groups + capped_limit]
-                        if not target_groups and decoded_groups > 0:
-                            break
-                        for dedup_key in target_groups:
-                            for row, _, _ in key_groups[dedup_key]:
-                                selected_rows.append(row)
-                        decoded_groups += len(target_groups)
-                        selected_rows_sorted = sorted(selected_rows, key=lambda item: item.offset)
+                    groups = list(key_groups.values())
+                    for offset in range(0, max(1, len(groups)), capped_limit):
+                        for group in groups[offset:offset + capped_limit]:
+                            selected_rows.extend(row for row, _, _ in group)
                         try:
-                            events = [index.event_at(source, row) for row in selected_rows_sorted]
+                            events = [index.event_at(source, row) for row in sorted(selected_rows, key=attrgetter("offset"))]
                         except (ValueError, RecursionError):
                             stat = os.fstat(source.fileno())
                             index = _RunScopeIndex(stat)
@@ -1563,7 +1563,7 @@ class AgentRuntimeRunLedger:
                             projected = self._project_continuation_events(events, dict(index.start_times))[-capped_limit:]
                             break
                         projected = self._project_continuation_events(events, dict(index.start_times))[-capped_limit:]
-                        if len(projected) >= capped_limit or decoded_groups >= len(group_order):
+                        if len(projected) >= capped_limit:
                             break
                     if continuation_window == 512 and capped_limit == 64:
                         self._save_continuations_disk_cache(index, projected)

@@ -203,7 +203,7 @@ class RuntimeQuestionResolutionPort:
     """Return an answered foreground Question to its owning runtime task."""
 
     resolve: Callable[[str, Mapping[str, object], str], Mapping[str, object] | None]
-    interrupt: Callable[[str, Mapping[str, object], str], object] | None = None
+    interrupt: Callable[[str, Mapping[str, object], str], bool] | None = None
     settle_skip: Callable[[Mapping[str, object]], object] | None = None
     accept_visual: Callable[[Mapping[str, object]], object] | None = None
     pending_visual: Callable[[Mapping[str, object]], object] | None = None
@@ -1045,33 +1045,23 @@ class AgentQuestionService:
 
     def reconcile_runtime_continuations(self) -> dict[str, int]:
         """Resume unclaimed answers; never replay an ambiguous claimed task."""
-        queued: list[dict[str, object]] = []
-        interrupted: list[dict[str, object]] = []
-        with _locked(self._persistence.shared_state_lock):
-            for question_id, question in self._project(include_answered=True).items():
-                state = question.get("runtimeContinuationStatus")
-                if state == "claimed":
-                    self.record_runtime_continuation(question_id, "interrupted", error="App restarted after dispatch began; inspect the task before continuing.")
-                    interrupted.append(question)
-                elif state == "queued":
-                    queued.append(question)
-        if self._runtime_resolution is not None:
-            if self._runtime_resolution.interrupt is not None:
-                for question in interrupted:
-                    if question.get("runtimeContinuationTurnId"):
-                        # Claimed inside an existing answer turn. Its own run ledger owns the terminal.
-                        continue
-                    seed = deepcopy(dict(question.get("runtimeTaskSeed") or {}))
-                    seed["_continuedParent"] = question.get("runtimeContinuesParent") is True
-                    if claimed_id := question.get("runtimeContinuationClientTurnId"):
-                        seed["_interruptedRuntimeClientTurnId"] = claimed_id
-                    self._runtime_resolution.interrupt(
-                        str(question["questionId"]), seed,
-                        "Your answer was saved. VRCForge restarted after continuation began; inspect the current task before continuing.",
-                    )
-            for question in queued:
-                self._resolve_queued_question(question)
-        return {"queued": len(queued), "interrupted": len(interrupted)}
+        questions = self._project(include_answered=True)
+        queued = [q for q in questions.values() if q.get("runtimeContinuationStatus") == "queued"]
+        interrupted = 0
+        recover = self._runtime_resolution.interrupt if self._runtime_resolution else None
+        reason = "App restarted after dispatch began; inspect the task before continuing."
+        for question_id, question in questions.items():
+            if question.get("runtimeContinuationStatus") != "claimed":
+                continue
+            if recover and not question.get("runtimeContinuationTurnId"):
+                if recover(question_id, question, reason):
+                    continue
+            else:
+                self.record_runtime_continuation(question_id, "interrupted", error=reason)
+            interrupted += 1
+        for question in queued:
+            self._resolve_queued_question(question)
+        return {"queued": len(queued), "interrupted": interrupted}
 
     def reconcile_runtime_continuation(self, question_id: str) -> bool:
         """Retry only a newer queued answer for one question during runtime."""
@@ -1136,17 +1126,33 @@ class AgentQuestionService:
     ) -> dict[str, object]:
         return self._persistence.archive_old_records(retention_days=retention_days, now=now, force=force)
 
-    def _find_archived_question(self, question_id: str) -> dict[str, object] | None:
+    def _find_question(self, question_id: str) -> dict[str, object] | None:
         normalized = str(question_id or "").strip()
         if not normalized:
             return None
+        if current := self._project(include_answered=True).get(normalized):
+            return current
         questions: dict[str, dict[str, object]] = {}
         answered: set[str] = set()
         for row in iter_archived_jsonl_records(self._persistence.log_path, newest_first=False):
             if str(row.get("questionId") or "").strip() == normalized:
                 AgentQuestionPersistence._apply_event(row, questions, answered)
-        found = questions.get(normalized)
-        return found if isinstance(found, dict) else None
+        return questions.get(normalized)
+
+    def goal_questions(self, delivery_id: str, question_id: str = "") -> tuple[dict[str, object], ...]:
+        """Read only the ownership and answer facts needed to reconcile this Goal delivery."""
+        if not delivery_id:
+            return ()
+        records = (self._find_question(question_id),) if question_id else self._project(include_answered=True).values()
+        snapshots = []
+        for row in records:
+            if row and row.get("goalDeliveryId") == delivery_id:
+                item = {key: row.get(key) for key in ("questionId", "goalDeliveryId", "sessionId", "projectRoot",
+                                                       "createdAt", "status", "blocking", "selectedOptionId")}
+                if row.get("status") == "answered" and row.get("selectedOptionId") != "skip":
+                    item["continuationPrompt"] = self._continuation_prompt(row)
+                snapshots.append(item)
+        return tuple(snapshots)
 
     def list(
         self,
@@ -1201,12 +1207,7 @@ class AgentQuestionService:
 
     def get_public(self, question_id: str) -> dict[str, object] | None:
         """Return one redacted public question snapshot by ID, or None if missing."""
-        normalized = str(question_id or "").strip()
-        if not normalized:
-            return None
-        question = self._project(include_answered=True).get(normalized)
-        if not isinstance(question, Mapping):
-            question = self._find_archived_question(normalized)
+        question = self._find_question(question_id)
         return self._redact(question, history=True) if isinstance(question, Mapping) else None
 
     def rechecked_questions(self, question_id: str) -> tuple[dict[str, str], ...]:
@@ -1236,9 +1237,7 @@ class AgentQuestionService:
 
     def get_scoped(self, question_id: str, *, session_id: str, project_root: str) -> dict[str, object]:
         """Look up the exact owned question independently of list limits and status."""
-        question = self._project(include_answered=True).get(question_id)
-        if question is None:
-            question = self._find_archived_question(question_id)
+        question = self._find_question(question_id)
         owner_project = str(question.get("projectRoot") or "").strip() if question else ""
         project_root = project_root.strip()
         if (question is None or not session_id or question.get("sessionId") != session_id

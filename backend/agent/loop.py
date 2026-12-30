@@ -55,7 +55,7 @@ from backend.tools.contracts import EXPOSURE_LAYER_PLANNING, EXPOSURE_LAYER_EXEC
 from backend.compaction import budget as compaction_budget
 from backend.tools import schemas as planner_schemas
 from backend.desktop import shell as desktop_shell
-from backend.tasks import questions as question_tasks
+from backend.tasks import goal_recovery, questions as question_tasks
 from agent_question_service import AgentQuestionServiceError
 from agent_runtime_session_state import latest_handoff_graph, model_handoff_payload
 from agent_runtime_input import (
@@ -454,7 +454,7 @@ def run_turn_body(
             "sessionId": session_id,
             "turnId": turn_id,
             "clientTurnId": client_turn_id,
-            "goalDeliveryId": goal_delivery_id,
+            **goal_recovery.run_identity(params, goal_delivery_id, read_only=child_read_only or plan_mode),
             "attachmentCount": len(attachments),
             "provider": params.get("provider") or "",
             "providerLabel": params.get("providerLabel") or params.get("provider_label") or "",

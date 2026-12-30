@@ -12,6 +12,7 @@ from agent_tool_result_contract import completion_gate_plan
 from backend.agent import completion_feedback, events as runtime_events, menu_receipts, parameter_receipts, unconfirmed
 from backend.agent.cancellation import cancelled_runtime_plan
 from backend.sessions.turn_history import without_dialogue
+from backend.tasks import goal_recovery
 from backend.common import values as backend_values
 from backend.common.redaction import summarize_params
 from backend.common.values import ensure_dict, summarize_text, utc_now_iso
@@ -685,15 +686,14 @@ class SettledTurn:
                 context_compaction=compaction_handoff.runtime_compaction_audit_view(self.runtime_compaction),
                 cancellation_reason=cancellation_reason if run_status == "cancelled" else None,
             ), "chatTurnFields": runs.retain_chat_fields(payload), **self.identity, **stop_flags, "modelReplyCount": task_loop.model_turns_used,
+             **goal_recovery.terminal_fields(params, payload, terminal_turn_status),
              **({"memoryCandidates": memory_candidates} if memory_candidates else {})}
         )
         if memory_candidates:
             memory_access.admit_verified_project_memory(self.project_root, memory_candidates, memory_evidence)
 
-        if ensure_dict(terminal_record).get("completedAt"):
-            payload["completedAt"] = terminal_record["completedAt"]
-        if ensure_dict(terminal_record).get("startedAt"):
-            payload["startedAt"] = terminal_record["startedAt"]
+        payload.update({key: terminal_record[key] for key in ("completedAt", "startedAt")
+                        if ensure_dict(terminal_record).get(key)})
         return payload
 
     def _history_entry(self, task_loop: AgentTaskLoop) -> dict[str, Any]:

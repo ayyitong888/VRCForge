@@ -157,6 +157,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         failure_handoff: Callable[[str, str, str], str] | None = None,
         recover_blocked_worker: Callable[[str, str], dict[str, Any] | None] | None = None,
         resolve_model_route: Callable[[str, str, str | None, bool], tuple[str, str, str]] | None = None,
+        parent_receipt: Callable[[str, dict[str, Any], str], bool] | None = None,
     ) -> None:
         self.artifact_dir = Path(artifact_dir)
         self.roles = {role.id: role for role in roles}
@@ -164,6 +165,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         self.max_concurrent = max(1, min(int(max_concurrent), SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT))
         self._lane_budget = lane_budget
         self._task_finished = task_finished or (lambda _event: None)
+        self._parent_receipt = parent_receipt
         self._task_status_changed = task_status_changed
         self._parent_delivery_settled = parent_delivery_settled
         self._wait_parent_idle = wait_parent_idle
@@ -225,7 +227,18 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
                 self._parent_continuations_inflight.clear()
             self._recover_orphaned_result_sidecars_locked()
             self._reconcile_interrupted_tasks_locked()
-            self._interrupt_dispatched_parent_continuations_locked()
+            claims = [task for task in self._tasks.values() if task.parent_continuation_status == "dispatching"]
+        # Runtime ledger reads precede the registry commit; never hold the source lock across them.
+        confirmed = {task.id for task in claims if self._has_parent_receipt(task)}
+        with self._lock:
+            if self._shutdown or self._startup_reconciled:
+                return False
+            for task in claims:
+                if self._tasks.get(task.id) is task:
+                    if task.id in confirmed:
+                        self._record_parent_delivery_locked(task, "delivered")
+                    else:
+                        self._record_parent_delivery_locked(task, "interrupted", reason="process_restart_after_dispatch")
             self._stage_existing_parent_continuations_locked()
             self._reconcile_parent_batches_locked()
             self._compact_settled_recovery_seeds_locked()
@@ -1054,7 +1067,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
             event = {**results[-1], "batchResults": results} if batch else results[-1]
             self._parent_continuations_inflight.add(owner_id)
             try:
-                self._record_parent_delivery_locked(owner, "dispatching")
+                claim = self._record_parent_delivery_locked(owner, "dispatching")
             except Exception:
                 self._clear_parent_continuation_inflight_locked(owner_id)
                 raise
@@ -1062,7 +1075,15 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         try:
             self._task_finished(event)
         except Exception:
-            status, details = "interrupted", {"reason": "callback_failed_after_dispatch"}
+            try:
+                confirmed = self._has_parent_receipt(claim)
+            except Exception:
+                # Preserve dispatching for a later read and release the local shutdown waiter.
+                with self._lock:
+                    self._clear_parent_continuation_inflight_locked(owner_id)
+                raise
+            if not confirmed:
+                status, details = "interrupted", {"reason": "callback_failed_after_dispatch"}
         with self._lock:
             self._clear_parent_continuation_inflight_locked(owner_id)
             try:
@@ -2123,23 +2144,13 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
                 {"terminalStatus": task.status},
             )
 
-    def _interrupt_dispatched_parent_continuations_locked(self) -> None:
-        """Fail closed after a crash in the continuation side-effect window."""
-
-        for task in list(self._tasks.values()):
-            if task.parent_continuation_status != "dispatching":
-                continue
-            interrupted = copy.deepcopy(task)
-            interrupted.parent_continuation_status = "interrupted"
-            self._commit_task_event_locked(
-                task,
-                interrupted,
-                "parent_continuation_interrupted",
-                {
-                    "terminalStatus": task.status,
-                    "reason": "process_restart_after_dispatch",
-                },
-            )
+    def _has_parent_receipt(self, task: SubAgentTask) -> bool:
+        seed = task.params.get("_taskSeed")
+        return bool(self._parent_receipt and isinstance(seed, dict)
+                    and task.parent_session_id == seed.get("sessionId")
+                    and task.parent_turn_id == (seed.get("usageParentTurnId") or seed.get("turnId"))
+                    and task.parent_client_turn_id == seed.get("clientTurnId")
+                    and self._parent_receipt(task.id, seed, task.updated_at))
 
     def _reconcile_parent_batches_locked(self) -> None:
         for task in list(self._tasks.values()):

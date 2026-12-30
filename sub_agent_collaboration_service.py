@@ -43,6 +43,7 @@ class SubAgentCollaborationPorts:
     cancel_child_runtime: Callable[..., dict[str, Any]] | None = None
     defer_cancelled_parent_delivery: Callable[[Callable[[], None]], None] | None = None
     resolve_model_route: Callable[[str, str, str | None, bool], tuple[str, str, str]] | None = None
+    parent_receipt: Callable[[str, dict[str, Any], str], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ class SubAgentCollaborationService:
             reconcile_on_init=False,
             lane_budget=ports.lane_budget,
             task_finished=ports.task_finished,
+            parent_receipt=ports.parent_receipt,
             task_status_changed=ports.task_status_changed,
             parent_delivery_settled=ports.parent_delivery_settled,
             wait_parent_idle=getattr(ports.gateway, "wait_runtime_session_idle", None),

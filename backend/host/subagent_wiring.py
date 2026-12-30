@@ -19,6 +19,7 @@ def build_collaboration(owner, roles, artifact_dir, lane_budget, completion, eve
         build_roles=lambda: roles,
         build_handlers=lambda gateway: build_sub_agent_role_handlers(gateway, roles),
         task_finished=completion.task_finished,
+        parent_receipt=owner.continuations.has_sub_agent_receipt,
         failure_handoff=partial(worker_handoff.failure_handoff, owner.runtime_runs.read_events,
                                 owner.progress_writes.unfinished_handoff),
         recover_blocked_worker=partial(subagents.recover_blocked_worker, owner.runtime_runs.read_events,

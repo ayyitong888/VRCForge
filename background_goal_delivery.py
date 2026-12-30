@@ -262,7 +262,7 @@ class BackgroundGoalDeliveryCoordinator:
             worker = self._start_owned_thread_worker(
                 self._goal.begin_agent_goal_delivery,
                 delivery_id,
-                begin_params,
+                {**begin_params, "sessionId": runtime_params.get("session_id") or runtime_params.get("sessionId")},
             )
             try:
                 delivery_start = await asyncio.wait_for(
@@ -309,9 +309,11 @@ class BackgroundGoalDeliveryCoordinator:
                 )
                 await self._emit_state(state)
                 raise BackgroundGoalDeliveryError("Background goal provider call exceeded its deadline.", 504)
+            running = delivery_start.get("delivery") or {}
             worker = self._start_owned_thread_worker(
                 self._runtime.execute,
-                {**runtime_params, "_backgroundGoalRun": True},
+                {**runtime_params, "_backgroundGoalRun": True, "_goalAttempt": running.get("attempt"),
+                 "_goalRunRevision": running.get("runRevision")},
                 agent_name=agent_name,
             )
             try:
@@ -902,6 +904,14 @@ async def _atomic_to_thread(function: Callable[..., Any], /, *args: Any, **kwarg
         except BaseException:
             pass
         raise cancelled
+
+
+def completed_goal_result(response: dict[str, Any]) -> bool:
+    """Use the live delivery decision rules before accepting a recovered result."""
+    plan = response.get("plan")
+    return (classify_runtime_plan_outcome(plan)[0] == "completed"
+            and not _find_approval_id(response) and not _find_question_id(response)
+            and not _runtime_failure_outcome(response, settled=settled_action_keys(plan))[0])
 
 
 def _find_approval_id(value: Any, *, depth: int = 0) -> str:

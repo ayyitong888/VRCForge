@@ -87,6 +87,7 @@ from backend.reflection import scheduler as review_scheduler
 from backend.sessions.queue import AgentRuntimeFollowupQueue, FollowupQueuePorts
 from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
 from backend.skills import catalog as skill_catalog
+from backend.tasks.goal_recovery import GoalRecoveryPorts
 from backend.tasks.goals import (
     AgentGoalService,
     GoalApprovalStatePorts,
@@ -262,6 +263,11 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 read_events=partial(self.journal.read, limit=0),
                 shared_state_lock=self._lock,
                 normalize_path=command_safety.normalize_filesystem_path,
+                recovery=GoalRecoveryPorts(
+                    run_events=self._runtime_run_ledger.read_events,
+                    read_turn=self._runtime_run_ledger.read_chat_turn,
+                    questions=lambda delivery_id, question_id: self.questions.goal_questions(delivery_id, question_id),
+                ),
                 uncovered_requirements=lambda goal: scoped_goal_requirement_gaps(
                     goal,
                     turn=self.progress.turn.get(),
