@@ -2,6 +2,7 @@ from tests.compaction_fixture import make_compactor
 import json
 from types import SimpleNamespace
 
+from backend.agent.contracts import PlannerModelResult
 from backend.host.gateway import AgentGateway
 from agent_memory_store import AGENT_MEMORY_SCHEMA, project_memory_is_default_safe
 from agent_receipt_facts import extract_receipt_facts
@@ -41,11 +42,12 @@ def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_p
     calls = []
 
     class Model:
-        def plan(self, prompt, **_):
+        def plan(self, prompt, *, _purpose, **_):
+            assert _purpose == "summary"
             rows = json.loads(prompt.split("\nMEMORY_EVIDENCE=", 1)[1])
             calls.append(rows)
             # A matching-looking model claim backed only by a fictional ID is discarded by the store.
-            return SimpleNamespace(text=json.dumps({"reply": "Package verified.",
+            return PlannerModelResult(finish_reason="stop", text=json.dumps({"reply": "Package verified.",
                 "memoryCandidates": [*_handles(rows), {"kind": "project_fact", "key": rows[0]["key"], "receiptId": "fiction"}]}))
 
     config = SimpleNamespace(provider="openai", model="fixture", base_url="", api_type="", api_key="fixture")

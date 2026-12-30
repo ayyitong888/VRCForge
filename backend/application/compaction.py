@@ -87,14 +87,16 @@ class ManualCompaction:
                 if not provider_requires_api_key(settings.llm_provider) or str(settings.llm_api_key or "").strip() or (
                     settings.llm_provider == "custom" and settings.gateway.mode == "none"
                 ):
-                    def summarize(prompt: str) -> str:
+                    summary_settings = replace(settings, request_purpose="summary")
+
+                    def summarize(prompt: str) -> model_sdk.LlmPlanResponse:
                         try:
-                            response = model_sdk.request_llm_plan_with_metadata(settings, prompt)
+                            response = model_sdk.request_llm_plan_with_metadata(summary_settings, prompt)
                         except Exception as exc:  # Provider errors are handled by the shared compactor.
                             record_compact_provider_receipt(provider_receipts, getattr(exc, "provider_usage", None), "provider_error")
                             raise
                         record_compact_provider_receipt(provider_receipts, getattr(response, "usage", None))
-                        return str(getattr(response, "text", "") or "")
+                        return response
                     summarizer = summarize
                 todo_items = self.progress.list(
                     project_root=request.project_root, session_id=request.session_id,

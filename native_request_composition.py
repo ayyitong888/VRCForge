@@ -11,7 +11,10 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from backend.tools.contracts import PlannerCatalogSnapshot
 
 
 SCHEMA = "vrcforge.native_request_composition.v1"
@@ -40,6 +43,8 @@ class NativePlannerRequest(dict):
         self._diagnostic_origin = dict(origin or {})
         self._diagnostic_composition = dict(composition or {})
         self._provider_turn_state = provider_turn_state
+        # Only the live projection owns its dispatch catalog. Copies start unbound.
+        self.dispatch_catalog: PlannerCatalogSnapshot | None = None
 
     def get(self, key: str, default: Any = None) -> Any:  # noqa: D401 - dict compatibility
         if key == "_providerTurnState":

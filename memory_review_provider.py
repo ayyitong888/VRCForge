@@ -11,6 +11,7 @@ import json
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
+from backend.common.values import _unique_model_json_object
 from memory_consolidation import MemoryConsolidationError, _fact_is_instruction_sensitive
 from vrchat_blendshape_agent import (
     LlmPlanResponse,
@@ -67,6 +68,8 @@ MemoryReviewRequest = Callable[[Settings, str], LlmPlanResponse]
 def _parse_provider_json(response: LlmPlanResponse, *, label: str) -> dict[str, Any]:
     if not isinstance(response, LlmPlanResponse):
         raise MemoryReviewProviderError(f"{label} provider response type is invalid.")
+    if response.finish_reason != "stop":
+        raise MemoryReviewProviderError(f"{label} provider did not return a complete text response.")
     candidate_json = str(response.text or "").strip()
     if candidate_json.startswith("```"):
         lines = candidate_json.splitlines()
@@ -82,8 +85,8 @@ def _parse_provider_json(response: LlmPlanResponse, *, label: str) -> dict[str, 
         raise ValueError("Non-finite JSON numbers are not allowed.")
 
     try:
-        payload = json.loads(candidate_json, parse_constant=reject_non_finite)
-    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        payload = json.loads(candidate_json, parse_constant=reject_non_finite, object_pairs_hook=_unique_model_json_object)
+    except (TypeError, ValueError) as exc:
         raise MemoryReviewProviderError(
             f"{label} provider returned an invalid JSON response."
         ) from exc
@@ -97,6 +100,7 @@ def dedicated_memory_review_settings(settings: Settings, *, token_cap: int) -> S
         raise MemoryReviewProviderError("Memory Review output token cap is invalid.")
     return replace(
         settings,
+        request_purpose="memory",
         gemini_thinking_level="",
         llm_system_instruction=MEMORY_REVIEW_SYSTEM_INSTRUCTION,
         llm_max_output_tokens=token_cap,
@@ -160,41 +164,26 @@ def invoke_memory_review_provider(
             raise MemoryReviewProviderError("Memory Review request contains an excluded source.")
     prompt = json.dumps(dict(request_payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     dedicated = dedicated_memory_review_settings(settings, token_cap=token_cap)
-    try:
-        response = request(dedicated, prompt)
-    except Exception:
-        raise
-    if not isinstance(response, LlmPlanResponse):
-        raise MemoryReviewProviderError("Memory Review provider response type is invalid.")
-    candidate_json = str(response.text or "").strip()
-    if candidate_json.startswith("```"):
-        lines = candidate_json.splitlines()
-        if (
-            len(lines) < 3
-            or lines[0].strip().casefold() not in {"```", "```json"}
-            or lines[-1].strip() != "```"
-        ):
-            raise MemoryReviewProviderError("Memory Review provider returned an invalid JSON response.")
-        candidate_json = "\n".join(lines[1:-1]).strip()
-    def reject_non_finite(_value: str) -> None:
-        raise ValueError("Non-finite JSON numbers are not allowed.")
-
-    try:
-        payload = json.loads(candidate_json, parse_constant=reject_non_finite)
-    except (TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise MemoryReviewProviderError("Memory Review provider returned an invalid JSON response.") from exc
-    if not isinstance(payload, dict) or set(payload) != {"candidates"} or not isinstance(payload.get("candidates"), list):
+    response = request(dedicated, prompt)
+    payload = _parse_provider_json(response, label="Memory Review")
+    if set(payload) != {"candidates"} or not isinstance(payload["candidates"], list):
         raise MemoryReviewProviderError("Memory Review provider response schema is invalid.")
     seen_bindings: set[tuple[str, ...]] = set()
     for candidate in payload["candidates"]:
-        if not isinstance(candidate, Mapping):
-            continue
+        if (not isinstance(candidate, dict)
+                or candidate.keys() - {"kind", "text", "sourceIds", "confidenceFactors"}
+                or not isinstance(candidate.get("kind"), str)
+                or not isinstance(candidate.get("text"), str)):
+            raise MemoryReviewProviderError("Memory Review provider candidate schema is invalid.")
+        factors = candidate.get("confidenceFactors", [])
+        if not isinstance(factors, list) or not all(isinstance(item, str) for item in factors):
+            raise MemoryReviewProviderError("Memory Review provider confidence factors are invalid.")
         source_ids = candidate.get("sourceIds")
         if not isinstance(source_ids, list) or not source_ids or any(
             not isinstance(source_id, str) or not source_id.strip()
             for source_id in source_ids
         ):
-            continue
+            raise MemoryReviewProviderError("Memory Review provider source references are invalid.")
         binding = tuple(sorted({source_id.strip() for source_id in source_ids}))
         if binding in seen_bindings:
             raise MemoryReviewProviderError(
@@ -288,10 +277,19 @@ def invoke_automatic_memory_provider(
     response = request(dedicated, json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":")))
     result = _parse_provider_json(response, label="Automatic memory")
     if investigation:
-        if set(result) != {"experience"} or (result["experience"] is not None and not isinstance(result["experience"], dict)):
+        from automatic_memory_pipeline import EXPERIENCE_FIELDS
+        experience = result.get("experience")
+        if set(result) != {"experience"} or (experience is not None and (
+            not isinstance(experience, dict) or set(experience) != set(EXPERIENCE_FIELDS)
+            or not all(isinstance(value, str) for value in experience.values())
+        )):
             raise MemoryReviewProviderError("Automatic diagnostic experience response is invalid.")
     elif set(result) != ({"summary"} if phase == "extract" else {"summary", "sourceIds"}) or not isinstance(result.get("summary"), str):
         raise MemoryReviewProviderError("Automatic memory response is invalid.")
+    elif phase == "consolidate" and (
+        not isinstance(result["sourceIds"], list) or not all(isinstance(item, str) for item in result["sourceIds"])
+    ):
+        raise MemoryReviewProviderError("Automatic memory source references are invalid.")
     return {**result, "usage": dict(response.usage) if isinstance(response.usage, dict) else {}}
 
 

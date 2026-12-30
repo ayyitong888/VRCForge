@@ -16,7 +16,7 @@ from agent_native_history_store import NativeHistoryStore, project_native_bindin
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_task_loop import AgentTaskLoop
 from agent_tool_result_contract import normalize_agent_tool_result
-from backend.agent.contracts import PlannerTurnMetadata
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from backend.agent.planner import RuntimePlannerService
 from backend.common.values import McpResult
 from backend.compaction.completion_facts import RUNTIME_READ, completion, pinned_section
@@ -67,7 +67,11 @@ def _gateway(root):
     turn = _Turn(PlannerTurnMetadata(verified_context_limit=128_000, native_binding=config.native_binding(),
                                      provider=config.provider, model=config.model))
     turn.current_config = lambda: config
-    summary = SimpleNamespace(plan=lambda _prompt, **_kwargs: SimpleNamespace(text=SUMMARY))
+    def summarize(_prompt, *, _purpose, **_kwargs):
+        assert _purpose == "summary"
+        return PlannerModelResult(text=SUMMARY, finish_reason="stop")
+
+    summary = SimpleNamespace(plan=summarize)
     planner = RuntimePlannerService(
         catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
         model=make_runtime_model(turn, gateway=gateway), turn=turn, compactor=make_compactor(turn, summary, gateway),

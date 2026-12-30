@@ -154,7 +154,7 @@ def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_requ
 
     def request(_settings, _prompt, *, stream_activity_callback, **_kwargs):
         stream_activity_callback({"kind": "reasoning_activity"})
-        return LlmPlanResponse(text="fixture reply", usage={}, reasoning={})
+        return LlmPlanResponse(text="fixture reply", usage={}, reasoning={}, finish_reason="stop")
 
     composition.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
     try:
@@ -167,7 +167,8 @@ def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_requ
                          side_effect=lambda payload: telegram_phases.append(payload["phase"])),
             binding.bind({}),
         ):
-            model.prepare().plan("summarize", _deadline=time.monotonic() + 120)
+            summary = model.prepare().plan("summarize", _purpose="summary", _deadline=time.monotonic() + 120)
+            assert summary.finish_reason == "stop"
             with patch.object(composition.PROVIDER_TEXT_PROBE, "probe", return_value="allow"):
                 model.prepare().review("review")
             for _ in range(2):
@@ -237,7 +238,7 @@ def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
         receipt.finish({}, success=len(calls) > 1, error="fixture" if len(calls) == 1 else "")
         if len(calls) == 1:
             raise RuntimeError("fixture failed without usage")
-        return LlmPlanResponse(text="ok", reasoning={}, usage={})
+        return LlmPlanResponse(text="ok", reasoning={}, usage={}, finish_reason="stop")
 
     context = {"sessionId": "index-session", "turnId": "index-turn", "clientTurnId": "index-client"}
     composition.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
@@ -252,7 +253,7 @@ def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
                     model.plan("first")
                 model.plan_native(attach_native_request_composition({
                     "instructions": "private-composition-text", "messages": [], "tools": []}))
-                model.prepare().plan("compact", _deadline=time.monotonic() + 30)
+                model.prepare().plan("compact", _purpose="summary", _deadline=time.monotonic() + 30)
         assert [r["requestIndex"] for r in records] == [1, 1, 2, 2, 3, 3]
         assert [r["phase"] for r in records] == ["planner"] * 2 + ["native"] * 2 + ["compaction"] * 2
         assert records[2]["metrics"]["nativeComposition"]["instructions"]["chars"] == len("private-composition-text")
@@ -763,8 +764,10 @@ def test_compactor_uses_injected_model_owner_and_propagates_cancellation() -> No
     binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
 
     class CancelledModel:
-        def plan(self, prompt: str, *, _deadline=None, _usage_callback=None):
+        def plan(self, prompt: str, *, _purpose, _deadline=None, _usage_callback=None):
             assert prompt == "compact prompt"
+            assert _purpose == "summary"
+            assert callable(_usage_callback)
             assert isinstance(_deadline, float)
             raise RuntimePlannerProviderCancelledError("cancelled")
 

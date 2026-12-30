@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, avatar_descriptor_binding_facts, extract_receipt_facts
-from backend.compaction import completion_facts
+from backend.compaction import completion_facts, summary_result
 from backend.compaction.batch_history import history_object, iter_history
 from backend.compaction.scene_receipt_facts import current_receipt_facts, matches_project, receipt_text
 from backend.providers import errors as provider_errors
@@ -983,46 +983,6 @@ def _build_prompt(
     )
 
 
-def _narrative_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any], set[str], dict | None]:
-    candidates = []
-    superseded = set()
-    need = None
-    # Native providers may put a serialized handoff inside their normal reply
-    # envelope. Interpret headings in the decoded prose, preserving other text.
-    for _ in range(2):
-        envelope = raw
-        if isinstance(raw, str):
-            content = raw.strip()
-            if content.startswith(("```json\n", "```\n")) and content.endswith("```"):
-                content = content.partition("\n")[2][:-3].strip()
-            if not content.startswith("{"):
-                break
-            try:
-                envelope = json.loads(content)
-            except ValueError:
-                break
-        if not isinstance(envelope, Mapping):
-            break
-        reply = envelope.get("reply")
-        if reply is None and set(envelope) <= {"handoff", "memoryCandidates", "supersededSourceIds", "guidanceNeed"}:
-            reply = envelope.get("handoff")
-        if not isinstance(reply, str):
-            break
-        if select_memory and isinstance(envelope.get("memoryCandidates"), list):
-            candidates = envelope["memoryCandidates"][:5]
-        if isinstance(envelope.get("supersededSourceIds"), list):
-            superseded.update(source_id.strip() for source_id in envelope["supersededSourceIds"]
-                              if isinstance(source_id, str) and source_id.strip())
-        if isinstance(envelope.get("guidanceNeed"), dict):
-            need = envelope["guidanceNeed"]
-        raw = reply
-    if not isinstance(raw, str):
-        raise ValueError("schema_error")
-    if not raw.strip():
-        raise ValueError("empty_response")
-    return raw.strip(), candidates, superseded, need
-
-
 def _extract_provider_payload(raw: Any, *, handoff: bool = False) -> tuple[str, Any]:
     if isinstance(raw, Mapping):
         return "json", dict(raw)
@@ -1036,6 +996,9 @@ def _extract_provider_payload(raw: Any, *, handoff: bool = False) -> tuple[str, 
     try:
         parsed = json.loads(candidate)
     except json.JSONDecodeError as parse_error:
+        if not handoff and not candidate.startswith("{"):
+            # A prose summary can quote JSON or end in a bracketed reference.
+            return "summary", candidate
         if handoff and candidate.startswith("{") and candidate.endswith("}") and parse_error.pos == len(candidate) - 1:
             # A final object close can omit the preceding array terminator. Keep
             # every emitted token and require a full parse before graph validation.
@@ -1093,7 +1056,7 @@ def _render_structured(payload: Mapping[str, Any], language: str) -> str:
             return summary
         raise ValueError("empty_response")
 
-    if not all(field in payload for field in _STRUCTURED_FIELDS):
+    if "action" in payload or not all(field in payload for field in _STRUCTURED_FIELDS):
         raise ValueError("schema_error")
     current_goal = payload.get("currentGoal")
     if not isinstance(current_goal, str):
@@ -1867,6 +1830,7 @@ def compact_context(
     complete_summary = ""
     summary_source = "fallback"
     fidelity = "fallback"
+    budgeted_draft = None
     completed_summaries: list[str] = []
     completed_pages = 0
     guidance_need = None
@@ -1939,12 +1903,12 @@ def compact_context(
                 continue
             try:
                 if native_narrative:
-                    payload, page_memories, superseded_notes, page_need = _narrative_response(
+                    payload, page_memories, superseded_notes, page_need = summary_result.narrative_response(
                         raw, select_memory=bool(memory_evidence),
                     )
                     payload_kind = "narrative"
                 else:
-                    payload_kind, payload = _extract_provider_payload(raw, handoff=handoff)
+                    payload_kind, payload = _extract_provider_payload(summary_result.summary_content(raw), handoff=handoff)
                 output_scanner = _Redactor(
                     authorized_paths=normalized_authorized_paths,
                     project_root=project_root,
@@ -1993,10 +1957,14 @@ def compact_context(
                     )
                     rewrite_tokens = request_tokens(rewrite_prompt)
                     if rewrite_tokens <= request_budget:
+                        # The framed draft fits a verified window. Keep it intact if
+                        # shortening fails. Host-added facts retain their own budget.
+                        if normalized_real_context_limit:
+                            budgeted_draft = candidate
                         request_estimates.append(rewrite_tokens)
                         attempts += 1
                         try:
-                            rewritten, _, _, rewrite_need = _narrative_response(
+                            rewritten, _, _, rewrite_need = summary_result.narrative_response(
                                 summarizer(rewrite_prompt), select_memory=bool(memory_evidence),
                             )
                             rewritten = output_scanner.redact(rewritten)
@@ -2040,8 +2008,12 @@ def compact_context(
             except CancelledError:
                 raise
             except ValueError as exc:
-                fallback_reason = str(exc) if str(exc) in {"empty_response", "schema_error"} else "schema_error"
-                if handoff and fallback_reason == "schema_error" and not schema_feedback and page_attempts.count < MAX_PROVIDER_ATTEMPTS:
+                if isinstance(exc, summary_result.IncompleteSummary):
+                    fallback_reason = str(exc)
+                else:
+                    fallback_reason = "empty_response" if str(exc) == "empty_response" else "schema_error"
+                if (handoff and fallback_reason != "empty_response" and not schema_feedback
+                        and page_attempts.count < MAX_PROVIDER_ATTEMPTS):
                     schema_feedback = exc.feedback if isinstance(exc, HandoffSchemaError) else (
                         "Write the handoff as plain prose." if native_narrative else
                         "Return a readable JSON edit object using nodes, edges and removeEdges."
@@ -2070,8 +2042,10 @@ def compact_context(
         if native_narrative and handoff_warning:
             complete_summary = f"{handoff_warning}\n\n{complete_summary}"
         complete_summary = coverage_notice + complete_summary
-        summary = (_bound_summary(complete_summary, _NATIVE_NARRATIVE_MAX_CHARS) if native_narrative else complete_summary
-                   if handoff else _bound_summary(complete_summary, summary_max_chars))
+        if native_narrative and complete_summary != budgeted_draft:
+            summary = _bound_summary(complete_summary, _NATIVE_NARRATIVE_MAX_CHARS)
+        else:
+            summary = complete_summary if handoff else _bound_summary(complete_summary, summary_max_chars)
         if coverage_notice and not summary.startswith(coverage_notice):
             # The full-summary pointer must not hide omitted source coverage.
             summary = coverage_notice + summary

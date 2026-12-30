@@ -9,6 +9,11 @@ from test_vrchat_blendshape_agent import make_llm_settings
 from vrchat_blendshape_agent import _request_llm_protocol_with_metadata
 
 
+def _wire_parts(content):
+    # Vertex SDKs serialize Part fields using either their names or their JSON aliases.
+    return [genai.types.Part.model_validate(part) for part in content["parts"]]
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 def test_vertex_native_tool_round_trip_uses_sdk_wire(monkeypatch, streaming):
     requests = []
@@ -65,11 +70,13 @@ def test_vertex_native_tool_round_trip_uses_sdk_wire(monkeypatch, streaming):
         settings, "generate_content", "fallback", [], callback, native_messages=history, native_tools=tools,
     )
     replayed_call, tool_reply = requests[1]["contents"][1:]
-    assert replayed_call["parts"][0]["function_call"]["name"] == "read_file"
-    assert replayed_call["parts"][0]["thought_signature"] == "AAECAw=="
-    assert tool_reply["parts"][0]["function_response"] == {
-        "name": "read_file", "response": {"result": {"text": "expected manual"}},
-    }
+    replayed_part, = _wire_parts(replayed_call)
+    assert replayed_part.function_call == genai.types.FunctionCall(name="read_file", args={"path": "manual.txt"})
+    assert replayed_part.thought_signature == b"\x00\x01\x02\x03"
+    reply_part, = _wire_parts(tool_reply)
+    assert reply_part.function_response == genai.types.FunctionResponse(
+        name="read_file", response={"result": {"text": "expected manual"}},
+    )
     assert second.text == "File read."
     assert second.finish_reason == "stop"
     if streaming:
@@ -141,15 +148,17 @@ def test_google_native_stream_keeps_ordered_parallel_calls_and_wire_ids(monkeypa
         settings, "generate_content", "fallback", [], deltas.append, native_messages=history, native_tools=tools,
     )
     replayed, replies = requests[1]["contents"][1:]
-    parts = replayed["parts"]
-    signature_key, call_key, response_key = (
-        ("thought_signature", "function_call", "function_response") if provider == "vertexai"
-        else ("thoughtSignature", "functionCall", "functionResponse")
-    )
-    assert [parts[0]["text"], parts[2]["text"]] == ["First. ", "Next. "]
-    assert parts[1][signature_key] == "AAECAw=="
-    assert [parts[index][call_key].get("id") for index in (1, 3)] == (ids if with_ids else [None, None])
-    responses = [part[response_key] for part in replies["parts"]]
-    assert [response.get("id") for response in responses] == (ids if with_ids else [None, None])
-    assert [response["response"]["result"]["path"] for response in responses] == paths
+    first_text, first_call, next_text, next_call = _wire_parts(replayed)
+    assert [first_text.text, next_text.text] == ["First. ", "Next. "]
+    assert first_call.thought_signature == b"\x00\x01\x02\x03"
+    assert next_call.thought_signature is None
+    wire_ids = ids if with_ids else [None, None]
+    assert [first_call.function_call, next_call.function_call] == [
+        genai.types.FunctionCall(name="read_file", id=call_id, args={"path": path})
+        for call_id, path in zip(wire_ids, paths)
+    ]
+    assert [part.function_response for part in _wire_parts(replies)] == [
+        genai.types.FunctionResponse(name="read_file", id=call_id, response={"result": {"path": path}})
+        for call_id, path in zip(wire_ids, paths)
+    ]
     assert second.text == "Both read."

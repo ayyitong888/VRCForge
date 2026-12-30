@@ -57,7 +57,9 @@ def test_automatic_summary_phases_use_dedicated_no_tool_provider(phase):
         result = {"summary": "A scoped historical summary"}
         if phase == "consolidate":
             result["sourceIds"] = ["source-a"]
-        return LlmPlanResponse(text=json.dumps(result), reasoning="", usage={"input_tokens": 12})
+        return LlmPlanResponse(
+            text=json.dumps(result), reasoning="", usage={"input_tokens": 12}, finish_reason="stop"
+        )
 
     result = invoke_memory_review_provider(_settings(), {
         "schema": "vrcforge.automatic_memory_request.v1", "phase": phase,
@@ -123,7 +125,7 @@ def test_project_chat_input_is_evidence_not_a_candidate_fact() -> None:
 
     def request(_settings, prompt):
         prompts.append(json.loads(prompt))
-        return LlmPlanResponse(text='{"candidates": []}', reasoning={})
+        return LlmPlanResponse(text='{"candidates": []}', reasoning={}, finish_reason="stop")
 
     result = invoke_memory_review_provider(_settings(), payload, token_cap=512, request=request)
     assert result["candidates"] == []
@@ -183,7 +185,12 @@ def test_dedicated_openai_transport_disables_nested_sdk_retries(
         @staticmethod
         def create(**_kwargs):
             return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content='{"candidates": []}'))],
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(role="assistant", content='{"candidates": []}'),
+                        finish_reason="stop",
+                    )
+                ],
                 usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2),
             )
 
@@ -200,6 +207,7 @@ def test_dedicated_openai_transport_disables_nested_sdk_retries(
     response = request_openai_compatible_plan_with_metadata(dedicated, "{}")
 
     assert response.text == '{"candidates": []}'
+    assert response.finish_reason == "stop"
     assert len(client_kwargs) == 1
     http_client = client_kwargs[0].pop("http_client")
     assert http_client.follow_redirects is False
@@ -215,7 +223,8 @@ def test_dedicated_anthropic_transport_disables_nested_sdk_retries(
         @staticmethod
         def create(**_kwargs):
             return SimpleNamespace(
-                content=[SimpleNamespace(text='{"candidates": []}')],
+                content=[SimpleNamespace(type="text", text='{"candidates": []}')],
+                stop_reason="end_turn",
                 usage=SimpleNamespace(input_tokens=1, output_tokens=1),
             )
 
@@ -234,6 +243,7 @@ def test_dedicated_anthropic_transport_disables_nested_sdk_retries(
     response = request_anthropic_plan_with_metadata(dedicated, "{}")
 
     assert response.text == '{"candidates": []}'
+    assert response.finish_reason == "stop"
     assert len(client_kwargs) == 1
     http_client = client_kwargs[0].pop("http_client")
     assert http_client.follow_redirects is False
@@ -256,6 +266,7 @@ def test_provider_adapter_sends_only_request_json_and_discards_reasoning() -> No
             text='```json\n{"candidates": []}\n```',
             reasoning={"items": [{"text": "must not escape"}]},
             usage={"inputTokens": 12, "outputTokens": 3, "totalTokens": 15},
+            finish_reason="stop",
         )
 
     result = invoke_memory_review_provider(_settings(), _payload(), token_cap=256, request=request)
@@ -305,6 +316,7 @@ def test_dreaming_provider_uses_byok_model_with_distinct_plan_and_review_prompts
             text='{"duplicateGroups":[{"keepId":"mem-a","removeIds":["mem-b"]}]}',
             reasoning={"private": "discarded"},
             usage={"totalTokens": 8},
+            finish_reason="stop",
         )
 
     payload = _dreaming_payload(review=review)
@@ -333,29 +345,32 @@ def test_shared_memory_provider_routes_dreaming_without_separate_provider_config
         request=lambda _settings, _prompt: LlmPlanResponse(
             text='{"duplicateGroups":[]}',
             reasoning={},
+            finish_reason="stop",
         ),
     )
     assert result["duplicateGroups"] == []
 
 
 @pytest.mark.parametrize(
-    "response_text",
+    ("response_text", "expected_error"),
     [
-        "not json",
-        "[]",
-        'prefix {"candidates": []}',
-        '{"candidates": []} suffix',
-        '```json\n{"candidates": []}\n``` suffix',
-        '{"candidates": [], "extra": true}',
-        '{"candidates": {}}',
-        '{"candidates": [NaN]}',
+        ("not json", "invalid JSON response"),
+        ("[]", "response schema is invalid"),
+        ('prefix {"candidates": []}', "invalid JSON response"),
+        ('{"candidates": []} suffix', "invalid JSON response"),
+        ('```json\n{"candidates": []}\n``` suffix', "invalid JSON response"),
+        ('{"candidates": [], "extra": true}', "response schema is invalid"),
+        ('{"candidates": {}}', "response schema is invalid"),
+        ('{"candidates": [NaN]}', "invalid JSON response"),
     ],
 )
-def test_provider_adapter_rejects_non_contract_output(response_text: str) -> None:
-    with pytest.raises(MemoryReviewProviderError):
+def test_provider_adapter_rejects_non_contract_output(response_text: str, expected_error: str) -> None:
+    with pytest.raises(MemoryReviewProviderError, match=expected_error):
         invoke_memory_review_provider(
             _settings(),
             _payload(),
             token_cap=256,
-            request=lambda _settings, _prompt: LlmPlanResponse(text=response_text, reasoning={}),
+            request=lambda _settings, _prompt: LlmPlanResponse(
+                text=response_text, reasoning={}, finish_reason="stop"
+            ),
         )

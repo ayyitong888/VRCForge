@@ -2,6 +2,7 @@ from tests.compaction_fixture import make_compactor
 import json
 from types import SimpleNamespace
 
+from backend.agent.contracts import PlannerModelResult
 from backend.host.gateway import AgentGateway
 from agent_handoff_folding import pack_native_handoff
 from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
@@ -17,8 +18,10 @@ def test_first_compaction_indexes_completed_native_receipts_and_archives_older_p
     monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
 
     class SummaryModel:
-        def plan(self, _prompt, **_kwargs):
-            return SimpleNamespace(text=json.dumps({"reply": "Retained the observed desktop work."}))
+        def plan(self, _prompt, *, _purpose, **_kwargs):
+            assert _purpose == "summary"
+            return PlannerModelResult(text=json.dumps({"reply": "Retained the observed desktop work."}),
+                                      finish_reason="stop")
 
     config = SimpleNamespace(provider="openai", model="fixture", base_url="", api_type="", api_key="fixture")
     compactor = make_compactor(

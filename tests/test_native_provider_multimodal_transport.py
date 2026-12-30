@@ -40,8 +40,8 @@ def test_native_image_history_reaches_sdk_wire_as_images(monkeypatch, provider, 
             {"content": {"role": "model", "parts": [{"text": "seen"}]}, "finishReason": "STOP"}
         ]})
 
-    http_client = httpx.Client(transport=httpx.MockTransport(transport))
     if provider == "anthropic":
+        http_client = httpx.Client(transport=httpx.MockTransport(transport))
         sdk = anthropic.Anthropic
 
         def client(**kwargs):
@@ -51,9 +51,12 @@ def test_native_image_history_reaches_sdk_wire_as_images(monkeypatch, provider, 
         monkeypatch.setattr(anthropic, "Anthropic", client)
     else:
         sdk = genai.Client
-        monkeypatch.setattr(genai, "Client", lambda **kwargs: sdk(
-            **kwargs, http_options={"httpx_client": http_client}
-        ))
+
+        def client(**kwargs):
+            kwargs["http_options"]["client_args"]["transport"] = httpx.MockTransport(transport)
+            return sdk(**kwargs)
+
+        monkeypatch.setattr(genai, "Client", client)
 
     settings = make_llm_settings(provider, model="test-model", base_url="")
     receipt = _request_llm_protocol_with_metadata(

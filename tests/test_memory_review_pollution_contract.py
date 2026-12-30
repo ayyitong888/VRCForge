@@ -254,5 +254,6 @@ def test_provider_adapter_rejects_sensitive_source_and_duplicate_binding_before_
             request=lambda _settings, _prompt: LlmPlanResponse(
                 text=duplicate_response,
                 reasoning={},
+                finish_reason="stop",
             ),
         )

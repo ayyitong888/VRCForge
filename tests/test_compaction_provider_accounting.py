@@ -101,7 +101,7 @@ def test_cache_write_accumulates_and_keeps_independent_coverage():
 
 def model_fixture(monkeypatch, request):
     model = make_runtime_model(SimpleNamespace(current_config=fixture_config))
-    monkeypatch.setattr(dashboard.PROVIDER_TEXT_PROBE, "probe_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(dashboard.PROVIDER_TEXT_PROBE, "probe_settings", lambda _: SimpleNamespace(request_purpose="planner"))
     monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
     monkeypatch.setattr(RuntimeTurnSignals, "cancelled", lambda _: False)
     return model
@@ -109,17 +109,19 @@ def model_fixture(monkeypatch, request):
 
 def test_compactor_records_each_page_and_failed_attempt_without_forwarding_private_callback(monkeypatch):
     calls, receipts = [], []
-    def request(_settings, prompt, **kwargs):
-        calls.append(prompt)
-        assert "_usage_callback" not in kwargs and "_deadline" not in kwargs
+    def request(settings, prompt, **kwargs):
+        calls.append((settings, kwargs))
         if len(calls) == 2:
             raise RuntimeError("HTTP 503 temporary")
-        return PlannerModelResult("Safe summary", usage=USAGE)
+        return PlannerModelResult("Safe summary", usage=USAGE, finish_reason="stop")
     model = model_fixture(monkeypatch, request)
     compactor = make_compactor(SimpleNamespace(current_config=fixture_config), model, dashboard.AGENT_GATEWAY)
     result = compactor.compact(({"role": "user", "text": "字" * 3000},), {
         "targetTokens": 2000, "realContextLimit": 6000, "_recordUsage": lambda prompt, usage: receipts.append((prompt, usage))})
     assert len(receipts) == len(calls) == result["providerAttempts"] == 3
+    for settings, kwargs in calls:
+        assert settings.request_purpose == "summary"
+        assert "_usage_callback" not in kwargs and "_deadline" not in kwargs and "_purpose" not in kwargs
     assert receipts[0][1] == USAGE and receipts[2][1] == USAGE
     assert receipts[1][1].get("exact") is not True
     assert result["completeness"]["summarizerInputComplete"] is True
@@ -130,7 +132,7 @@ def test_compaction_absolute_deadline_stops_active_worker_and_later_pages(monkey
     def request(_settings, prompt, *, cancel_event, **kwargs):
         calls.append(prompt)
         if len(calls) == 1:
-            return PlannerModelResult("Safe first page", usage=USAGE)
+            return PlannerModelResult("Safe first page", usage=USAGE, finish_reason="stop")
         assert cancel_event.wait(1), "whole-compaction deadline must cancel the worker"
         raise RuntimeError("transport closed")
     model = model_fixture(monkeypatch, request)
@@ -148,11 +150,12 @@ def test_cancel_after_receipt_preserves_known_usage(monkeypatch):
     finished, receipts = [], []
     def request(*args, **kwargs):
         finished.append(True)
-        return PlannerModelResult("Safe summary", usage=USAGE)
+        return PlannerModelResult("Safe summary", usage=USAGE, finish_reason="stop")
     model = model_fixture(monkeypatch, request)
     monkeypatch.setattr(RuntimeTurnSignals, "cancelled", lambda _: bool(finished))
     with pytest.raises(RuntimePlannerProviderCancelledError):
-        model.prepare().plan("fixture", _deadline=time.monotonic() + 1, _usage_callback=receipts.append)
+        model.prepare().plan("fixture", _purpose="summary", _deadline=time.monotonic() + 1,
+                             _usage_callback=receipts.append)
     assert receipts == [USAGE]
 
 
@@ -160,7 +163,8 @@ def test_expired_deadline_does_not_admit_or_charge_a_provider_attempt(monkeypatc
     receipts = []
     model = model_fixture(monkeypatch, lambda *_a, **_k: pytest.fail("expired call was admitted"))
     with pytest.raises(RuntimePlannerProviderTimeoutError) as raised:
-        model.prepare().plan("fixture", _deadline=time.monotonic() - 1, _usage_callback=receipts.append)
+        model.prepare().plan("fixture", _purpose="summary", _deadline=time.monotonic() - 1,
+                             _usage_callback=receipts.append)
     assert raised.value.phase == "compaction"
     assert receipts == [] and model.workers.active_call_count() == 0
 
@@ -197,7 +201,7 @@ def test_compaction_calibration_uses_paired_receipt_and_is_scoped_to_model_proto
     calls = []
     def request(_settings, prompt, **kwargs):
         calls.append(prompt)
-        return PlannerModelResult("Safe summary", usage={
+        return PlannerModelResult("Safe summary", finish_reason="stop", usage={
             **USAGE, "inputTokens": estimate_compaction_prompt_tokens(prompt) * 2})
     model = model_fixture(monkeypatch, request)
     config = fixture_config()

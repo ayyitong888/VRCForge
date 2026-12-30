@@ -1,4 +1,5 @@
 from tests.compaction_fixture import make_compactor
+from backend.agent.contracts import PlannerModelResult
 from backend.providers.errors import RuntimePlannerProviderTimeoutError
 from hashlib import sha256
 import json
@@ -26,12 +27,13 @@ def compaction(tmp_path, monkeypatch):
     def run(responses=(SUMMARY,)):
         replies = iter(responses)
 
-        def plan(prompt, **kwargs):
+        def plan(prompt, *, _purpose, **kwargs):
+            assert _purpose == "summary"
             prompts.append(prompt)
             reply = next(replies)
             if isinstance(reply, Exception):
                 raise reply
-            return SimpleNamespace(text=reply)
+            return PlannerModelResult(text=reply, finish_reason="stop")
 
         compactor = make_compactor(SimpleNamespace(current_config=lambda: config),
                                                         SimpleNamespace(plan=plan), gateway)

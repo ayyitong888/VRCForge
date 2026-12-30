@@ -19,7 +19,6 @@ from provider_runtime_adapters import (
     ProviderNativeToolRejection,
     ProviderRuntimeRequest,
     ProviderRuntimeResponse,
-    _TOOL_SCHEMA,
 )
 from responses_native_protocol import (
     NativeResponse,
@@ -136,10 +135,6 @@ class ChatGPTResponsesAdapter:
         return self._send_request(request, normalized_content)
 
     def _send_request(self, request: ProviderRuntimeRequest, user_content: Any) -> ProviderRuntimeResponse:
-        if request.mode not in {"planner", "probe"}:
-            raise ValueError("ChatGPT Responses request mode is invalid.")
-        if request.structured_output and request.mode != "probe":
-            raise ValueError("Structured output is only supported for a provider probe.")
         payload: dict[str, Any] = {
             "model": self._require_model(request.model),
             "input": [{"role": "user", "content": user_content}],
@@ -151,16 +146,39 @@ class ChatGPTResponsesAdapter:
         effort = direct_reasoning_effort(request.reasoning_effort)
         if effort:
             payload["reasoning"] = {"effort": effort, **({"summary": "auto"} if effort != "none" else {})}
-        if request.mode == "planner":
-            payload["tools"] = _namespace_tools([_TOOL_SCHEMA])
-        elif request.structured_output:
-            payload["text"] = {"format": {"type": "json_object"}}
+        request.configure_output(payload)
+        if "tools" in payload:
+            payload["tools"] = _namespace_tools(payload["tools"])
+
+        # A sparse terminal can omit earlier text and tool events. Keep the
+        # evidence until the stream returns its final usage and status.
+        auxiliary = request.mode in {"summary", "memory"}
+        text_parts: list[str] = []
+        tool_activity = False
+
+        def on_text(delta: str) -> None:
+            text_parts.append(delta)
+            if request.stream_callback is not None:
+                request.stream_callback(delta)
+
+        def on_activity(event: dict[str, Any]) -> None:
+            nonlocal tool_activity
+            if event.get("kind") == "tool_call_activity":
+                tool_activity = True
+            if request.stream_activity_callback is not None:
+                request.stream_activity_callback(event)
+
         response = self._stream_response(
             payload,
             cancel_event=request.cancel_event,
-            stream_callback=request.stream_callback,
-            activity_callback=request.stream_activity_callback,
+            stream_callback=on_text if auxiliary else request.stream_callback,
+            activity_callback=on_activity if auxiliary else request.stream_activity_callback,
+            request_observer=request.stream_activity_callback,
         )
+        if tool_activity:
+            raise ChatGPTResponseError("ChatGPT Responses returned an unexpected tool call.", response)
+        if text_parts and not response.get("output") and not response.get("output_text"):
+            response["output_text"] = "".join(text_parts)
         try:
             return self._planner_parser.parse_response(
                 response,
@@ -205,6 +223,7 @@ class ChatGPTResponsesAdapter:
             cancel_event=cancel_event,
             stream_callback=stream_callback,
             activity_callback=stream_activity_callback,
+            request_observer=stream_activity_callback,
         )
         try:
             return _parse_native_response(response, tools, allow_empty_final=is_hidden_continuation(messages))
@@ -283,6 +302,7 @@ class ChatGPTResponsesAdapter:
         cancel_event: Any | None,
         stream_callback: Callable[[str], None] | None,
         activity_callback: Callable[[dict[str, Any]], None] | None,
+        request_observer: Callable[[dict[str, Any]], None] | None,
     ) -> Any:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("ChatGPT Responses request cancelled.")
@@ -308,7 +328,7 @@ class ChatGPTResponsesAdapter:
             error_factory=lambda message, response: ChatGPTResponseError(message, response),
             provider_label="ChatGPT Responses",
             release_client=release,
-            request_observer=activity_callback,
+            request_observer=request_observer,
             response_headers_callback=self._remember_turn_state if self._turn_state is not None else None,
         )
 

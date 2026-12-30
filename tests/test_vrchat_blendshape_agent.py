@@ -186,6 +186,15 @@ class ProviderStreamingTests(unittest.TestCase):
         sys.modules["google"] = google_module
         sys.modules["google.genai"] = genai_module
 
+    def assert_google_client_options(self, **expected) -> None:
+        kwargs = FakeGoogleClient.instances[0].kwargs
+        hooks = kwargs["http_options"]["client_args"]["event_hooks"]
+        self.assertEqual(set(hooks), {"request", "response"})
+        for callbacks in hooks.values():
+            self.assertEqual(len(callbacks), 1)
+            self.assertTrue(callable(callbacks[0]))
+        self.assertEqual(kwargs, {**expected, "http_options": {"client_args": {"event_hooks": hooks}}})
+
     def test_gemini_streams_text_chunks(self) -> None:
         self.install_fake_google()
         settings = make_llm_settings("gemini", model="gemini-test", base_url="")
@@ -195,7 +204,7 @@ class ProviderStreamingTests(unittest.TestCase):
 
         self.assertEqual(response.text, '{"reply":"hello"}')
         self.assertEqual(chunks, ['{"reply":"hel', 'lo"}'])
-        self.assertEqual(FakeGoogleClient.instances[0].kwargs, {"api_key": "test-key"})
+        self.assert_google_client_options(api_key="test-key")
         self.assertEqual(FakeGoogleClient.instances[0].models.generate_content_calls, [])
         self.assertEqual(FakeGoogleClient.instances[0].models.generate_content_stream_calls[0]["model"], "gemini-test")
 
@@ -208,7 +217,7 @@ class ProviderStreamingTests(unittest.TestCase):
 
         self.assertEqual(response.text, '{"reply":"hello"}')
         self.assertEqual(chunks, ['{"reply":"hel', 'lo"}'])
-        self.assertEqual(FakeGoogleClient.instances[0].kwargs, {"vertexai": True, "project": "demo", "location": "asia-northeast1"})
+        self.assert_google_client_options(vertexai=True, project="demo", location="asia-northeast1")
         self.assertEqual(FakeGoogleClient.instances[0].models.generate_content_calls, [])
         self.assertEqual(FakeGoogleClient.instances[0].models.generate_content_stream_calls[0]["model"], "gemini-vertex")
 

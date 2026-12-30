@@ -49,7 +49,8 @@ def run(tmp_path, monkeypatch):
         with chat_scope({"chatId": "chat"}) if chat else nullcontext():
             if chat:
                 bind_visible_timeline(lambda kind, **data: state.visible.append(data))
-            return state.model.plan("private-prompt", _deadline=time.monotonic() + 10 if compact else None,
+            return state.model.plan("private-prompt", _purpose="summary" if compact else "planner",
+                                    _deadline=time.monotonic() + 10 if compact else None,
                                     _usage_callback=state.receipts.append if compact else None)
 
     state.request = request

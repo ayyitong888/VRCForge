@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from backend.providers.aux_request_policy import (
+    DEFAULT_LLM_SYSTEM_INSTRUCTION, requires_json_object, system_instruction,
+)
 from backend.providers.reasoning_stream import merge_chat_reasoning
 from backend.providers.web_search import native_search_tool, search_unsupported
 from backend.diagnostics.request_details import RequestDetails, observe
@@ -75,9 +78,6 @@ DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_VERTEX_AI_BASE_URL = ""
 DEFAULT_CUSTOM_BASE_URL = ""
 DEFAULT_LLM_PROVIDER = "gemini"
-DEFAULT_LLM_SYSTEM_INSTRUCTION = (
-    "You are a VRChat blendshape planning assistant. Reply with JSON only and no Markdown."
-)
 MAX_LLM_OUTPUT_TOKENS = 65_536
 SUPPORTED_LLM_PROVIDERS = (
     "gemini",
@@ -161,6 +161,7 @@ class Settings:
     gateway: Gateway = Gateway()
     native_web_search: bool = False
     provider_clients: ProviderClients | None = field(default=None, repr=False, compare=False)
+    request_purpose: str = "planner"
 
 
 @dataclass
@@ -190,7 +191,8 @@ def _provider_finish_reason(value: Any) -> str:
 def _gemini_finish_reason(response: Any) -> str:
     candidates = as_list(get_value(response, "candidates"))
     candidate = candidates[0] if candidates else {}
-    return _provider_finish_reason(get_value(candidate, "finish_reason"))
+    finish = _provider_finish_reason(get_value(candidate, "finish_reason") or get_value(candidate, "finishReason"))
+    return "" if finish == "finish_reason_unspecified" else finish
 
 
 def _truncated_tool_call(call: Any) -> dict[str, Any]:
@@ -2197,109 +2199,78 @@ def request_responses_plan_with_metadata(
     image_paths = normalize_reference_image_paths(reference_image_paths=reference_image_paths)
     provider = normalize_provider_name(settings.llm_provider)
     native_requested = native_messages is not None or native_tools is not None
-    if provider == "chatgpt" or native_requested:
-        adapter_type = (
-            ChatGPTResponsesAdapter if provider == "chatgpt"
-            else DeepSeekResponsesAdapter if provider == "deepseek"
-            else OpenAIResponsesAdapter
+    if provider == "chatgpt":
+        adapter = ChatGPTResponsesAdapter(
+            api_key=settings.llm_api_key,
+            base_url=settings.llm_base_url,
+            client_factory=client_factory,
+            session_id=session_id,
+            native_turn_state=native_turn_state,
+            **({"fast_mode": True} if settings.chatgpt_fast_mode else {}),
         )
+    else:
+        adapter_type = DeepSeekResponsesAdapter if provider == "deepseek" else OpenAIResponsesAdapter
+        options = _llm_sdk_retry_kwargs(settings)
+        if not native_requested:
+            options.update(_openrouter_transport_kwargs(settings))
         adapter = adapter_type(
             api_key=settings.llm_api_key,
             base_url=settings.llm_base_url,
             client_factory=client_factory,
+            clients=getattr(settings, "provider_clients", None),
+            provider=provider,
             **({"gateway": settings.gateway} if provider == "custom" else {}),
-            **(
-                {"session_id": session_id, "native_turn_state": native_turn_state,
-                 **({"fast_mode": True} if settings.chatgpt_fast_mode else {})}
-                if provider == "chatgpt" else {**_llm_sdk_retry_kwargs(settings),
-                    "clients": getattr(settings, "provider_clients", None), "provider": provider}
-            ),
+            **options,
         )
-        source = f"{provider}-responses"
-        if native_requested:
-            if image_paths:
-                raise RuntimeError("Native Responses requests do not accept local reference image paths.")
-            native_response = adapter.send_native_request(
-                model=settings.llm_model,
-                messages=native_messages or (),
-                tools=native_tools or (),
-                **({"search_tool": search_tool} if (search_tool := native_search_tool(settings)) else {}),
-                stream_callback=stream_callback,
-                cancel_event=cancel_event,
-                stream_activity_callback=stream_activity_callback,
-                reasoning_effort=_responses_reasoning_effort(settings),
-                **{"max_output_tokens": llm_max_output_tokens(settings)},
-            )
-            parsed = _native_chat_response(
-                settings,
-                {
-                    "choices": [{
-                        "message": native_response.assistant_message,
-                        "finish_reason": native_response.finish_reason,
-                    }],
-                    "usage": native_response.usage,
-                },
-                source=source,
-                response_model=native_response.model,
-            )
-            parsed.reasoning = extract_llm_reasoning_trace(
-                {"output": [{"type": "reasoning", "summary": summary} for summary in native_response.reasoning_summary]},
-                settings,
-                source=source,
-            )
-            parsed.finish_reason = native_response.finish_reason
-            parsed.truncation = dict(native_response.truncation or {})
-            return parsed
-        response = adapter.send_request(
-            ProviderRuntimeRequest(
-                model=settings.llm_model,
-                prompt=prompt,
-                instructions=llm_system_instruction(settings),
-                reasoning_effort=_responses_reasoning_effort(settings),
-                reference_image_paths=tuple(str(path) for path in image_paths),
-                stream_callback=stream_callback,
-                mode="planner",
-                cancel_event=cancel_event,
-                stream_activity_callback=stream_activity_callback,
-            )
+    source = f"{provider}-responses"
+    if native_requested:
+        if image_paths:
+            raise RuntimeError("Native Responses requests do not accept local reference image paths.")
+        native_response = adapter.send_native_request(
+            model=settings.llm_model,
+            messages=native_messages or (),
+            tools=native_tools or (),
+            **({"search_tool": search_tool} if (search_tool := native_search_tool(settings)) else {}),
+            stream_callback=stream_callback,
+            cancel_event=cancel_event,
+            stream_activity_callback=stream_activity_callback,
+            reasoning_effort=_responses_reasoning_effort(settings),
+            **{"max_output_tokens": llm_max_output_tokens(settings)},
         )
-        reasoning = extract_llm_reasoning_trace(
-            {"output": [{"type": "reasoning", "summary": summary} for summary in response.reasoning_summary]},
+        parsed = _native_chat_response(
+            settings,
+            {
+                "choices": [{
+                    "message": native_response.assistant_message,
+                    "finish_reason": native_response.finish_reason,
+                }],
+                "usage": native_response.usage,
+            },
+            source=source,
+            response_model=native_response.model,
+        )
+        parsed.reasoning = extract_llm_reasoning_trace(
+            {"output": [{"type": "reasoning", "summary": summary} for summary in native_response.reasoning_summary]},
             settings,
             source=source,
         )
-        usage = extract_llm_token_usage({"usage": response.usage}, settings, source=source)
-        return LlmPlanResponse(
-            text=response.text, reasoning=reasoning, usage=usage,
-            model=str(getattr(response, "model", "") or "").strip(),
-            finish_reason=str(getattr(response, "finish_reason", "") or ""),
-            truncation=dict(getattr(response, "truncation", {}) or {}),
-        )
-    if native_messages is not None or native_tools is not None:
-        raise ValueError("Native Responses history requires a supported native Responses adapter.")
-    adapter_type = DeepSeekResponsesAdapter if provider == "deepseek" else OpenAIResponsesAdapter
-    adapter = adapter_type(
-        api_key=settings.llm_api_key,
-        base_url=settings.llm_base_url,
-        client_factory=client_factory,
-        clients=getattr(settings, "provider_clients", None), provider=provider,
-        **({"gateway": settings.gateway} if provider == "custom" else {}),
-        **(_llm_sdk_retry_kwargs(settings) | _openrouter_transport_kwargs(settings)),
-    )
+        parsed.finish_reason = native_response.finish_reason
+        parsed.truncation = dict(native_response.truncation or {})
+        return parsed
     response = adapter.send_request(
         ProviderRuntimeRequest(
             model=settings.llm_model,
             prompt=prompt,
             instructions=llm_system_instruction(settings),
             reasoning_effort=_responses_reasoning_effort(settings),
-            max_output_tokens=llm_max_output_tokens(settings),
+            mode=settings.request_purpose,
+            max_output_tokens=None if provider == "chatgpt" else llm_max_output_tokens(settings),
             reference_image_paths=tuple(str(path) for path in image_paths),
             stream_callback=stream_callback,
             cancel_event=cancel_event,
             stream_activity_callback=stream_activity_callback,
         )
     )
-    source = f"{normalize_provider_name(settings.llm_provider)}-responses"
     reasoning = extract_llm_reasoning_trace(
         {"output": [{"type": "reasoning", "summary": summary} for summary in response.reasoning_summary]},
         settings,
@@ -2336,7 +2307,7 @@ def _responses_reasoning_effort(settings: Settings) -> str:
 
 
 def llm_system_instruction(settings: Settings) -> str:
-    return str(settings.llm_system_instruction or DEFAULT_LLM_SYSTEM_INSTRUCTION).strip()
+    return system_instruction(getattr(settings, "request_purpose", "planner"), settings.llm_system_instruction)
 
 
 def llm_max_output_tokens(settings: Settings) -> int | None:
@@ -2446,6 +2417,49 @@ def _request_google_native_plan(
     return _native_gemini_response(settings, response, source=source)
 
 
+def _request_google_text_plan(
+    settings: Settings, lease: Any, contents: Any, generate_config: Any,
+    stream_callback: Callable[[str], None] | None, cancel_event: Any | None,
+    stream_activity_callback: Callable[[dict[str, Any]], None] | None, *, source: str,
+) -> LlmPlanResponse:
+    models = lease.client.models
+    request = dict(model=settings.llm_model, contents=contents, config=generate_config)
+    if stream_callback is None:
+        response = models.generate_content(**request)
+        observe(RequestDetails.google, response)
+        finish = _gemini_finish_reason(response)
+        text = getattr(response, "text", "") or ""
+    else:
+        chunks: list[str] = []
+        response = None
+        finish = ""
+        for chunk in models.generate_content_stream(**request):
+            if cancel_event is not None and cancel_event.is_set():
+                name = "Gemini" if source == "gemini" else "Vertex AI"
+                raise RuntimeError(f"{name} stream cancelled.")
+            observe(RequestDetails.google, chunk)
+            response = chunk
+            # A final usage-only chunk has no candidate and must not erase its finish reason.
+            finish = _gemini_finish_reason(chunk) or finish
+            delta = str(getattr(chunk, "text", "") or "")
+            if delta:
+                chunks.append(delta)
+                stream_callback(delta)
+            elif extract_llm_reasoning_trace(chunk, settings, source=source)["itemCount"] or _provider_thought_marker(chunk):
+                _provider_activity(stream_activity_callback)
+        lease.reusable = bool(finish)
+        text = "".join(chunks)
+    return LlmPlanResponse(
+        text=text,
+        reasoning=extract_llm_reasoning_trace(response, settings, source=source),
+        usage=(extract_llm_token_usage(response, settings, source=source) if response is not None
+               else provider_stream_usage_missing(settings, source)),
+        finish_reason=finish,
+        model=actual_response_model(response),
+        truncation=_truncation_metadata(settings) if finish == "length" else {},
+    )
+
+
 def request_gemini_plan_with_metadata(
     settings: Settings,
     prompt: str,
@@ -2513,47 +2527,9 @@ def request_gemini_plan_with_metadata(
             )
             lease.reusable = not streaming or bool(result.finish_reason)
             return result
-        if stream_callback is not None and not image_paths:
-            chunks: list[str] = []
-            final_chunk: Any = None
-            for chunk in client.models.generate_content_stream(
-                model=settings.llm_model,
-                contents=contents,
-                config=generate_config,
-            ):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise RuntimeError("Gemini stream cancelled.")
-                observe(RequestDetails.google, chunk)
-                final_chunk = chunk
-                text = str(getattr(chunk, "text", "") or "")
-                if not text:
-                    if extract_llm_reasoning_trace(chunk, settings, source="gemini")["itemCount"] or _provider_thought_marker(chunk):
-                        _provider_activity(stream_activity_callback)
-                    continue
-                chunks.append(text)
-                stream_callback(text)
-            lease.reusable = bool(_gemini_finish_reason(final_chunk))
-            return LlmPlanResponse(
-                text="".join(chunks),
-                reasoning=extract_llm_reasoning_trace(final_chunk, settings, source="gemini") if final_chunk is not None else {"itemCount": 0, "items": [], "provider": settings.llm_provider, "model": settings.llm_model, "source": "gemini"},
-                usage=extract_llm_token_usage(final_chunk, settings, source="gemini") if final_chunk is not None else provider_stream_usage_missing(settings, "gemini"),
-                finish_reason=("length" if final_chunk is not None and _gemini_finish_reason(final_chunk) == "length" else ""),
-                model=actual_response_model(final_chunk),
-                truncation=_truncation_metadata(settings) if final_chunk is not None and _gemini_finish_reason(final_chunk) == "length" else {},
-            )
-        response = client.models.generate_content(
-            model=settings.llm_model,
-            contents=contents,
-            config=generate_config,
-        )
-        observe(RequestDetails.google, response)
-        return LlmPlanResponse(
-            text=getattr(response, "text", "") or "",
-            reasoning=extract_llm_reasoning_trace(response, settings, source="gemini"),
-            usage=extract_llm_token_usage(response, settings, source="gemini"),
-            finish_reason=("length" if _gemini_finish_reason(response) == "length" else ""),
-            model=actual_response_model(response),
-            truncation=_truncation_metadata(settings) if _gemini_finish_reason(response) == "length" else {},
+        return _request_google_text_plan(
+            settings, lease, contents, generate_config, None if image_paths else stream_callback,
+            cancel_event, stream_activity_callback, source="gemini",
         )
     try:
         with _plan_client(settings, "generate_content", create_client, cancel_event, streaming) as lease:
@@ -2638,43 +2614,9 @@ def request_vertex_ai_plan_with_metadata(
                 )
                 lease.reusable = stream_callback is None or bool(result.finish_reason)
                 return result
-            if stream_callback is not None and not image_paths:
-                chunks: list[str] = []
-                final_chunk: Any = None
-                for chunk in client.models.generate_content_stream(
-                    model=settings.llm_model,
-                    contents=contents,
-                    config=generate_config,
-                ):
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise RuntimeError("Vertex AI stream cancelled.")
-                    observe(RequestDetails.google, chunk)
-                    final_chunk = chunk
-                    text = str(getattr(chunk, "text", "") or "")
-                    if not text:
-                        if extract_llm_reasoning_trace(chunk, settings, source="vertexai")["itemCount"] or _provider_thought_marker(chunk):
-                            _provider_activity(stream_activity_callback)
-                        continue
-                    chunks.append(text)
-                    stream_callback(text)
-                lease.reusable = bool(_gemini_finish_reason(final_chunk))
-                return LlmPlanResponse(
-                    text="".join(chunks),
-                    reasoning=extract_llm_reasoning_trace(final_chunk, settings, source="vertexai") if final_chunk is not None else {"itemCount": 0, "items": [], "provider": settings.llm_provider, "model": settings.llm_model, "source": "vertexai"},
-                    usage=extract_llm_token_usage(final_chunk, settings, source="vertexai") if final_chunk is not None else provider_stream_usage_missing(settings, "vertexai"),
-                    model=actual_response_model(final_chunk),
-                )
-            response = client.models.generate_content(
-                model=settings.llm_model,
-                contents=contents,
-                config=generate_config,
-            )
-            observe(RequestDetails.google, response)
-            return LlmPlanResponse(
-                text=getattr(response, "text", "") or "",
-                reasoning=extract_llm_reasoning_trace(response, settings, source="vertexai"),
-                usage=extract_llm_token_usage(response, settings, source="vertexai"),
-                model=actual_response_model(response),
+            return _request_google_text_plan(
+                settings, lease, contents, generate_config, None if image_paths else stream_callback,
+                cancel_event, stream_activity_callback, source="vertexai",
             )
     except Exception as exc:  # noqa: BLE001
         detail = (
@@ -2831,18 +2773,19 @@ def build_openai_compatible_request_payload(
     native_messages: Sequence[Mapping[str, Any]] | None = None,
     native_tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Planner chat-completions payload with bounded JSON output."""
+    """Chat Completions payload for native, planner and auxiliary calls."""
 
     payload: dict[str, Any] = {
         "model": settings.llm_model,
     }
     provider = normalize_provider_name(settings.llm_provider)
-    if native_messages is not None or native_tools is not None:
+    native_mode = native_messages is not None or native_tools is not None
+    if native_mode:
         if native_tools:
             payload["tools"] = [dict(tool) for tool in native_tools]
         if settings.llm_api_type == "chat_completions" and (search_tool := native_search_tool(settings)):
             payload.setdefault("tools", []).append(search_tool)
-    else:
+    elif requires_json_object(getattr(settings, "request_purpose", "planner")):
         payload["response_format"] = {"type": "json_object"}
     active_level = normalize_reasoning_effort(settings.gemini_thinking_level)
     if not model_rejects_fixed_temperature(settings.llm_model) and not (provider == "deepseek" and active_level):
@@ -2868,10 +2811,10 @@ def build_openai_compatible_request_payload(
                 serialized_messages.append(_native_turn_carrier(message, chat_completions=True))
         payload["messages"] = serialized_messages
     else:
-        payload["messages"] = [
-            {"role": "system", "content": llm_system_instruction(settings)},
-            {"role": "user", "content": user_content},
-        ]
+        payload["messages"] = [{"role": "user", "content": user_content}]
+        instruction = str(settings.llm_system_instruction or "").strip() if native_mode else llm_system_instruction(settings)
+        if instruction:
+            payload["messages"].insert(0, {"role": "system", "content": instruction})
     output_limit = llm_max_output_tokens(settings)
     if output_limit is not None:
         token_field = "max_completion_tokens" if model_rejects_fixed_temperature(settings.llm_model) else "max_tokens"
@@ -2887,15 +2830,19 @@ def build_openai_compatible_request_payload(
     return payload
 
 
-def build_anthropic_request_payload(settings: Settings, user_content: Any) -> dict[str, Any]:
+def build_anthropic_request_payload(
+    settings: Settings, user_content: Any, *, native: bool = False,
+) -> dict[str, Any]:
     """Send the requested Messages effort independently of the output token limit."""
 
     payload: dict[str, Any] = {
         "model": settings.llm_model or DEFAULT_ANTHROPIC_MODEL,
         "max_tokens": llm_max_output_tokens(settings) or ANTHROPIC_RESPONSE_BASE_MAX_TOKENS,
-        "system": llm_system_instruction(settings),
         "messages": [{"role": "user", "content": user_content}],
     }
+    instruction = str(settings.llm_system_instruction or "").strip() if native else llm_system_instruction(settings)
+    if instruction:
+        payload["system"] = instruction
     level = normalize_reasoning_effort(settings.gemini_thinking_level)
     if level == "none":
         payload["thinking"] = {"type": "disabled"}
@@ -3136,10 +3083,10 @@ def request_openai_compatible_plan_with_metadata(
                     raise ConnectionError("OpenRouter stream ended before a terminal finish_reason.")
 
             def completed_stream_response() -> LlmPlanResponse:
+                finish = _provider_finish_reason(native_finish_reason)
                 if native_mode:
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Native Chat stream cancelled.")
-                    finish = _provider_finish_reason(native_finish_reason)
                     if finish == "length":
                         partial_calls = [native_tool_calls[index] for index in sorted(native_tool_calls)]
                         result = _native_chat_response(
@@ -3172,6 +3119,8 @@ def request_openai_compatible_plan_with_metadata(
                         if usage_event is not None
                         else provider_stream_usage_missing(settings, "openai-compatible")
                     ),
+                    finish_reason=finish,
+                    truncation=_truncation_metadata(settings) if finish == "length" else {},
                     model=response_model,
                 )
 
@@ -3326,8 +3275,8 @@ def request_anthropic_plan_with_metadata(
 
     def send(lease):
         client = lease.client
-        request_payload = build_anthropic_request_payload(settings, user_content)
         native_mode = native_messages is not None or native_tools is not None
+        request_payload = build_anthropic_request_payload(settings, user_content, native=native_mode)
         if native_mode:
             system_messages = [str(message.get("content") or "") for message in native_messages or ()
                                if message.get("role") == "system" and message.get("content")]
@@ -3344,7 +3293,7 @@ def request_anthropic_plan_with_metadata(
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Messages request cancelled.")
         observe(RequestDetails.start, "messages")
-        if stream_callback is not None and not image_paths:
+        if streaming:
             chunks: list[str] = []
             message_stopped = False
             active_blocks: dict[int, dict[str, Any]] = {}
@@ -3435,31 +3384,25 @@ def request_anthropic_plan_with_metadata(
                     partial_calls=partial_calls, raw_tool_arguments=raw_tool_arguments,
                     streamed_text="".join(chunks),
                 )
-            finish_reason = _provider_finish_reason(get_value(final_message, "stop_reason"))
-            is_truncated = finish_reason == "max_tokens"
-            return LlmPlanResponse(
-                text="".join(chunks) or extract_anthropic_message_text(final_message),
-                reasoning=extract_llm_reasoning_trace(final_message, settings, source=response_source),
-                usage=extract_llm_token_usage(final_message, settings, source=response_source),
-                finish_reason="length" if is_truncated else finish_reason,
-                model=actual_response_model(final_message),
-                truncation=_truncation_metadata(settings) if is_truncated else {},
-            )
-        response = client.messages.create(
-            **request_payload,
-        )
-        observe(RequestDetails.messages, response)
-        if native_mode:
-            return _native_anthropic_response(settings, response, source=response_source)
+            response = final_message
+            text = "".join(chunks) or extract_anthropic_message_text(response)
+        else:
+            response = client.messages.create(**request_payload)
+            observe(RequestDetails.messages, response)
+            if native_mode:
+                return _native_anthropic_response(settings, response, source=response_source)
+            text = extract_anthropic_message_text(response)
         finish_reason = _provider_finish_reason(get_value(response, "stop_reason"))
-        is_truncated = finish_reason == "max_tokens"
+        # The SDK snapshot can already contain end_turn before message_stop arrives.
+        if streaming and not message_stopped and finish_reason == "stop":
+            finish_reason = ""
         return LlmPlanResponse(
-            text=extract_anthropic_message_text(response),
+            text=text,
             reasoning=extract_llm_reasoning_trace(response, settings, source=response_source),
             usage=extract_llm_token_usage(response, settings, source=response_source),
-            finish_reason="length" if is_truncated else finish_reason,
+            finish_reason=finish_reason,
             model=actual_response_model(response),
-            truncation=_truncation_metadata(settings) if is_truncated else {},
+            truncation=_truncation_metadata(settings) if finish_reason == "length" else {},
         )
     try:
         with _plan_client(settings, "messages", create_client, cancel_event, streaming) as lease:

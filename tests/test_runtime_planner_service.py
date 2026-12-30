@@ -787,6 +787,7 @@ def test_native_session_checkpoint_require_is_applied_to_the_next_gateway_write(
         finish,
     ])
     _set_mode(gateway, "roslyn_full_auto")
+    gateway.approval_transactions.auto_approval_reviewer = lambda _approval: "allow_auto"
     prepared = []
 
     def prepare_checkpoint(root):

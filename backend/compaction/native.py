@@ -37,7 +37,7 @@ from agent_runtime_session_state import (
     native_runtime_observation,
     native_runtime_state_content,
 )
-from native_request_composition import copy_native_request, generated_message_digest
+from native_request_composition import NativePlannerRequest, copy_native_request, generated_message_digest
 from dataclasses import dataclass
 from backend.providers.turn_model import PlannerTurnMetadata
 from backend.compaction import budget as compaction_budget
@@ -179,9 +179,6 @@ class NativeBudget:
             metadata["failureClass"] = "pending_tool_calls"
             native_turn.compaction = compaction_handoff.runtime_compaction_audit_view(metadata)
             return request, guard
-        # Keep the ordinary session snapshot cold.  Once compaction is actually
-        # needed, share one temporary hydrated view across every handoff reader.
-        handoff_snapshot = snapshot
         state_index = native_context._latest_native_state_index(request["messages"])
         if not forced:
             source = {
@@ -201,6 +198,8 @@ class NativeBudget:
         try:
             if native_turn.cancelled():
                 raise ValueError("native compaction cancelled")
+            # Keep the ordinary session snapshot cold.  Once compaction is actually
+            # needed, share one temporary hydrated view across every handoff reader.
             handoff_snapshot = native_turn.handoff_snapshot(snapshot)
             runtime_state = json.loads(runtime_messages[0]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
             project_root = runtime_state.get("projectPath", "")
@@ -507,8 +506,9 @@ class NativeBudget:
                 if required_reduction:
                     limit = min(limit, guard["beforeTokens"] - required_reduction)
                 eligible = {} if child_read_only else {n: selected[n] for n in state["availableToolNames"] if n in selected}
+                catalog = projected.dispatch_catalog if isinstance(projected, NativePlannerRequest) else None
                 retained, observation = fit_tools(projected, snapshot, eligible, limit - after_tokens, added, pending_call_ids,
-                                                  tools=dispatch, catalog=getattr(projected, "dispatch_catalog", None))
+                                                  tools=dispatch, catalog=catalog)
                 if observation:
                     current_context.append(observation)
                     dropped.difference_update(name for names in retained.values() for name in names)

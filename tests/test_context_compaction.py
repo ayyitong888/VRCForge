@@ -437,8 +437,13 @@ class ContextCompactionRouteTests(unittest.TestCase):
     @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
     @patch("backend.transport.http.turns.manual_compaction.settings")
     def test_manual_fallback_grounds_goal_in_original_user_message(self, mock_settings, mock_provider) -> None:
-        mock_settings.return_value = SimpleNamespace(llm_provider="deepseek", llm_api_key="fixture", llm_model="fixture")
-        mock_provider.return_value = SimpleNamespace(text='{"nodes":{}}')
+        from backend.providers.configuration_service import ProviderApiConfig
+        from vrchat_blendshape_agent import LlmPlanResponse
+
+        mock_settings.return_value = composition.PROVIDER_TEXT_PROBE.probe_settings(
+            ProviderApiConfig("deepseek", "fixture", "https://example.invalid", "fixture")
+        )
+        mock_provider.return_value = LlmPlanResponse(text='{"nodes":{}}', reasoning={}, finish_reason="stop")
         original = "  Use the pinned attachment.\r\n"
         request = AgentCompactRequest(history=[
             {"role": "user", "text": original.strip() + "\nAttachment listing", "sourceText": original,

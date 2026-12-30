@@ -36,11 +36,11 @@ class RuntimePlannerCompactor:
         if not provider_requires_api_key(config.provider) or str(config.api_key or "").strip() or (
             config.provider == "custom" and config.gateway.mode == "none"
         ):
-            def summarize(prompt: str) -> str:
+            def summarize(prompt: str):
                 nonlocal deadline_exceeded
                 try:
-                    return model.plan(prompt, _deadline=deadline,
-                        _usage_callback=lambda usage: record(prompt, usage)).text
+                    return model.plan(prompt, _purpose="summary", _deadline=deadline,
+                                      _usage_callback=lambda usage: record(prompt, usage))
                 except RuntimePlannerProviderTimeoutError as exc:
                     if exc.phase != "compaction":
                         raise

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from backend.diagnostics.request_details import RequestDetails, observe
 
-from backend.providers.errors import reported_error
+from backend.providers.aux_request_policy import RESPONSE_MODES
 from backend.providers.clients import ProviderClients, client_lease, take_client
+from backend.providers.errors import reported_error
 from backend.providers.gateway import Gateway, openai_client
 
 import json
@@ -72,12 +73,21 @@ class ProviderRuntimeRequest:
     max_output_tokens: int | None = None
     reference_image_paths: tuple[str, ...] = ()
     stream_callback: Callable[[str], None] | None = None
-    # Planner is the production default.  Provider health probes are explicitly
-    # tool-free so they cannot be mistaken for an Agent Gateway action request.
+    # Only the legacy planner may request an action.
     mode: str = "planner"
     structured_output: bool = False
     cancel_event: Any | None = None
     stream_activity_callback: Callable[[dict[str, Any]], None] | None = None
+
+    def configure_output(self, payload: dict[str, Any]) -> None:
+        if self.mode not in RESPONSE_MODES:
+            raise ValueError("Responses request mode is invalid.")
+        if self.structured_output and self.mode != "probe":
+            raise ValueError("Structured output is only supported for a provider probe.")
+        if self.mode == "planner":
+            payload["tools"] = [_TOOL_SCHEMA]
+        elif self.mode == "memory" or self.structured_output:
+            payload["text"] = {"format": {"type": "json_object"}}
 
 
 @dataclass(frozen=True)
@@ -225,20 +235,13 @@ class _ResponsesRequestBase:
         self._validate_model(request.model)
         if request.reference_image_paths:
             raise RuntimeError(f"{self._provider_label} does not support reference images or files in this planner lane.")
-        if request.mode not in {"planner", "probe"}:
-            raise ValueError("Responses request mode is invalid.")
-        if request.structured_output and request.mode != "probe":
-            raise ValueError("Structured output is only supported for a provider probe.")
         payload: dict[str, Any] = {
             "model": request.model,
             "input": request.prompt,
             "instructions": request.instructions,
             "store": False,
         }
-        if request.mode == "planner":
-            payload["tools"] = [_TOOL_SCHEMA]
-        elif request.structured_output:
-            payload["text"] = {"format": {"type": "json_object"}}
+        request.configure_output(payload)
         if request.reasoning_effort:
             self._configure_reasoning(payload, request.reasoning_effort)
         if request.max_output_tokens is not None:
@@ -278,7 +281,7 @@ class _ResponsesRequestBase:
                         planner_mode=request.mode == "planner",
                     )
                 except RuntimeError as exc:
-                    if request.mode == "probe" or attempt != 0 or str(exc) != self._empty_completion_error():
+                    if request.mode != "planner" or attempt != 0 or str(exc) != self._empty_completion_error():
                         raise
                     observe(RequestDetails.finish, None, exc)
             raise AssertionError("bounded Responses retry loop exhausted unexpectedly")
@@ -317,24 +320,26 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
             raise ProviderResponseError(str(exc), response) from exc
 
     def _parse_response(self, response: Any, *, planner_mode: bool) -> ProviderRuntimeResponse:
-        status = str(_value(response, "status") or "")
+        status = str(_value(response, "status") or "").strip().lower()
         incomplete_details = _value(response, "incomplete_details")
         truncated = (
-            status.lower() == "incomplete"
+            status == "incomplete"
             and str(_value(incomplete_details, "reason") or "").strip().lower() == "max_output_tokens"
         )
         if status and status != "completed" and not truncated:
             raise RuntimeError(f"{self._provider_label} response did not complete ({status}).")
+        if incomplete_details and not truncated:
+            raise RuntimeError(f"{self._provider_label} returned inconsistent completion details.")
         output = _as_list(_value(response, "output"))
         prior_truncation = _value(response, "_truncation")
         discarded = list(
             _value(prior_truncation, "discardedToolCalls")
             if isinstance(_value(prior_truncation, "discardedToolCalls"), list) else []
         )
+        if not planner_mode and (discarded or any(str(_value(item, "type")).endswith("_call") for item in output)):
+            raise RuntimeError(f"{self._provider_label} returned an unexpected tool call.")
         tool_calls = [item for item in output if str(_value(item, "type") or "") == "function_call"]
         if tool_calls:
-            if not planner_mode:
-                raise RuntimeError(f"{self._provider_label} probe returned an unexpected tool call.")
             unexpected = [
                 item
                 for item in output
@@ -369,7 +374,12 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
             text = "".join(_message_text(item) for item in output if str(_value(item, "type") or "") == "message")
         if not text and not truncated:
             raise RuntimeError(self._empty_completion_error())
-        return ProviderRuntimeResponse(text=text, usage=_usage(response), reasoning_summary=_summaries(output), model=str(_value(response, "model") or "").strip(), finish_reason="length" if truncated else "stop", truncation={"discardedToolCalls": discarded} if discarded else {})
+        finish = "length" if truncated else "stop" if status == "completed" else ""
+        return ProviderRuntimeResponse(
+            text=text, usage=_usage(response), reasoning_summary=_summaries(output),
+            model=str(_value(response, "model") or "").strip(), finish_reason=finish,
+            truncation={"discardedToolCalls": discarded} if discarded else {},
+        )
 
     def send_native_request(
         self,
@@ -518,8 +528,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
         completed_call_indexes: set[int] = set()
         started_calls: dict[int, Any] = {}
         argument_deltas: dict[int, list[str]] = {}
-        usage: dict[str, Any] = {}
-        final_seen = False
+        tool_activity = False
         stream_started = False
         def stream_error(message: str) -> RuntimeError:
             error = RuntimeError(message)
@@ -535,6 +544,8 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
             event_type = str(_value(event, "type") or "")
             if activity := stream_activity_kind(event_type, event):
                 stream_started = True
+                if activity == "tool_call_activity":
+                    tool_activity = True
                 if activity_callback is not None:
                     activity_callback({"kind": activity})
             observe(RequestDetails.event, event)
@@ -571,8 +582,13 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                 if type(index) is int and index >= 0:
                     completed_call_indexes.add(index)
             elif event_type in {"response.completed", "response.incomplete"}:
-                final_seen = True
                 final_response = _value(event, "response") or event
+                if tool_activity and not planner_mode:
+                    raise ProviderResponseError(f"{self._provider_label} returned an unexpected tool call.", final_response)
+                terminal = event_type.removeprefix("response.")
+                status = str(_value(final_response, "status") or terminal).strip().lower()
+                if status != terminal:
+                    raise ProviderResponseError(f"{self._provider_label} returned conflicting terminal states.", final_response)
                 incomplete_details = _value(final_response, "incomplete_details")
                 truncated = (
                     event_type == "response.incomplete"
@@ -582,7 +598,6 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                     failure = stream_failure(event, self._provider_label)
                     failure.stream_started = stream_started
                     raise failure
-                usage = _usage(final_response)
                 final_output = _as_list(_value(final_response, "output"))
                 if truncated and not final_output and started_calls:
                     discarded = [
@@ -597,17 +612,18 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                         if index not in completed_call_indexes
                     ]
                     return ProviderRuntimeResponse(
-                        text="".join(text_parts), usage=usage,
-                        reasoning_summary=_summaries(_as_list(_value(final_response, "output"))),
+                        text="".join(text_parts), usage=_usage(final_response),
+                        reasoning_summary=_summaries(final_output),
                         model=str(_value(final_response, "model") or "").strip(),
                         finish_reason="length",
                         truncation={"discardedToolCalls": discarded} if discarded else {},
                     )
-                if truncated and final_output:
-                    normalized_response = {
-                        key: _value(final_response, key)
-                        for key in ("status", "incomplete_details", "output", "usage", "model")
-                    }
+                normalized_response = {
+                    key: _value(final_response, key)
+                    for key in ("incomplete_details", "output", "output_text", "usage", "model")
+                }
+                normalized_response["status"] = status
+                if planner_mode and truncated and final_output:
                     retained = []
                     discarded = []
                     for index, item in enumerate(final_output):
@@ -626,40 +642,20 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                     normalized_response["output"] = retained
                     if discarded:
                         normalized_response["_truncation"] = {"discardedToolCalls": discarded}
-                    final_response = normalized_response
                     final_output = retained
-                if final_output:
-                    parsed = self.parse_response(final_response, planner_mode=planner_mode)
-                    return ProviderRuntimeResponse(
-                        text=parsed.text,
-                        usage=parsed.usage or usage,
-                        reasoning_summary=parsed.reasoning_summary,
-                        model=parsed.model or str(_value(final_response, "model") or "").strip(),
-                        finish_reason=parsed.finish_reason,
-                        truncation=parsed.truncation,
-                    )
-                if truncated:
-                    return ProviderRuntimeResponse(
-                        text="", usage=usage,
-                        reasoning_summary=_summaries(_as_list(_value(final_response, "output"))),
-                        model=str(_value(final_response, "model") or "").strip(),
-                        finish_reason="length",
-                    )
-                if tool_item is not None:
-                    if not planner_mode:
-                        raise stream_error(f"{self._provider_label} probe returned an unexpected tool call.")
-                    assembled = {"type": "function_call", "name": _value(tool_item, "name"), "arguments": "".join(tool_args) or _value(tool_item, "arguments")}
-                    return ProviderRuntimeResponse(text=self.parse_tool_call(assembled), usage=usage, reasoning_summary=_summaries(_as_list(_value(final_response, "output"))), model=str(_value(final_response, "model") or "").strip())
-                final_text = str(_value(final_response, "output_text") or "")
-                completed_text = final_text or "".join(text_parts)
-                if not completed_text:
-                    raise stream_error(f"{self._provider_label} stream completed without a message or planner action.")
-                return ProviderRuntimeResponse(text=completed_text, usage=usage, reasoning_summary=_summaries(_as_list(_value(final_response, "output"))), model=str(_value(final_response, "model") or "").strip())
-        if not final_seen:
-            error = ConnectionError(f"{self._provider_label} stream ended before response.completed.")
-            error.stream_started = stream_started
-            raise error
-        raise stream_error(f"{self._provider_label} stream returned no response.")
+                if not final_output and not truncated and tool_item is not None:
+                    normalized_response["output"] = [{
+                        "type": "function_call", "name": _value(tool_item, "name"),
+                        "arguments": "".join(tool_args) or _value(tool_item, "arguments"),
+                    }]
+                elif not final_output and not normalized_response["output_text"]:
+                    normalized_response["output_text"] = "".join(text_parts)
+                    if not truncated and not normalized_response["output_text"]:
+                        raise stream_error(f"{self._provider_label} stream completed without a message or planner action.")
+                return self.parse_response(normalized_response, planner_mode=planner_mode)
+        error = ConnectionError(f"{self._provider_label} stream ended before response.completed.")
+        error.stream_started = stream_started
+        raise error
 
 
 class OpenAIResponsesAdapter(_ResponsesProtocolAdapter):

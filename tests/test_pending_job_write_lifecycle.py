@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.agent.contracts import PlannerModelResult
 from backend.common import values as backend_values
 from backend.host import composition
 import backend.unity.import_jobs as import_jobs
@@ -17,6 +18,14 @@ from test_editor_menu_dispatch_lifecycle import _execute, dispatch_case
 BUILD_TEST = "vrcforge_build_test_avatar"
 GENERIC_JOB = "vrcforge_fixture_background_work"
 JOB_ID = "5" * 32
+
+
+def _summary_model(text):
+    def plan(_prompt, *, _purpose, **_options):
+        assert _purpose == "summary"
+        return PlannerModelResult(text=text, finish_reason="stop")
+
+    return SimpleNamespace(plan=plan)
 
 
 @pytest.fixture
@@ -351,9 +360,7 @@ def test_compaction_resume_dispatches_status_for_manually_approved_build(tmp_pat
     turn.current_config = lambda: SimpleNamespace(
         provider="chatgpt", api_key="fixture", model="fixture", api_type="responses", base_url="",
     )
-    summary_model = SimpleNamespace(plan=lambda _prompt, **_options: SimpleNamespace(
-        text="The approved local Build & Test started. The job is still in progress.",
-    ))
+    summary_model = _summary_model("The approved local Build & Test started. The job is still in progress.")
     model = NativeModel([resume_from_handoff, finish])
     planner = RuntimePlannerService(
         catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
@@ -484,7 +491,7 @@ def test_compaction_resume_reads_object_from_registered_observation_receipt(tmp_
     turn.current_config = lambda: SimpleNamespace(
         provider="chatgpt", api_key="fixture", model="fixture", api_type="responses", base_url="",
     )
-    summary_model = SimpleNamespace(plan=lambda _prompt, **_options: SimpleNamespace(text="An observation was submitted."))
+    summary_model = _summary_model("An observation was submitted.")
     model = NativeModel([resume_from_receipt, {"role": "assistant", "content": "Reviewed the returned state."}])
     planner = RuntimePlannerService(
         catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
@@ -612,7 +619,7 @@ def test_compaction_resume_polls_the_manually_approved_avatar_upload(
             core_calls.append((lane, name, self.project_root, arguments))
             result = next(poll_sequence) if lane == "app_avatar_upload_poll" else pending
             core_replies.append(result)
-            structured = {"success": True, "data": result}
+            structured = {"success": True, "data": dict(result)}
             if not result["completedAt"]:
                 structured.update(_mcp_status="pending", _mcp_poll_interval=1.0)
             return {"isError": False, "structuredContent": structured}
@@ -646,6 +653,20 @@ def test_compaction_resume_polls_the_manually_approved_avatar_upload(
         assert job["query"] == action
         return call("read-existing-upload", job["query"]["tool"], job["query"]["arguments"])
 
+    def observe_upload(request):
+        message = next(m for m in reversed(request["messages"]) if m["role"] == "tool")
+        observation, = json.loads(message["content"])["observations"]
+        assert observation["runtimeTool"] == status_tool
+        receipt = observation["handoffReceipt"]
+        assert receipt["jobId"] == job_id
+        if receipt["resultStatus"] == "uploading":
+            assert active_at_resume and message["tool_call_id"] == "read-existing-upload"
+            return call("recheck-existing-upload", observation["runtimeTool"],
+                        {"projectPath": project_path, "jobId": receipt["jobId"]})
+        assert receipt["resultStatus"] == "completed"
+        assert message["tool_call_id"] == ("recheck-existing-upload" if active_at_resume else "read-existing-upload")
+        return finish(request)
+
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     registered = composition.AGENT_GATEWAY
     gateway._write_handlers[upload_tool] = copy(registered._write_handlers[upload_tool])
@@ -656,12 +677,10 @@ def test_compaction_resume_polls_the_manually_approved_avatar_upload(
     turn.current_config = lambda: SimpleNamespace(
         provider="chatgpt", api_key="fixture", model="fixture", api_type="responses", base_url="",
     )
-    summary_model = SimpleNamespace(plan=lambda _prompt, **_options: SimpleNamespace(
-        text="The private avatar upload started and is still in progress.",
-    ))
+    summary_model = _summary_model("The private avatar upload started and is still in progress.")
     planner = RuntimePlannerService(
         catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
-        model=NativeModel([resume_from_request, finish]), turn=turn,
+        model=NativeModel([resume_from_request, observe_upload, observe_upload]), turn=turn,
         compactor=make_compactor(turn, summary_model, gateway),
     )
     gateway.bind_runtime_planner(planner)
@@ -711,7 +730,15 @@ def test_compaction_resume_polls_the_manually_approved_avatar_upload(
         record_property("core_replies", json.dumps(core_replies, ensure_ascii=False))
     poll = ("app_avatar_upload_poll", core_tool, project_path, {"jobId": job_id})
     assert core_calls == ([start, poll, poll] if active_at_resume else [start, poll]), resumed
-    step, = [step for step in resumed["steps"] if step["tool"] == status_tool]
+    assert resumed["plan"]["nextStep"] == "done"
+    if active_at_resume:
+        first, step = resumed["steps"]
+        assert first["tool"] == status_tool and first["outcome"]["status"] == "ok"
+        assert first["result"] == {**polling, "operationStatus": "ok"}
+        assert first["outcome"]["verification"]["state"] == "pending"
+    else:
+        step, = resumed["steps"]
+    assert step["tool"] == status_tool
     record_property("resumed_step", json.dumps(step, ensure_ascii=False))
     assert step["outcome"]["status"] == "ok"
     assert step["result"] == completed

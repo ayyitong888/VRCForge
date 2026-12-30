@@ -2,11 +2,11 @@ from backend.application import compaction as compaction_application
 from backend.transport.http import turns as turn_routes
 import vrchat_blendshape_agent as model_sdk
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from backend.host import composition as dashboard
+from backend.providers.configuration_service import ProviderApiConfig
 from dashboard_api_models import AgentCompactRequest
 from context_compaction import MODEL_HANDOFF_PREFIX
 from backend.agent.contracts import PlannerModelResult
@@ -16,9 +16,16 @@ def _request() -> AgentCompactRequest:
     return AgentCompactRequest(history=[{"role": "user", "text": "fixture history"}])
 
 
-def test_standalone_compact_routes_prior_handoff_as_state_and_keeps_archive(monkeypatch):
-    settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
+@pytest.fixture(autouse=True)
+def standalone_settings(monkeypatch):
+    settings = dashboard.PROVIDER_TEXT_PROBE.probe_settings(
+        ProviderApiConfig("openai", "test", "https://offline.invalid", "model")
+    )
     monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
+    return settings
+
+
+def test_standalone_compact_routes_prior_handoff_as_state_and_keeps_archive(monkeypatch):
     prior = {"role": "agent", "text": MODEL_HANDOFF_PREFIX + "Previous handoff"}
     recent = {"role": "user", "text": "New information"}
 
@@ -38,12 +45,10 @@ def test_standalone_residual_budget_folds_only_completed_detail_and_preserves_gr
     from context_compaction import estimate_compaction_prompt_tokens
     from backend.sessions.history_format import normalize_compaction_recovery
 
-    settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     prompts = []
     def summarize(_settings, prompt):
         prompts.append(prompt)
-        return PlannerModelResult("{}")
+        return PlannerModelResult("{}", finish_reason="stop")
 
     monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", summarize)
     source = {"type": "receipt", "id": "read-verified"}
@@ -66,30 +71,32 @@ def test_standalone_residual_budget_folds_only_completed_detail_and_preserves_gr
     assert parse_handoff_graph(recovery["summary"])["nodes"]["item"]["facts"] == facts
 
 
-def test_standalone_compact_preserves_provider_usage_and_uses_metadata_route(monkeypatch):
-    settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
+def test_standalone_compact_preserves_provider_usage_and_uses_metadata_route(monkeypatch, standalone_settings):
     monkeypatch.setattr(
         dashboard,
         "request_llm_plan",
         lambda *_args, **_kwargs: pytest.fail("standalone compaction must retain provider metadata"),
     )
-    monkeypatch.setattr(
-        model_sdk,
-        "request_llm_plan_with_metadata",
-        lambda *_args, **_kwargs: PlannerModelResult(
-            "summary", usage={"exact": True, "inputTokens": 120, "outputTokens": 8, "totalTokens": 128}
-        ),
-    )
+
+    def request(settings, prompt):
+        assert settings.request_purpose == "summary"
+        return PlannerModelResult(
+            "summary", finish_reason="stop",
+            usage={"exact": True, "inputTokens": 120, "outputTokens": 8, "totalTokens": 128},
+        )
+
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
 
     def compact(_history, *, summarizer, **_kwargs):
-        assert summarizer("page") == "summary"
+        response = summarizer("page")
+        assert response.text == "summary" and response.finish_reason == "stop"
         return {"ok": True, "summary": "summary", "estimatedInputTokens": 999}
 
     monkeypatch.setattr(compaction_application, "compact_context", compact)
     result = turn_routes.app_agent_compact(_request())
 
     assert result["estimatedInputTokens"] == 999
+    assert standalone_settings.request_purpose == "planner"
     usage = result["providerUsage"]
     assert usage["schema"] == "vrcforge.provider_usage.v1"
     assert usage["provider"] == "openai" and usage["model"] == "model"
@@ -102,13 +109,11 @@ def test_standalone_compact_preserves_provider_usage_and_uses_metadata_route(mon
 
 
 def test_standalone_compact_sums_each_attempt_once_and_keeps_missing_usage_unknown(monkeypatch):
-    settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     responses = iter(
         [
-            PlannerModelResult("page one", usage={"exact": True, "inputTokens": 10, "outputTokens": 2}),
+            PlannerModelResult("page one", finish_reason="stop", usage={"exact": True, "inputTokens": 10, "outputTokens": 2}),
             RuntimeError("temporary provider failure"),
-            PlannerModelResult("page two", usage={"exact": True, "inputTokens": 11, "outputTokens": 3}),
+            PlannerModelResult("page two", finish_reason="stop", usage={"exact": True, "inputTokens": 11, "outputTokens": 3}),
         ]
     )
 
@@ -121,12 +126,10 @@ def test_standalone_compact_sums_each_attempt_once_and_keeps_missing_usage_unkno
     monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
 
     def compact(_history, *, summarizer, **_kwargs):
-        summaries = []
-        for page in ("page-1", "page-1", "page-2"):
-            try:
-                summaries.append(summarizer(page))
-            except RuntimeError:
-                pass
+        summaries = [summarizer("page-1").text]
+        with pytest.raises(RuntimeError, match="temporary provider failure"):
+            summarizer("page-1")
+        summaries.append(summarizer("page-2").text)
         return {"ok": True, "summary": "\n".join(summaries), "estimatedInputTokens": 777}
 
     monkeypatch.setattr(compaction_application, "compact_context", compact)
@@ -144,12 +147,10 @@ def test_standalone_compact_sums_each_attempt_once_and_keeps_missing_usage_unkno
 
 
 def test_standalone_compact_missing_provider_usage_does_not_synthesize_zero(monkeypatch):
-    settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     monkeypatch.setattr(
         model_sdk,
         "request_llm_plan_with_metadata",
-        lambda *_args, **_kwargs: PlannerModelResult("summary", usage={}),
+        lambda *_args, **_kwargs: PlannerModelResult("summary", finish_reason="stop", usage={}),
     )
     monkeypatch.setattr(
         compaction_application,
@@ -170,13 +171,12 @@ def test_standalone_compact_missing_provider_usage_does_not_synthesize_zero(monk
 
 
 def test_standalone_compact_preserves_explicit_zero_cache_and_provider_total(monkeypatch):
-    settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     monkeypatch.setattr(
         model_sdk,
         "request_llm_plan_with_metadata",
         lambda *_args, **_kwargs: PlannerModelResult(
             "summary",
+            finish_reason="stop",
             usage={
                 "exact": True,
                 "inputTokens": 0,

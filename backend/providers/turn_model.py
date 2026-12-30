@@ -14,6 +14,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from backend.diagnostics.dispatch_timing import DispatchClock
 from backend.diagnostics.request_details import RequestDetails, observe
+from backend.providers.aux_request_policy import model_request_phase
 from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
 from backend.providers.model_catalog_service import ProviderModelCatalogService
 from backend.providers.reasoning_stream import ReasoningStream, request_progress
@@ -250,7 +251,7 @@ class ProviderWorkers:
     def request(self, prompt: str, *, config: ProviderApiConfig, context: Mapping[str, str],
              request_index: int | None, signals: TurnSignals, request_ledger: ProviderRequestLedger,
              events, append_metrics: Callable[[dict[str, Any]], object], native_request: Mapping[str, object] | None = None, _review: bool = False,
-             _deadline: float | None = None,
+             _purpose: str = "planner", _deadline: float | None = None,
              _usage_callback: Callable[[Mapping[str, object]], None] | None = None) -> PlannerModelResult:
         preparation = DispatchClock()
         planner_label = " · ".join(
@@ -258,9 +259,11 @@ class ProviderWorkers:
             for part in (provider_display_name(config.provider), str(config.model or "").strip())
             if part
         )
+        request_phase = model_request_phase(_purpose, native=native_request is not None, review=_review)
+        deadline_phase = "compaction" if request_phase == "compaction" else "overall"
         stream_state = {"firstByteAt": None, "lastActivityAt": time.monotonic()}
         if _deadline is not None and time.monotonic() >= _deadline:
-            raise RuntimePlannerProviderTimeoutError("compaction", 0.0)
+            raise RuntimePlannerProviderTimeoutError(deadline_phase, 0.0)
         owner_id = str(
             context.get("clientTurnId")
             or context.get("turnId")
@@ -268,10 +271,6 @@ class ProviderWorkers:
             or f"provider-plan-{secrets.token_hex(8)}"
         )
         owner = _RuntimePlannerProviderCall(owner_id=owner_id)
-        request_phase = (
-            "approval_review" if _review else "compaction" if _deadline is not None
-            else "native" if native_request is not None else "planner"
-        )
         stream_phase = "compacting_context" if request_phase == "compaction" else "waiting_for_model"
         ordinary_request = request_phase in {"native", "planner"}
         request_context = provider_request_context(context, config, request_index, request_phase, native_request)
@@ -336,6 +335,7 @@ class ProviderWorkers:
 
         preparation.mark("worker.context")
         settings = self.probe.probe_settings(config)
+        settings.request_purpose = _purpose
         if (ordinary_request and native_request and "web_search" in request_context.get("toolMetadata", {})
                 and native_request["_requestMetadata"].get("webSearchAllowed") is True):
             settings = replace(settings, native_web_search=True)
@@ -432,11 +432,11 @@ class ProviderWorkers:
                         "Provider planning was cancelled by the runtime turn owner."
                     )
                 interrupt_for_steer(owner, signals,
-                                    enabled=not _review and _deadline is None,
+                                    enabled=ordinary_request,
                                     join_seconds=self._CANCEL_JOIN_SECONDS)
                 elapsed = time.monotonic() - started_at
                 if _deadline is not None and time.monotonic() >= _deadline:
-                    raise timeout_error("compaction", max(0.0, _deadline - started_at))
+                    raise timeout_error(deadline_phase, max(0.0, _deadline - started_at))
                 overall_timeout = self._REVIEW_TIMEOUT_SECONDS if _review else self._OVERALL_TIMEOUT_SECONDS
                 if overall_timeout is not None and overall_timeout > 0 and elapsed >= overall_timeout:
                     raise timeout_error("overall", overall_timeout)
@@ -451,14 +451,14 @@ class ProviderWorkers:
                 if time.monotonic() - stream_state["lastActivityAt"] >= self._IDLE_TIMEOUT_SECONDS:
                     raise timeout_error("idle", self._IDLE_TIMEOUT_SECONDS)
             interrupt_for_steer(owner, signals,
-                                enabled=not _review and _deadline is None,
+                                enabled=ordinary_request,
                                 join_seconds=0)
             if owner.cancellation.is_set() or signals.cancelled():
                 raise RuntimePlannerProviderCancelledError(
                     "Provider planning was cancelled by the runtime turn owner."
                 )
             if _deadline is not None and time.monotonic() >= _deadline:
-                raise RuntimePlannerProviderTimeoutError("compaction", max(0.0, _deadline - started_at))
+                raise RuntimePlannerProviderTimeoutError(deadline_phase, max(0.0, _deadline - started_at))
             if owner.error is not None:
                 if isinstance(owner.error, Exception):
                     # SDK wrappers may omit stream state. Preserve the adapter's own observation when present.
@@ -487,7 +487,7 @@ class ProviderWorkers:
                 planner_label=response.planner_label if _review else planner_label,
                 model=str(response.model or "").strip(),
                 assistant_message=dict(response.assistant_message or {}) if native_request is not None else {},
-                finish_reason=response.finish_reason if native_request is not None else "",
+                finish_reason=getattr(response, "finish_reason", ""),
                 truncation=truncation,
             )
         finally:
@@ -580,7 +580,7 @@ class PreparedModel:
         return self.plan(prompt, _review=True)
 
     def plan(self, prompt: str, *, native_request: Mapping[str, object] | None = None,
-             _review: bool = False, _deadline: float | None = None,
+             _review: bool = False, _purpose: str = "planner", _deadline: float | None = None,
              _usage_callback: Callable[[Mapping[str, object]], None] | None = None) -> PlannerModelResult:
         if native_request is None and (refresh := getattr(self.turn, "refresh_request", None)):
             refresh()
@@ -596,5 +596,5 @@ class PreparedModel:
             request_index=None if _review else self.scope.next_index(),
             request_ledger=self.request_ledger, events=self.events,
             append_metrics=self.append_metrics, native_request=native_request,
-            _review=_review, _deadline=_deadline, _usage_callback=_usage_callback,
+            _review=_review, _purpose=_purpose, _deadline=_deadline, _usage_callback=_usage_callback,
         )
