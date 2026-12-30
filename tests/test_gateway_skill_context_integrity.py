@@ -131,8 +131,17 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
             read = gateway.turns.run_turn({**params, "message": f"Only read the installed {name} Skill.",
                 "sessionId": f"ordinary-read-{name}", "clientTurnId": "read"})
 
-    assert [step["tool"] for step in activated["steps"]] == [name, "vrcforge_load_internal_tool_block"]
+    # The naming helper excludes browsing. Rejected calls retain the model name.
+    browse_tool = "vrcforge_load_internal_tool_block" if wardrobe else "load_internal_tool_block"
+    assert [step["tool"] for step in activated["steps"]] == [name, browse_tool]
     assert activated["steps"][0]["status"] == "loaded"
+    browse_step = activated["steps"][1]
+    if wardrobe:
+        assert browse_step["status"] == "executed"
+    else:
+        assert browse_step["kind"] == "planner_validation" and browse_step["status"] == "failed"
+        assert browse_step["issues"][0]["code"] == "tool_not_visible"
+        assert browse_step["toolRoutingStarted"] is False
     assert [step["tool"] for step in read["steps"]] == ["vrcforge_load_internal_tool_block", "vrcforge_read_installed_skill"]
     assert read["steps"][-1]["status"] == "executed"
     assert len(records) == len(responses)

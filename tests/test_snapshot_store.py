@@ -501,13 +501,14 @@ def test_real_legacy_project_zips_rotate_oldest_first_and_keep_one_full_baseline
         assert result["status"] == "done"
         checkpoint = service._load_checkpoint(result["approval"]["checkpoint"]["id"])
         paths.append(Path(checkpoint["archivePath"]))
-    # Keep the real ledger entries. Only the on-disk container predates shared objects.
+    # The legacy ledger records the size of the standalone ZIP, not that of a snapshot tree.
     for i, path in enumerate(paths):
         with SnapshotArchive(path) as snapshot:
             members = {name: snapshot.read(name) for name in snapshot.namelist()}
         with zipfile.ZipFile(path, "w") as archive:
             for name, value in members.items():
                 archive.writestr(name, value)
+        service._append_checkpoint({**service._load_checkpoint(path.stem), "archiveBytes": path.stat().st_size})
         os.utime(path, (1000 + i, 1000 + i))
     result = service.prune_checkpoint_archives(max_size_mb=1)
     assert [item["checkpointId"] for item in result["deleted"]] == [paths[0].stem]

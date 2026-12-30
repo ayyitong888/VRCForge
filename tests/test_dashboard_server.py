@@ -10026,6 +10026,10 @@ class DashboardServerTests(unittest.TestCase):
                 path = archive_dir / f"ckpt_{index}.zip"
                 path.write_bytes(b"x")
                 os.utime(path, (base_time + index, base_time + index))
+                gateway.checkpoint_recovery._append_checkpoint({
+                    "id": path.stem, "archivePath": str(path), "status": "ready",
+                    "targetTool": "fixture", "createdAt": datetime.fromtimestamp(base_time + index, timezone.utc).isoformat(),
+                })
             gateway.checkpoint_recovery._append_apply_recovery_entry(
                 {"id": "rec_reason", "checkpointId": "ckpt_0", "status": "applying"}
             )
@@ -10173,12 +10177,13 @@ class DashboardServerTests(unittest.TestCase):
             keep = archive_dir / "ckpt_protected.zip"
             drop = archive_dir / "ckpt_free.zip"
             recent = archive_dir / "ckpt_recent.zip"
-            keep.write_bytes(b"x" * 1024)
-            drop.write_bytes(b"x" * 1024)
-            recent.write_bytes(b"x" * 1024)
-            os.utime(drop, (base_time, base_time))
-            os.utime(keep, (base_time + 1, base_time + 1))
-            os.utime(recent, (base_time + 2, base_time + 2))
+            for index, path in enumerate((drop, keep, recent)):
+                path.write_bytes(b"x" * 1024)
+                os.utime(path, (base_time + index, base_time + index))
+                gateway.checkpoint_recovery._append_checkpoint({
+                    "id": path.stem, "archivePath": str(path), "status": "ready",
+                    "targetTool": "fixture", "createdAt": datetime.fromtimestamp(base_time + index, timezone.utc).isoformat(),
+                })
             gateway.checkpoint_recovery._append_apply_recovery_entry(
                 {"id": "rec_2", "checkpointId": "ckpt_protected", "status": "applying"}
             )
@@ -13912,9 +13917,18 @@ class DashboardServerTests(unittest.TestCase):
             composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
 
     def test_app_checkpoint_restore_request_uses_approval_path(self) -> None:
+        for busy in (False, True):
+            with self.subTest(busy=busy):
+                self._check_approved_checkpoint_restore(busy)
+
+    def _check_approved_checkpoint_restore(self, busy: bool) -> None:
         from backend.approval.operation_undo import shell_current_file
 
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(composition.AGENT_GATEWAY._write_handlers):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(composition.AGENT_GATEWAY._write_handlers),
+            patch("backend.workspace.processes.project_editor_state", return_value="running"),
+        ):
             project = Path(tmp) / "UnityProject"
             (project / "Assets").mkdir(parents=True)
             (project / "Packages").mkdir()
@@ -13944,7 +13958,8 @@ class DashboardServerTests(unittest.TestCase):
 
             def write_handler(args: dict) -> dict:
                 (Path(args["projectRoot"]) / "Assets" / "generated.txt").write_text("after", encoding="utf-8")
-                (Path(args["projectRoot"]) / "Assets" / "busy.txt").write_bytes(b"other program")
+                if busy:
+                    (Path(args["projectRoot"]) / "Assets" / "busy.txt").write_bytes(b"other program")
                 return {"ok": True}
 
             try:
@@ -13980,17 +13995,20 @@ class DashboardServerTests(unittest.TestCase):
                     readback = client.post(f"/api/app/checkpoints/{safety_id}/preview").json()
 
                 self.assertTrue(preview["ok"])
-                self.assertEqual(preview["afterStateSkippedFiles"], ["Assets/busy.txt"])
-                self.assertEqual(restore_request["approval"]["preview"]["afterStateSkippedFiles"], ["Assets/busy.txt"])
+                skipped = ["Assets/busy.txt"] if busy else []
+                self.assertEqual(preview["afterStateSkippedFiles"], skipped)
+                self.assertEqual(restore_request["approval"]["preview"]["afterStateSkippedFiles"], skipped)
                 self.assertEqual(restore_request["status"], "pending")
                 self.assertEqual(restore_request["approval"]["targetTool"], "vrcforge_restore_checkpoint")
                 stored_restore = composition.AGENT_GATEWAY._approvals[restore_approval_id]  # noqa: SLF001 - verify executable approval payload.
                 self.assertEqual(stored_restore["arguments"]["projectRoot"], str(project.resolve()))
-                self.assertEqual(applied["execution"]["status"], "done", applied)
-                self.assertTrue(applied["execution"]["result"]["restored"])
-                self.assertEqual(applied["execution"]["result"]["afterStateSkippedFiles"], ["Assets/busy.txt"])
-                self.assertEqual((project / "Assets/busy.txt").read_bytes(), b"other program")
-                self.assertEqual(applied["execution"]["outcome"]["persistenceState"], "persisted")
+                execution = applied["execution"]
+                self.assertEqual(execution["status"], "partial" if busy else "done", applied)
+                self.assertIs(execution["result"]["restored"], not busy)
+                self.assertEqual(execution["result"]["afterStateSkippedFiles"], skipped)
+                if busy:
+                    self.assertEqual((project / "Assets/busy.txt").read_bytes(), b"other program")
+                self.assertEqual(execution["outcome"]["persistenceState"], "handler_reported" if busy else "persisted")
                 self.assertEqual(readback["checkpoint"]["safetyBackupForCheckpointId"], checkpoint_id)
                 self.assertEqual(readback["changedFiles"], ["D\tAssets/generated.txt"])
                 self.assertFalse((project / "Assets" / "generated.txt").exists())
@@ -14000,7 +14018,7 @@ class DashboardServerTests(unittest.TestCase):
                 )
                 selected = composition.AGENT_GATEWAY._approvals[undo["approvalId"]]["preview"]["checkpoint"]
                 self.assertEqual(selected["restoreMode"], "operation")
-                self.assertEqual(selected["afterStateSkippedFiles"], ["Assets/busy.txt"])
+                self.assertEqual(selected.get("afterStateSkippedFiles", []), skipped)
             finally:
                 composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
                 composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = original_restore_prepare

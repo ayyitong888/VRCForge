@@ -8,7 +8,6 @@ import re
 import secrets
 import shutil
 import stat
-import tempfile
 import time
 import zipfile
 import zlib
@@ -24,10 +23,11 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
 from atomic_file_replace import replace_with_retry
 from backend.approval import (
-    ledger_compaction, offline_restore, restore_attempt, restore_publication, restore_readback, restore_safety,
-    snapshot_lifecycle, store_relocation,
+    ledger_compaction, offline_restore, recovery_readback, restore_attempt, restore_publication,
+    archive_writes, restore_readback, restore_safety, snapshot_lifecycle, store_relocation,
 )
 from backend.approval.audit import AuditService
+from backend.approval import local_state_publish
 from backend.diagnostics.dispatch_timing import tool_interval
 from backend.approval.scene_precision import map_scene_precision_restore_result
 from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, snapshot_entry_stat, snapshot_volume_cache
@@ -85,13 +85,6 @@ from backend.external.config import (
 )
 from backend.skills.catalog import _path_is_link_like
 from backend.tools.contracts import AgentGatewayError
-from backend.unity import (
-    editor as unity_editor,
-    job_status as unity_job_status,
-    scene as unity_scene,
-    scene_authoring as unity_authoring,
-    skinning as unity_skinning,
-)
 from backend.unity.footprint import checkpoint_restore_file_scope
 from backend.workspace.connection import build_agent_connection_request
 from checkpoint_storage_baseline import measure_checkpoint_storage, verify_duplicate_candidates
@@ -120,249 +113,36 @@ class RecoveryReadback:
 
     def probe_interrupted_import_readback(self, recovery: dict[str, Any]) -> dict[str, Any]:
         from unity_import_recovery import import_job_binding, verify_interrupted_package_import
-        from backend.approval.import_recovery_reconcile import match_readback, submitted_import
-        import tarfile
 
-        hint = ensure_dict(recovery.get("readbackHint"))
-        job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id")
-                     or ensure_dict(recovery.get("resultSummary")).get("jobId") or "").strip().lower()
-        journal = authority = None
-        if submitted_import(recovery):
-            try:
-                journal, authority, source = import_job_binding(recovery, self.audit.path, polling=True)
-                job_id = journal["jobReceipt"]["jobId"]
-            except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError) as exc:
-                return {"status": "unknown", "needsUserAttention": True, "reason": str(exc)}
-        if not job_id:
-            return {"status": "unknown", "reason": "The original import did not record a Unity job ID."}
-        try:
-            status = unity_job_status._read_unitypackage_import_status_sync({"projectPath": recovery["projectRoot"], "jobId": job_id})
-        except UnityMcpError as exc:
-            if not journal:
-                raise
-            return {"status": "unavailable", "jobId": job_id, "reason": str(exc)}
-        if journal:
-            try:
-                match_readback(journal, status, source)
-            except (ValueError, TypeError, KeyError) as exc:
-                return {"status": "unknown", "needsUserAttention": True, "reason": str(exc)}
-        raw_state = str(status.get("status") or "").strip().casefold()
-        if authority and authority[1] != "failed" and raw_state == "unavailable":
-            return {"status": "unavailable", "readback": status, "jobId": job_id,
-                    "reason": "The submitted import is temporarily unavailable for verification."}
-        if status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
-            return {"status": "pending", "jobId": job_id, "readback": status}
-        if status.get("ok") is True and raw_state == "completed":
-            audit_path = self.audit.path
-            try:
-                proof = verify_interrupted_package_import(recovery, status, audit_path=audit_path,
-                                                          runtime_path=audit_path.with_name("runtime-runs.jsonl"))
-            except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, tarfile.TarError) as exc:
-                return {"status": "unknown", "needsUserAttention": True,
-                        "reason": f"Package import readback could not verify integrity: {exc}", "readback": status}
-            return {
-                "status": "partial",
-                "resolution": "verified_partial_import",
-                "readback": proof,
-                "what": "Verified partial UnityPackage import after Unity reconnected.",
-                "why": "The package commit is verified on disk and in Unity. Post-import steps are incomplete.",
-                "next": "Run refresh or continue remaining workflow steps if needed.",
-            }
-        if raw_state in {"cancelled", "rejected", "not_started"} and status.get("mutationStarted") is False:
-            return restore_readback.import_not_started(recovery, status, job_id, self.audit.path)
-        is_partial_import_readback = (
-            recovery.get("status") == "partial"
-            and recovery.get("resolution") == "partial_step_stopped_resumable"
+        return recovery_readback.probe_import(
+            recovery,
+            get_audit_path=lambda: self.audit.path,
+            import_job_binding=import_job_binding,
+            verify_interrupted_package_import=verify_interrupted_package_import,
+            unity_error=UnityMcpError,
         )
-        if raw_state == "unavailable" and str(status.get("reason") or "").strip().casefold() == "unitypackage_import_job_not_found":
-            return {
-                "status": "job_unavailable",
-                "needsUserAttention": False,
-                "importJobUnavailable": True,
-                "readback": status,
-                "reason": "unitypackage_import_job_not_found",
-                "what": "The original UnityPackage import job is no longer available in this Unity Editor session.",
-                "why": "Unity SessionState no longer holds this import job; the earlier import remains unverified without claiming success or failure.",
-                "next": "Inspect the affected project assets directly if verification is still needed.",
-            }
-        return {"status": "unknown", "needsUserAttention": not is_partial_import_readback, "readback": status,
-                **({"jobId": job_id} if journal else {}),
-                "reason": str(status.get("readbackFailureReason") or status.get("error")
-                              or status.get("reason") or "Package import state after interruption could not be confirmed.")}
 
     def probe_interrupted_apply_recovery_readback(self, recovery: dict[str, Any]) -> dict[str, Any] | None:
         """Probe connected Unity / disk state to settle one interrupted apply recovery."""
         from apply_recovery_recheck import is_scene_save_recovery, observe_scene_save_recovery
 
-        project_root = str(recovery.get("projectRoot") or "").strip()
-        target_tool = str(recovery.get("targetTool") or "").strip()
-        hint = recovery.get("readbackHint") if isinstance(recovery.get("readbackHint"), Mapping) else {}
-        job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id") or "").strip().lower()
+        return recovery_readback.probe_apply(
+            recovery,
+            probe_import=self.probe_interrupted_import_readback,
+            is_scene_save_recovery=is_scene_save_recovery,
+            observe_scene_save_recovery=observe_scene_save_recovery,
+            read_status=lambda root: self.unity_status.build_unity_status_snapshot(project_root=root),
+            read_tool=self._read_tool,
+            probe_remap_recovery_readback=probe_remap_recovery_readback,
+            unity_error=UnityMcpError,
+        )
 
-        if recovery.get("importOperation") or target_tool == "vrcforge_import_outfit_package":
-            try:
-                return self.probe_interrupted_import_readback(recovery)
-            except UnityMcpError:
-                return None
-
-        if is_scene_save_recovery(recovery):
-            if not project_root or not Path(project_root).is_dir():
-                return {"status": "unavailable", "reason": "The recovery's Unity project could not be opened for observation."}
-
-            def read_scene(path: str) -> dict[str, Any]:
-                settings = self.load_settings(build_agent_connection_request({"projectPath": project_root}))
-                result = invoke_unity_mcp(settings, "vrc_get_asset_info", {"recoveryScenePath": path}, preserve_tool_error=True)
-                return ensure_dict_payload(backend_values.extract_tool_result_payload(result), "recovery scene state")
-
-            return observe_scene_save_recovery(recovery, read_scene=read_scene)
-
-        if project_root and Path(project_root).is_dir():
-            try:
-                unity_status = self.unity_status.build_unity_status_snapshot(project_root=Path(project_root))
-            except Exception:  # noqa: BLE001
-                return None
-            if unity_status.get("connected") is not True:
-                return None
-
-        base_params: dict[str, Any] = {"projectPath": project_root} if project_root else {}
-
-        if target_tool == "vrcforge_remap_skinned_mesh_bone" and project_root:
-            return probe_remap_recovery_readback(
-                recovery,
-                project_root=project_root,
-                read_gameobject=unity_scene.get_gameobject_sync,
-                inspect_usage=unity_skinning.inspect_skinned_mesh_bone_usage_sync,
-            )
-
-        if target_tool == "vrcforge_setup_outfit" and job_id and project_root:
-            try:
-                setup_status = unity_job_status.get_setup_outfit_status_sync({"projectPath": project_root, "jobId": job_id})
-            except Exception:  # noqa: BLE001
-                return None
-            raw_state = str(setup_status.get("status") or "").strip().casefold()
-            if setup_status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
-                return {"status": "pending", "jobId": job_id, "readback": setup_status}
-            if setup_status.get("ok") is True and raw_state == "completed":
-                return {"status": "done", "readback": setup_status}
-            if setup_status.get("mutationStarted") is False and raw_state in {"cancelled", "rejected", "not_started", "failed"}:
-                return {"status": "not_executed", "readback": setup_status}
-            return {
-                "status": "unknown",
-                "needsUserAttention": True,
-                "reason": str(setup_status.get("error") or "Setup Outfit job state could not be confirmed."),
-                "readback": setup_status,
-            }
-
-        if target_tool == "vrcforge_gesture_manager_enter_play_mode" and project_root:
-            # This transition has no automatic recovery reader in the current Core binding.
-            return None
-
-        if job_id and project_root:
-            try:
-                if target_tool == unity_authoring.BAKE_START:
-                    job_status = unity_authoring.read(unity_authoring.BAKE_STATUS, {**base_params, "jobId": job_id})
-                else:
-                    settings = self.load_settings(build_agent_connection_request(base_params))
-                    job_status = ensure_dict_payload(
-                        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True)),
-                        "poll job",
-                    )
-            except Exception:  # noqa: BLE001
-                return None
-            raw_state = str(job_status.get("status") or "").strip().casefold()
-            if job_status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress", "initializing_sdk"}:
-                return {"status": "pending", "jobId": job_id, "readback": job_status}
-            if job_status.get("ok") is True and raw_state in {"completed", "done"}:
-                return {"status": "done", "readback": job_status}
-            if job_status.get("mutationStarted") is False:
-                return {"status": "not_executed", "readback": job_status}
-            return {
-                "status": "unknown",
-                "needsUserAttention": True,
-                "reason": str(job_status.get("error") or "Async job did not complete cleanly."),
-                "readback": job_status,
-            }
-
-        go_path = str(hint.get("gameObjectPath") or hint.get("game_object_path") or hint.get("objectPath") or hint.get("object_path") or "").strip()
-        if project_root and go_path:
-            if target_tool == "vrcforge_set_gameobject_active" and isinstance(hint.get("active", hint.get("isActive")), bool):
-                expected_active = bool(hint.get("active", hint.get("isActive")))
-                try:
-                    go = unity_scene.get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
-                except Exception:  # noqa: BLE001
-                    return None
-                if not go.get("ok"):
-                    return {
-                        "status": "unknown",
-                        "needsUserAttention": True,
-                        "reason": f"Target GameObject '{go_path}' was not found during auto-readback.",
-                        "readback": go,
-                    }
-                if isinstance(go.get("activeSelf"), bool):
-                    return {
-                        "status": "done" if go["activeSelf"] is expected_active else "not_executed",
-                        "readback": go,
-                    }
-            if target_tool == "vrcforge_delete_gameobject":
-                try:
-                    go = unity_scene.get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
-                except Exception as exc:
-                    go = {"ok": False, "error": str(exc)}
-                if go.get("ok") is True:
-                    return {"status": "not_executed", "readback": go}
-                if go.get("code") == "gameobject_not_found":
-                    return {"status": "done", "readback": {"gameObjectPath": go_path, "exists": False, "code": go["code"]}}
-                why = str(go.get("error") or "The object read could not confirm whether deletion completed.")
-                return {"status": "unknown", "needsUserAttention": True, "reason": why, "why": why,
-                        "what": "Could not verify the interrupted deletion.", "readback": go,
-                        "next": {"action": "follow_instruction", "instruction": f"Read {go_path} before retrying any write."}}
-            comp_type = str(hint.get("componentType") or "").strip()
-            prop_path = str(hint.get("propertyPath") or hint.get("serializedPropertyPath") or "").strip()
-            if comp_type and prop_path and "value" in hint:
-                prop_params: dict[str, Any] = {
-                    "projectPath": project_root,
-                    "gameObjectPath": go_path,
-                    "componentType": comp_type,
-                    "componentIndex": int(hint.get("componentIndex") or 0),
-                    ("propertyPath" if "propertyPath" in hint else "serializedPropertyPath"): prop_path,
-                }
-                try:
-                    prop_read = unity_editor.read_component_property_sync(prop_params)
-                except Exception:  # noqa: BLE001
-                    return None
-                if not prop_read.get("ok"):
-                    return {
-                        "status": "unknown",
-                        "needsUserAttention": True,
-                        "reason": str(prop_read.get("error") or f"Could not read back {comp_type}.{prop_path} on '{go_path}'."),
-                        "readback": prop_read,
-                    }
-                if "propertyValue" not in prop_read or prop_read.get("valueIncomplete") or prop_read.get("valueTruncated"):
-                    return {"status": "unknown", "needsUserAttention": True,
-                            "reason": "Unity did not return a complete property value.", "readback": prop_read}
-                actual_val = prop_read["propertyValue"]
-                if actual_val == hint["value"] and isinstance(actual_val, bool) == isinstance(hint["value"], bool):
-                    return {"status": "done", "readback": prop_read}
-                return {
-                    "status": "unknown",
-                    "needsUserAttention": True,
-                    "reason": f"Current property value on '{go_path}' ({actual_val!r}) does not match expected write.",
-                    "readback": prop_read,
-                }
-
-        return {
-            "status": "unavailable",
-            "reason": f"No automatic readback is available for {target_tool or 'this interrupted write'}.",
-        }
-
-
-class _LocalStateRestoreRecoveryError(RuntimeError):
-    """Report a failed rollback without losing the only recovery copy."""
-
-    def __init__(self, message: str, recovery_paths: list[Path]) -> None:
-        self.recovery_paths = tuple(recovery_paths)
-        rendered = ", ".join(str(path) for path in self.recovery_paths)
-        super().__init__(f"{message}; recovery data remains at: {rendered}")
+    def _read_tool(
+        self, project_root: str, tool: str, arguments: dict[str, Any], label: str,
+    ) -> dict[str, Any]:
+        settings = self.load_settings(build_agent_connection_request({"projectPath": project_root}))
+        result = invoke_unity_mcp(settings, tool, arguments, preserve_tool_error=True)
+        return ensure_dict_payload(backend_values.extract_tool_result_payload(result), label)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1002,7 +782,7 @@ class AgentCheckpointRecoveryService:
         limit = max_size_mb * CHECKPOINT_ARCHIVE_BYTES_PER_MB
         # A lightweight summary below the physical limit needs no ledger lookup.
         if limit and total_bytes > limit and protected_ids is None:
-            records = snapshot_lifecycle.latest_records(self)
+            records = archive_writes.classify(self, archives, snapshot_lifecycle.latest_records)
             retained = snapshot_lifecycle.retained_ids(archives, records)
             protected_ids = (snapshot_lifecycle.recovery_ids(self, records)
                              | self._original_archive_dependents(archives, records).keys()
@@ -1022,14 +802,14 @@ class AgentCheckpointRecoveryService:
             "overLimit": excess_bytes > 0,
             "overLimitBytes": excess_bytes,
             **({"baselineBytes": baseline, "budgetedBytes": total_bytes - baseline,
-                "protectedSizeBytes": snapshot_lifecycle.retained_bytes(archives, protected_ids)}
+                "protectedSizeBytes": snapshot_lifecycle.retained_bytes(archives, protected_ids, include_blocked=True)}
                if protected_ids is not None else {}),
         }
 
     def _checkpoint_archive_usage_locked(self, config: AgentGatewayConfig | None = None) -> dict[str, Any]:
         config = config or self._ports.ensure_config()
         archives = self._checkpoint_archive_files()
-        records = snapshot_lifecycle.latest_records(self)
+        records = archive_writes.classify(self, archives, snapshot_lifecycle.latest_records)
         recovery_ids = snapshot_lifecycle.recovery_ids(self, records)
         original_ids = self._original_archive_dependents(archives, records).keys()
         retained = snapshot_lifecycle.retained_ids(archives, records)
@@ -1042,12 +822,13 @@ class AgentCheckpointRecoveryService:
                 "sizeBytes": item["sizeBytes"],
                 "sizeMb": round(item["sizeBytes"] / CHECKPOINT_ARCHIVE_BYTES_PER_MB, 2),
                 "modifiedAt": item["modifiedAt"],
-                "protected": item["checkpointId"] in recovery_ids or item["checkpointId"] in original_ids,
-                "autoCleanupProtected": item["checkpointId"] in protected_ids,
-                "protectionReason": ("active_write" if item["checkpointId"] in self._active_checkpoint_ids else
+                "protected": bool(item.get("blocked")) or item["checkpointId"] in recovery_ids or item["checkpointId"] in original_ids,
+                "autoCleanupProtected": bool(item.get("blocked")) or item["checkpointId"] in protected_ids,
+                "protectionReason": item.get("blocked") or ("active_write" if item["checkpointId"] in self._active_checkpoint_ids else
                                      "active_recovery" if item["checkpointId"] in recovery_ids else
                                      "operation_original" if item["checkpointId"] in original_ids else
                                      "project_baseline" if item["checkpointId"] in retained else ""),
+                **({"interruptedWrite": True} if item.get("residual") else {}),
                 "label": labels.get(item["checkpointId"], ""),
             }
             for item in sorted(archives, key=lambda x: x["modifiedAt"], reverse=True)
@@ -1056,7 +837,8 @@ class AgentCheckpointRecoveryService:
             **self._checkpoint_archive_quota(config, archives, protected_ids, retained),
             "schema": "vrcforge.checkpoint_archive_storage.v2",
             "protectedCount": sum(1 for item in items if item["protected"]),
-            "autoCleanupProtectedCount": len(protected_ids),
+            "autoCleanupProtectedCount": sum(1 for item in items if item["autoCleanupProtected"]),
+            "warnings": snapshot_lifecycle.warnings(archives),
             "archives": items[:500],
             **self._checkpoint_archive_cleanup_history(),
         }
@@ -1169,10 +951,11 @@ class AgentCheckpointRecoveryService:
             self._invalidate_checkpoint_log_cache()
         return changed
 
-    def schedule_archive_prune(self) -> None:
+    def schedule_archive_prune(self, *, startup: bool = False) -> None:
         """Coalesce storage maintenance outside the write/request critical path."""
         if (not normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb)
-                and not store_relocation.intent_path(self).exists()):
+                and not store_relocation.intent_path(self).exists()
+                and not (startup and archive_writes.pending(self))):
             return
         with self._archive_prune_lock:
             if self._archive_prune_closed:
@@ -1204,12 +987,13 @@ class AgentCheckpointRecoveryService:
             # A full prune opens every archive while all project writes wait. After the
             # first scan on startup, repeat it only when the store can exceed its budget.
             limit = normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb)
-            if limit <= 0:
+            pending = archive_writes.pending(self)
+            if limit <= 0 and not pending:
                 return
             store_dir = self._ports.checkpoint_store_dir()
             norm_dir = os.path.normcase(str(store_dir))
             run_full = not self._archive_prune_initialized or self._archive_prune_store_dir != norm_dir
-            if not run_full:
+            if not run_full and not pending:
                 total = snapshot_lifecycle.stored_bytes(store_dir)
                 limit_bytes = limit * snapshot_lifecycle.MB
                 if total <= limit_bytes:
@@ -1231,7 +1015,7 @@ class AgentCheckpointRecoveryService:
     def start_archive_maintenance(self) -> None:
         with self._archive_prune_lock:
             self._archive_prune_closed = False
-        self.schedule_archive_prune()
+        self.schedule_archive_prune(startup=True)
 
     def stop_archive_maintenance(self) -> None:
         with self._archive_prune_lock:
@@ -2774,7 +2558,8 @@ class AgentCheckpointRecoveryService:
                 resolved[name] = (archive, info)
             yield resolved
 
-    def create_shell_operation_checkpoint(self, project_root: Path, record: dict[str, Any]) -> dict[str, Any]:
+    @archive_writes.tracked
+    def create_shell_operation_checkpoint(self, project_root: Path, record: dict[str, Any], *, publication) -> dict[str, Any]:
         from shell_operation_checkpoint import SHELL_EXCLUDED_ROOTS, capture_git_index, capture_git_ref_state, write_shell_baseline
 
         project_root = project_root.resolve()
@@ -2798,9 +2583,7 @@ class AgentCheckpointRecoveryService:
             try:
                 self._resolve_checkpoint_archive_path(result, "archive")
                 directory.mkdir(parents=True, exist_ok=True)
-                fd, name = tempfile.mkstemp(prefix=f"{record['id']}.", suffix=".zip.tmp", dir=directory)
-                os.close(fd)
-                temp_path = Path(name)
+                temp_path = publication.reserve(archive_path)
                 t_git = time.perf_counter()
                 git_before = capture_git_ref_state(project_root, run_git)
                 git_index = None
@@ -2812,6 +2595,7 @@ class AgentCheckpointRecoveryService:
                     project_root, temp_path, extra_excluded, git_index=git_index, timings=baseline_timings,
                 )
                 t_flush = time.perf_counter()
+                publication.seal()
                 fsync_file_path(temp_path)
                 replace_with_retry(temp_path, archive_path)
                 fsync_directory_best_effort(directory)
@@ -3150,13 +2934,14 @@ class AgentCheckpointRecoveryService:
         with self._project_chat_checkpoint_lock:
             return self._create_project_chat_checkpoint_locked(project_root, record)
 
-    def _create_project_chat_checkpoint_locked(self, project_root: Path, record: dict[str, Any]) -> dict[str, Any]:
+    @archive_writes.tracked
+    def _create_project_chat_checkpoint_locked(self, project_root: Path, record: dict[str, Any], *, publication) -> dict[str, Any]:
         """Create a project-chat archive while holding the host writer lock."""
 
         checkpoint_id = str(record["id"])
         archive_dir = self._ports.checkpoint_store_dir() / self._checkpoint_project_key(project_root)
         archive_path = archive_dir / f"{checkpoint_id}.zip"
-        temp_path = archive_path.with_suffix(".zip.tmp")
+        temp_path = None
         source = project_root / Path(*PurePosixPath(PROJECT_CHAT_CHECKPOINT_MEMBER).parts)
         source_existed = source.exists()
         source_bytes = b""
@@ -3177,17 +2962,18 @@ class AgentCheckpointRecoveryService:
             ):
                 raise ValueError("Project chat store changed after the approval snapshot; retry recovery from a fresh scan.")
             archive_dir.mkdir(parents=True, exist_ok=True)
-            if temp_path.exists():
-                temp_path.unlink()
+            temp_path = publication.reserve(archive_path)
             with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
                 if source_existed:
                     archive.writestr(PROJECT_CHAT_CHECKPOINT_MEMBER, source_bytes)
+            publication.seal()
             fsync_file_path(temp_path)
             replace_with_retry(temp_path, archive_path)
             fsync_directory_best_effort(archive_path.parent)
         except Exception as exc:  # noqa: BLE001
             try:
-                temp_path.unlink(missing_ok=True)
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
             except OSError:
                 pass
             record.update(
@@ -3244,15 +3030,16 @@ class AgentCheckpointRecoveryService:
             finally:
                 self.release_checkpoint(cid)
 
+    @archive_writes.tracked
     def _create_archive_checkpoint(
-        self, project_root: Path, record: dict[str, Any], *, exact_files: list[str] | None = None,
+        self, project_root: Path, record: dict[str, Any], *, publication, exact_files: list[str] | None = None,
         restore_files: dict[str, str | None] | None = None, restore_links: dict | None = None,
     ) -> dict[str, Any]:
         checkpoint_id = str(record["id"])
         project_key = self._checkpoint_project_key(project_root)
         archive_dir = self._ports.checkpoint_store_dir() / project_key
         archive_path = archive_dir / f"{checkpoint_id}.zip"
-        temp_path = archive_path.with_suffix(".zip.tmp")
+        temp_path = None
         from backend.unity.footprint import is_asset_footprint, validate_asset_footprint
         footprint = is_asset_footprint(record)
         footprint_scope = None
@@ -3319,8 +3106,7 @@ class AgentCheckpointRecoveryService:
         failure = None
         try:
             archive_dir.mkdir(parents=True, exist_ok=True)
-            if temp_path.exists():
-                temp_path.unlink()
+            temp_path = publication.reserve(archive_path)
             with snapshot_volume_cache(), SnapshotArchive(
                 temp_path, "w", full=is_full_snapshot, directories=directories,
             ) as archive:
@@ -3344,14 +3130,15 @@ class AgentCheckpointRecoveryService:
             read_s, compress_s = metrics["readMs"] / 1000, metrics["compressMs"] / 1000
             walk_s = time.perf_counter() - archive_started_clock - read_s - compress_s - metrics["hashMs"] / 1000
             t_flush = time.perf_counter()
+            publication.seal()
             fsync_file_path(temp_path)
             replace_with_retry(temp_path, archive_path)
             fsync_directory_best_effort(archive_path.parent)
             flush_s = time.perf_counter() - t_flush
         except Exception as exc:  # noqa: BLE001
             try:
-                if temp_path.exists():
-                    temp_path.unlink()
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
             except OSError:
                 pass
             failure = f"Archive checkpoint failed: {exc}"
@@ -3369,7 +3156,7 @@ class AgentCheckpointRecoveryService:
             record["skippedBrokenLinks"] = skipped_links
         if failure:
             record.update(ok=False, blocking=True, status="failed", error=failure,
-                          archiveBytes=temp_path.stat().st_size if temp_path.exists() else 0)
+                          archiveBytes=temp_path.stat().st_size if temp_path and temp_path.exists() else 0)
             self._append_checkpoint(record)
             return record
         record.update(ok=True, status="pending_operation" if record.get("restoreMode") == "operation" else "ready",
@@ -3603,19 +3390,19 @@ class AgentCheckpointRecoveryService:
         with self._ports.state.skill_package_write_lock, self._ports.skills.write_lock:
             return self._create_local_state_checkpoint_locked(record)
 
-    def _create_local_state_checkpoint_locked(self, record: dict[str, Any]) -> dict[str, Any]:
+    @archive_writes.tracked
+    def _create_local_state_checkpoint_locked(self, record: dict[str, Any], *, publication) -> dict[str, Any]:
         checkpoint_id = str(record["id"])
         archive_dir = self._ports.checkpoint_store_dir() / "local-state"
         archive_path = archive_dir / f"{checkpoint_id}.zip"
-        temp_path = archive_path.with_suffix(".zip.tmp")
+        temp_path = None
         roots = self._local_state_checkpoint_roots()
         state_roots: list[dict[str, Any]] = []
         file_count = 0
         total_bytes = 0
         try:
             archive_dir.mkdir(parents=True, exist_ok=True)
-            if temp_path.exists():
-                temp_path.unlink()
+            temp_path = publication.reserve(archive_path)
             with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as archive:
                 for scope, root in roots.items():
                     if os.path.lexists(root) and (_path_is_link_like(root) or not root.is_dir()):
@@ -3650,13 +3437,14 @@ class AgentCheckpointRecoveryService:
                             "directoryCount": root_directory_count,
                         }
                     )
+            publication.seal()
             fsync_file_path(temp_path)
             replace_with_retry(temp_path, archive_path)
             fsync_directory_best_effort(archive_path.parent)
         except Exception as exc:  # noqa: BLE001
             try:
-                if temp_path.exists():
-                    temp_path.unlink()
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
             except OSError:
                 pass
             record.update(
@@ -4437,8 +4225,7 @@ class AgentCheckpointRecoveryService:
                     "stage": stage,
                     "backup": backup,
                     "expected": bool(expected_exists.get(scope)),
-                    "backupMoved": False,
-                    "published": False,
+                    "token": token,
                 }
                 records.append(record)
                 if record["expected"]:
@@ -4503,149 +4290,14 @@ class AgentCheckpointRecoveryService:
                     if os.path.lexists(stage):
                         cleanup_failures.append(stage)
             if cleanup_failures:
-                raise _LocalStateRestoreRecoveryError(
+                raise local_state_publish.RecoveryError(
                     "Local state restore staging failed and temporary data could not be cleaned",
                     list(dict.fromkeys(cleanup_failures)),
                 ) from exc
             raise
 
-    def _rollback_local_state_restore_publish(
-        self,
-        records: list[dict[str, Any]],
-        publish_error: Exception,
-    ) -> None:
-        rollback_errors: list[str] = []
-        recovery_paths: list[Path] = []
-        for record in reversed(records):
-            root = Path(record["root"])
-            stage = Path(record["stage"])
-            backup = Path(record["backup"])
-            restored = False
-            try:
-                if record["published"] and os.path.lexists(root):
-                    if os.path.lexists(stage):
-                        raise RuntimeError(
-                            f"Local state rollback staging path was recreated: {stage}"
-                        )
-                    os.replace(root, stage)
-                    record["published"] = False
-                if record["backupMoved"]:
-                    if os.path.lexists(root):
-                        raise RuntimeError(
-                            f"Local state rollback target was recreated: {root}"
-                        )
-                    os.replace(backup, root)
-                    record["backupMoved"] = False
-                restored = True
-                fsync_directory_best_effort(root.parent)
-            except Exception as exc:  # noqa: BLE001 - restore every independent root.
-                rollback_errors.append(f"{record['scope']}: {exc}")
-                if os.path.lexists(backup):
-                    recovery_paths.append(backup)
-                elif os.path.lexists(root):
-                    recovery_paths.append(root)
-                elif os.path.lexists(stage):
-                    recovery_paths.append(stage)
-            finally:
-                if restored or os.path.lexists(backup):
-                    try:
-                        self._remove_local_state_restore_tree(stage)
-                    except Exception as exc:  # noqa: BLE001 - live/backup state remains authoritative.
-                        rollback_errors.append(f"{record['scope']} staging cleanup: {exc}")
-                        if os.path.lexists(stage):
-                            recovery_paths.append(stage)
-
-        if rollback_errors:
-            unique_paths = list(dict.fromkeys(recovery_paths))
-            if not unique_paths:
-                unique_paths = [
-                    Path(record["backup"])
-                    for record in records
-                    if os.path.lexists(record["backup"])
-                ]
-            raise _LocalStateRestoreRecoveryError(
-                "Local state restore publish failed and prior state could not be restored"
-                f" ({'; '.join(rollback_errors)})",
-                unique_paths,
-            ) from publish_error
-        raise publish_error
-
-    def _publish_local_state_restore(self, records: list[dict[str, Any]]) -> None:
-        try:
-            for record in records:
-                root = Path(record["root"])
-                stage = Path(record["stage"])
-                backup = Path(record["backup"])
-                if os.path.lexists(root) and (
-                    _path_is_link_like(root) or not root.is_dir()
-                ):
-                    raise ValueError(
-                        f"Local state restore root is not a regular directory: {root}"
-                    )
-                if os.path.lexists(backup):
-                    raise RuntimeError(
-                        f"Local state restore backup already exists: {backup}"
-                    )
-                if record["expected"] and (
-                    not stage.is_dir() or _path_is_link_like(stage)
-                ):
-                    raise RuntimeError(
-                        f"Local state restore staging root is unavailable: {stage}"
-                    )
-                if not record["expected"] and os.path.lexists(stage):
-                    raise RuntimeError(
-                        f"Unexpected local state restore staging root: {stage}"
-                    )
-                if root.parent.stat().st_dev != stage.parent.stat().st_dev:
-                    raise RuntimeError(
-                        f"Local state restore staging is not on the target filesystem: {root}"
-                    )
-        except Exception as exc:
-            cleanup_failures: list[Path] = []
-            for record in records:
-                stage = Path(record["stage"])
-                try:
-                    self._remove_local_state_restore_tree(stage)
-                except Exception:
-                    if os.path.lexists(stage):
-                        cleanup_failures.append(stage)
-            if cleanup_failures:
-                raise _LocalStateRestoreRecoveryError(
-                    "Local state restore preflight failed and staging could not be cleaned",
-                    list(dict.fromkeys(cleanup_failures)),
-                ) from exc
-            raise
-
-        try:
-            for record in records:
-                root = Path(record["root"])
-                stage = Path(record["stage"])
-                backup = Path(record["backup"])
-                if os.path.lexists(root):
-                    os.replace(root, backup)
-                    record["backupMoved"] = True
-                if record["expected"]:
-                    os.replace(stage, root)
-                    record["published"] = True
-                fsync_directory_best_effort(root.parent)
-        except Exception as exc:  # noqa: BLE001 - rollback every root before returning.
-            self._rollback_local_state_restore_publish(records, exc)
-
-        cleanup_failures: list[Path] = []
-        for record in records:
-            for key in ("backup", "stage"):
-                path = Path(record[key])
-                try:
-                    self._remove_local_state_restore_tree(path)
-                except Exception:
-                    if os.path.lexists(path):
-                        cleanup_failures.append(path)
-            fsync_directory_best_effort(Path(record["root"]).parent)
-        if cleanup_failures:
-            raise _LocalStateRestoreRecoveryError(
-                "Local state restore committed but temporary state could not be cleaned",
-                list(dict.fromkeys(cleanup_failures)),
-            )
+    def _publish_local_state_restore(self, records, *, archives=()) -> None:
+        local_state_publish.publish(records, archives)
 
     def _restore_local_state_checkpoint_locked(self, checkpoint, *, safety_backup=None) -> dict[str, Any]:
         archive_path = self._resolve_checkpoint_archive_path(checkpoint, "local_state_archive")
@@ -4688,8 +4340,15 @@ class AgentCheckpointRecoveryService:
                     expected_exists,
                 )
             with zipfile.ZipFile(safety_backup["archivePath"]) as before:
-                deleted = sorted(row.filename for row in before.infolist() if not row.is_dir())
-            self._publish_local_state_restore(records)
+                originals = {row.filename: row for row in before.infolist() if not row.is_dir()}
+                deleted = sorted(originals)
+            for record in records:
+                prefix = record["scope"] + "/"
+                record["original"] = {name[len(prefix):]: row for name, row in originals.items() if name.startswith(prefix)}
+                record["target"] = {name[len(prefix):]: row for name, row in members if name.startswith(prefix)}
+            self._publish_local_state_restore(
+                records, archives={"original": str(safety_backup["archivePath"]), "target": str(archive_path)},
+            )
 
             return {
                 "ok": True,

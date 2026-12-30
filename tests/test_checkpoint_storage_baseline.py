@@ -1,6 +1,7 @@
 import zipfile
 from pathlib import Path
 
+from backend.approval.snapshot_store import SnapshotArchive
 from backend.host.gateway import AgentGateway
 from checkpoint_storage_baseline import verify_duplicate_candidates
 
@@ -46,7 +47,7 @@ def test_checkpoint_storage_baseline_does_not_read_member_payloads(tmp_path, mon
     def fail_read(*_args, **_kwargs):
         raise AssertionError("baseline must not read ZIP member payloads")
 
-    monkeypatch.setattr(zipfile.ZipFile, "read", fail_read)
+    monkeypatch.setattr(SnapshotArchive, "open", fail_read)
     result = gateway.checkpoint_recovery.checkpoint_storage_baseline()
     assert result["ok"] is True
     assert result["boundaries"]["payloadBytesRead"] is False

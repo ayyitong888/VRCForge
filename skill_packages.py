@@ -22,6 +22,7 @@ from functools import cmp_to_key
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Mapping, Sequence
 
+from backend.approval import local_state_publish
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -650,7 +651,9 @@ class SkillPackageService:
             local_app_data = os.environ.get("LOCALAPPDATA")
             base = Path(local_app_data) if local_app_data else Path.home() / ".local" / "share"
             skill_store = base / "VRCForge" / "skills"
-        self.skill_store = Path(skill_store).expanduser().resolve()
+        store = Path(skill_store).expanduser()
+        self._publication_root = store.parent if store.name == "skill-packages" else None
+        self.skill_store = store.resolve()
         self.registry_path = self.skill_store / "registry.json"
         self.max_file_count = int(max_file_count)
         self.max_file_size = int(max_file_size)
@@ -991,8 +994,8 @@ class SkillPackageService:
         """Keep package metadata reversible until its external projection succeeds."""
 
         with self._validated_package(package_path) as validated:
-            self.skill_store.mkdir(parents=True, exist_ok=True)
             registry = self.load_registry()
+            self.skill_store.mkdir(parents=True, exist_ok=True)
             skill_id = validated.preview.manifest["id"]
             existing = self._find_installed_entry(skill_id, registry)
             action = self._check_update_policy(
@@ -1146,6 +1149,7 @@ class SkillPackageService:
         if skill_ids is None:
             normalized_ids = sorted(self.load_registry()["skills"])
         else:
+            self._recover_publication()
             normalized_ids = sorted({self._normalize_installed_skill_id(skill_id) for skill_id in skill_ids})
         registry_existed = self.registry_path.is_file()
         installed: dict[str, bytes | None] = {}
@@ -1268,7 +1272,12 @@ class SkillPackageService:
             raise PackageIntegrityError("registry.json skills must be an object.")
         return value
 
+    def _recover_publication(self) -> None:
+        if self._publication_root is not None:
+            local_state_publish.recover(self._publication_root)
+
     def load_registry(self) -> dict[str, Any]:
+        self._recover_publication()
         if not self.registry_path.exists():
             return self._registry_document({"skills": {}})
         value = self._read_registry_document()
@@ -1288,6 +1297,7 @@ class SkillPackageService:
 
     def installed_execution_modes(self) -> dict[str, str]:
         """Read catalog labels only. Package execution still uses the verified registry."""
+        self._recover_publication()
         if not self.registry_path.exists():
             return {}
         return {key: mode for key, row in self._read_registry_document()["skills"].items()
@@ -1296,6 +1306,7 @@ class SkillPackageService:
 
     def enabled_package_versions(self, package_ids) -> dict[str, str]:
         """Read version labels for previously read Skills without re-verifying package contents."""
+        self._recover_publication()
         entries = self._read_registry_document()["skills"]
         versions = {}
         for key in package_ids & entries.keys():

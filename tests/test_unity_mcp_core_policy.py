@@ -554,7 +554,7 @@ def _declared_core_commands() -> dict[str, tuple[str, str]]:
         namespace = re.search(r"namespace\s+([\w.]+)", source)
         for match in re.finditer(
             r'\[VRCForgeCommand\(\s*toolId:\s*"([^"]+)"((?:(?!\)\])[\s\S])*)\)\]\s*'
-            r"(?:public|internal)\s+(?:static\s+)?class\s+(\w+)",
+            r"(?:public|internal)\s+(?:static\s+)?(?:partial\s+)?class\s+(\w+)",
             source,
         ):
             name, declaration, implementation = match.groups()

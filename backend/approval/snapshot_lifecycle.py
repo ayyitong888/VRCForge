@@ -6,11 +6,13 @@ import os
 import re
 import stat
 import zipfile
+import zlib
 from collections import Counter
 from pathlib import Path
 from threading import current_thread
 
 from agent_command_safety import normalize_filesystem_path
+from backend.approval import archive_writes
 from backend.approval.checkpoints import CHECKPOINT_ARCHIVE_BYTES_PER_MB as MB
 from backend.approval.snapshot_store import BLOB_MARKER, object_path, read_tree
 from backend.common.values import ensure_dict, ensure_list
@@ -42,7 +44,9 @@ def unreachable(root, rows):
 def _collection_guard(rows):
     """A different gateway may be publishing a tree that reuses even an old blob."""
     inventoried = {row["path"] for row in rows}
-    blocked = {row["path"].parent for row in rows if row.get("unreadable")}
+    blocked = {row["path"].parent for row in rows
+               if row.get("unreadable") or row.get("blocked") in {"active_write", "modified_archive"}
+               or (row.get("temporary") and not row.get("residual"))}
     checked = {}
 
     def allowed(project):
@@ -63,14 +67,17 @@ def _collection_guard(rows):
 
 def sweep(root, rows, stop):
     """Recover from a crash between tree deletion and object collection."""
-    allowed = _collection_guard(rows)
+    return _collect(unreachable(root, rows), _collection_guard(rows), stop)
+
+
+def _collect(candidates, allowed, stop):
     recovered = 0
-    for obj in unreachable(root, rows):
+    for obj in candidates:
         if stop():
             break
         project = obj.parents[2]
         try:
-            if _path_is_link_like(obj) or not allowed(project):
+            if _path_is_link_like(obj) or obj.resolve() != obj.absolute() or not allowed(project):
                 continue
             with zipfile.ZipFile(obj) as blob:
                 if blob.comment != BLOB_MARKER:
@@ -85,7 +92,7 @@ def sweep(root, rows, stop):
                 size = obj.stat().st_size
                 obj.unlink()
                 recovered += size
-        except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+        except (OSError, zipfile.BadZipFile, KeyError, ValueError, RuntimeError, zlib.error, EOFError):
             continue
     return recovered
 
@@ -116,19 +123,26 @@ def archive_files(root):
     rows = []
     if not root.is_dir():
         return rows
-    for path in root.rglob("*.zip"):
+    for path in root.rglob("*.[zZ][iI][pP]*"):
+        if not path.name.lower().endswith((".zip", ".zip.tmp")):
+            continue
+        temporary = path.name.lower().endswith(".zip.tmp")
+        cid = path.name[:-8] if temporary else path.stem
         try:
-            info = path.stat()
+            info = path.lstat()
+            unsafe = (stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+                      or path.absolute() != path.resolve())
         except FileNotFoundError:
             continue
         except OSError:
-            rows.append(dict(path=path, checkpointId=path.stem, sizeBytes=0, archiveBytes=0,
+            rows.append(dict(path=path, checkpointId=cid, sizeBytes=0, archiveBytes=0,
                              modifiedAt=0.0, objects=(), snapshot=False, unreadable=True, statFailed=True))
             continue
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode):
             continue
-        rows.append(dict(path=path, checkpointId=path.stem, sizeBytes=info.st_size, archiveBytes=info.st_size,
-                         modifiedAt=info.st_mtime, objects=(), snapshot=False))
+        rows.append(dict(path=path, checkpointId=cid, sizeBytes=info.st_size, archiveBytes=info.st_size,
+                         modifiedAt=info.st_mtime, objects=(), snapshot=False, temporary=temporary,
+                         unreadable=unsafe, unsafe=unsafe))
     if not any(root.glob("*/objects")):
         return rows
     sizes = {}
@@ -154,7 +168,8 @@ def archive_files(root):
                 if obj not in sizes:
                     sizes[obj] = obj.stat().st_size
                     row["sizeBytes"] += sizes[obj]
-        except (OSError, ValueError, zipfile.BadZipFile, KeyError, TypeError, IndexError):
+        except (OSError, ValueError, zipfile.BadZipFile, KeyError, TypeError, IndexError,
+                RuntimeError, zlib.error, EOFError):
             # Never collect from a project whose retained references cannot be enumerated.
             row["unreadable"] = True
     return rows
@@ -186,7 +201,7 @@ def retained_ids(rows, records):
     newest = {}
     for row in sorted(rows, key=lambda r: (r["modifiedAt"], r["checkpointId"]), reverse=True):
         path, cid = row["path"], row["checkpointId"]
-        if path.parent in newest or row.get("unreadable"):
+        if path.parent in newest or row.get("unreadable") or row.get("blocked") or row.get("temporary"):
             continue
         record = records.get(cid, {})
         if (_missing_after(record)
@@ -203,12 +218,12 @@ def retained_ids(rows, records):
     return set(newest.values())
 
 
-def retained_bytes(rows, ids):
+def retained_bytes(rows, ids, *, include_blocked=False):
     """A newer partial snapshot may have been charged for blobs shared by the baseline."""
     counted = set()
     total = 0
     for row in rows:
-        if row["checkpointId"] in ids:
+        if (include_blocked if row.get("blocked") else row["checkpointId"] in ids):
             total += row["archiveBytes"]
             for obj in row["objects"]:
                 if obj not in counted:
@@ -260,12 +275,30 @@ def _inventory(rows):
     return Counter(obj for row in rows for obj in row["objects"]), _collection_guard(rows)
 
 
+def warnings(rows):
+    return [dict(path=str(row["path"]), reason=row["blocked"]) for row in rows
+            if row.get("blocked") and row["blocked"] != "active_write"]
+
+
+def _discard(service, row, counts, allowed, audit, stop):
+    if not row.get("residual"):
+        return _release(row, counts, allowed, audit)
+    result = archive_writes.discard(service, row)
+    candidates = []
+    for obj in row["objects"]:
+        counts[obj] -= 1
+        if not counts[obj]:
+            candidates.append(obj)
+    result["sizeBytes"] += _collect(candidates, allowed, stop)
+    return result
+
+
 def delete_archives(service, checkpoint_ids):
     from checkpoint_unity_evidence import cleanup_checkpoint_evidence
     requested = {str(cid).strip() for cid in checkpoint_ids or () if str(cid).strip()}
     rows = service._checkpoint_archive_files()
+    records = archive_writes.classify(service, rows, latest_records, maintenance=True)
     counts, allowed = _inventory(rows)
-    records = latest_records(service)
     protected = recovery_ids(service, records)
     dependents = service._original_archive_dependents(rows, records)
     remaining = {row["checkpointId"] for row in rows}
@@ -275,15 +308,16 @@ def delete_archives(service, checkpoint_ids):
         cid = row["checkpointId"]
         if cid not in requested or remaining.intersection(dependents.get(cid, ())):
             continue
-        if cid in protected:
+        if cid in protected or row.get("blocked"):
             continue
         try:
-            deleted.append(_release(row, counts, allowed, audit))
+            deleted.append(_discard(service, row, counts, allowed, audit, lambda: False))
         except OSError as exc:
             audit({"event": "checkpoint_archive_delete_failed", "path": str(row["path"]), "error": str(exc)})
             continue
         remaining.remove(cid)
-        cleanup_checkpoint_evidence(service, cid)
+        if not row.get("residual"):
+            cleanup_checkpoint_evidence(service, cid)
         service._remove_empty_checkpoint_archive_parents(row["path"].parent)
     result = dict(deletedCount=len(deleted), deletedBytes=sum(item["sizeBytes"] for item in deleted),
                   deletedReferencedCheckpointIds=[])
@@ -292,7 +326,8 @@ def delete_archives(service, checkpoint_ids):
     usage = service.checkpoint_archive_usage_summary()
     return {"ok": True, "schema": "vrcforge.checkpoint_archive_delete.v1", **result,
             "directory": str(service.checkpoint_store_dir), "requestedCount": len(requested),
-            "deleted": deleted[:50], **{k: usage[k] for k in ("sizeBytes", "sizeMb", "archiveCount")}}
+            "deleted": deleted[:50], "warnings": warnings(rows),
+            **{k: usage[k] for k in ("sizeBytes", "sizeMb", "archiveCount")}}
 
 
 def retained_bytes_by_project(rows, ids):
@@ -300,7 +335,7 @@ def retained_bytes_by_project(rows, ids):
     counted = set()
     by_project = {}
     for row in rows:
-        if row["checkpointId"] in ids:
+        if not row.get("blocked") and row["checkpointId"] in ids:
             key = row["path"].parent.name
             amount = row["archiveBytes"]
             for obj in row["objects"]:
@@ -322,15 +357,13 @@ def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None, 
     def stopped():
         return service._archive_prune_closed and current_thread() is service._archive_prune_timer
 
-    remaining = sum(row["sizeBytes"] for row in rows)
-    reclaimed = sweep(root, rows, stopped) if limit > 0 else 0
-    initial = remaining + reclaimed
-    records = latest_records(service)
+    records = archive_writes.classify(service, rows, latest_records, maintenance=True, stop=stopped)
+    loose = list(unreachable(root, rows))
+    initial = sum(row["sizeBytes"] for row in rows) + sum(obj.stat().st_size for obj in loose if obj.is_file())
+    reclaimed = _collect(loose, _collection_guard(rows), stopped) if limit > 0 else 0
+    remaining = initial - reclaimed
     protected = (set(protected_checkpoint_ids or ()) | recovery_ids(service, records)
                  | service._original_archive_dependents(rows, records).keys())
-    if limit <= 0:
-        return {**service.checkpoint_archive_usage(config), "maxSizeMb": limit, "limitEnabled": False,
-                "deletedCount": 0, "deletedBytes": 0, "protectedCount": len(protected)}
     baselines = retained_ids(rows, records)
     protected.update(baselines)
     baseline_by_project = retained_bytes_by_project(rows, baselines)
@@ -341,41 +374,50 @@ def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None, 
     target = limit * MB + baseline_bytes
     deleted = []
     audit = service._ports.append_audit
-    if remaining > target:
+    preserved = warnings(rows)
+    if preserved:
+        audit({"event": "checkpoint_archives_preserved", "warnings": preserved[:20], "count": len(preserved)})
+    if (limit > 0 and remaining > target) or any(row.get("residual") for row in rows):
         counts, allowed = _inventory(rows)
-        rows.sort(key=lambda x: (x["modifiedAt"], x["checkpointId"]))
+        rows.sort(key=lambda x: (not x.get("residual"), x["modifiedAt"], x["checkpointId"]))
         # Leave a tenth free on background runs so every later write does not re-prune.
-        floor = (target - limit * MB // 10) if headroom else target
+        floor = None
         try:
             for row in rows:
-                if remaining <= floor or stopped():
+                if stopped():
                     break
+                if not row.get("residual"):
+                    if floor is None:
+                        if limit <= 0 or remaining <= target:
+                            break
+                        floor = (target - limit * MB // 10) if headroom else target
+                    if remaining <= floor:
+                        break
                 cid, path = row["checkpointId"], row["path"]
-                record = records.get(cid, {})
-                raw = record.get("archivePath")
-                if (cid in protected or row.get("statFailed") or not isinstance(raw, str) or not Path(raw).is_absolute()
-                        or normalize_filesystem_path(raw) != normalize_filesystem_path(str(path))
-                        or _path_is_link_like(path) or not path.resolve().is_relative_to(root)):
+                if cid in protected or row.get("blocked"):
                     continue
                 try:
-                    entry = _release(row, counts, allowed, audit)
+                    entry = _discard(service, row, counts, allowed, audit, stopped)
                 except OSError as exc:
                     audit({"event": "checkpoint_archive_prune_failed", "path": str(path), "error": str(exc)})
                     continue
                 deleted.append(entry)
                 remaining -= entry["sizeBytes"]
-                cleanup_checkpoint_evidence(service, cid)
+                if not row.get("residual"):
+                    cleanup_checkpoint_evidence(service, cid)
                 service._remove_empty_checkpoint_archive_parents(path.parent)
         finally:
             if deleted:
                 service._record_checkpoint_archive_cleanup(max_size_mb=limit, deleted=deleted)
     result = {"ok": True, "schema": "vrcforge.checkpoint_archive_prune.v1", "directory": str(root),
-              "maxSizeMb": limit, "limitEnabled": True, "initialBytes": initial,
+              "maxSizeMb": limit, "limitEnabled": limit > 0, "initialBytes": initial, "warnings": preserved,
               "remainingBytes": remaining, "remainingMb": round(remaining / MB, 2),
               "baselineBytes": baseline_bytes, "budgetedBytes": remaining - baseline_bytes,
-              "overLimit": remaining > target, "overLimitBytes": max(0, remaining - target),
+              "overLimit": limit > 0 and remaining > target, "overLimitBytes": max(0, remaining - target) if limit else 0,
               "archiveCount": len(rows) - len(deleted), "deletedCount": len(deleted),
               "deletedBytes": initial - remaining, "protectedCount": len(protected), "deleted": deleted[:20]}
+    if limit <= 0:
+        result = {**service.checkpoint_archive_usage(config), **result}
     if deleted or reclaimed:
         audit({"event": "checkpoint_archives_pruned", **result})
     return result

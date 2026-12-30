@@ -4,6 +4,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from uuid import uuid4
 
 from backend.host.gateway import AgentGateway
 from backend.approval.snapshot_store import SnapshotArchive
@@ -18,7 +19,7 @@ def _project(tmp_path: Path) -> tuple[Path, AgentGateway]:
 
 def _checkpoint(gateway: AgentGateway, project: Path) -> dict:
     checkpoint = gateway.checkpoint_recovery.create_shell_operation_checkpoint(project, {
-        "id": "shell-probe", "targetTool": "vrcforge_shell_execute", "createdAt": "2026-12-02T09:00:00Z",
+        "id": f"ckpt_{uuid4().hex}", "targetTool": "vrcforge_shell_execute", "createdAt": "2026-12-02T09:00:00Z",
     })
     assert checkpoint["ok"], checkpoint
     return gateway.checkpoint_recovery.bind_shell_operation_checkpoint(checkpoint, "shell-session")

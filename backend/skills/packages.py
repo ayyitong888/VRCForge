@@ -45,6 +45,8 @@ class SkillPackages:
         self._write_lock = write_lock
         self._local_state_write_guard = local_state_write_guard
 
+        # Binding callbacks must not replay a pending restore during host construction.
+        service = SkillPackageService(skills.skill_package_store_dir(), vrcforge_version=app_version())
         self.path_preview = PathToSkillPreviewService()
         self.path_write = PathToSkillWriteService(
             PathToSkillWritePorts(
@@ -52,7 +54,7 @@ class SkillPackages:
                 make_temp_root=lambda mkdtemp=tempfile.mkdtemp: Path(mkdtemp(prefix="vrcforge-path-to-skill-")),
                 write_source=lambda captured, output_dir: captured.write_to(output_dir),
                 ensure_parent=lambda path: path.mkdir(parents=True, exist_ok=True),
-                export_dev=lambda source_dir, package_output, export_dev=self.skill_package_service().export_dev: (
+                export_dev=lambda source_dir, package_output, export_dev=service.export_dev: (
                     export_dev(source_dir, package_output, overwrite=False).as_dict()
                 ),
             )
@@ -66,7 +68,7 @@ class SkillPackages:
                 make_conflict_error=lambda message: AgentGatewayError(message, status_code=409),
                 parse_skill=parse_skill_markdown,
                 parse_error_types=(AgentGatewayError,),
-                installed_package_candidates=self.skill_package_service().projection_candidates,
+                installed_package_candidates=service.projection_candidates,
                 state_name=PROJECTED_SKILL_STATE_NAME,
                 state_schema=PROJECTED_SKILL_STATE_SCHEMA,
                 state_max_bytes=PROJECTED_SKILL_STATE_MAX_BYTES,

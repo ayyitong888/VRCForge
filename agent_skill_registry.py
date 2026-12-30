@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping
 from agent_builtin_skill_catalog import BUILTIN_SKILL_GROUPS, BUILTIN_SKILL_OVERRIDES
 from atomic_file_replace import replace_with_retry
 from avatar_composition_workflow_skills import AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS
+from backend.approval import local_state_publish
 from backend.common.atomic_io import fsync_directory_best_effort
 from backend.common.paths import user_state_dir
 from backend.diagnostics.dispatch_timing import included_cost
@@ -237,7 +238,10 @@ class AgentSkillRegistryService:
 
     @property
     def user_skills_dir(self) -> Path:
-        return user_state_dir(self._ports.config_path()) / "skills"
+        return local_state_publish.skills_root(self._ports.config_path())
+
+    def skill_package_store_dir(self) -> Path:
+        return user_state_dir(self._ports.config_path()) / "skill-packages"
 
     def _registry_inputs(self) -> _SkillRegistryInputs:
         # Metadata belongs to this one build only. Visibility still uses the
