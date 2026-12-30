@@ -10159,7 +10159,9 @@ class DashboardServerTests(unittest.TestCase):
             new_root = root / "moved-archives"
             result = reopened.checkpoint_recovery.relocate_checkpoint_archives(str(new_root))
             self.assertTrue(result["ok"])
-            self.assertEqual((new_root / "unrelated.zip").read_bytes(), b"unrelated")
+            self.assertEqual(result["copiedCount"], 0)
+            self.assertEqual((empty / "unrelated.zip").read_bytes(), b"unrelated")
+            self.assertFalse((new_root / "unrelated.zip").exists())
 
     def test_external_agent_gateway_deletes_only_selected_archives_without_active_recovery(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

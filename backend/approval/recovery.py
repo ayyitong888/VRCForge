@@ -18,14 +18,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path, PurePosixPath
-from threading import Condition, Lock, RLock, Timer, local
+from threading import Condition, Lock, RLock, Timer, current_thread, local
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
 from atomic_file_replace import replace_with_retry
 from backend.approval import (
     ledger_compaction, offline_restore, restore_attempt, restore_publication, restore_readback, restore_safety,
-    snapshot_lifecycle,
+    snapshot_lifecycle, store_relocation,
 )
 from backend.approval.audit import AuditService
 from backend.diagnostics.dispatch_timing import tool_interval
@@ -65,6 +65,7 @@ from backend.approval.recovery_values import (
 from backend.common import values as backend_values
 from backend.common.atomic_io import (
     atomic_write_durable_json as atomic_write_json,
+    atomic_write_bytes,
     flush_and_fsync,
     fsync_directory_best_effort,
     fsync_file_path,
@@ -80,7 +81,6 @@ from backend.common.values import (
 )
 from backend.external.config import (
     AgentGatewayConfig,
-    normalize_checkpoint_archive_dir,
     normalize_checkpoint_archive_max_size_mb,
 )
 from backend.skills.catalog import _path_is_link_like
@@ -119,16 +119,37 @@ class RecoveryReadback:
     load_settings: Callable[[ConnectionRequest], Settings]
 
     def probe_interrupted_import_readback(self, recovery: dict[str, Any]) -> dict[str, Any]:
-        from unity_import_recovery import verify_interrupted_package_import
+        from unity_import_recovery import import_job_binding, verify_interrupted_package_import
+        from backend.approval.import_recovery_reconcile import match_readback, submitted_import
         import tarfile
 
         hint = ensure_dict(recovery.get("readbackHint"))
         job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id")
                      or ensure_dict(recovery.get("resultSummary")).get("jobId") or "").strip().lower()
+        journal = authority = None
+        if submitted_import(recovery):
+            try:
+                journal, authority, source = import_job_binding(recovery, self.audit.path, polling=True)
+                job_id = journal["jobReceipt"]["jobId"]
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError) as exc:
+                return {"status": "unknown", "needsUserAttention": True, "reason": str(exc)}
         if not job_id:
             return {"status": "unknown", "reason": "The original import did not record a Unity job ID."}
-        status = unity_job_status._read_unitypackage_import_status_sync({"projectPath": recovery["projectRoot"], "jobId": job_id})
+        try:
+            status = unity_job_status._read_unitypackage_import_status_sync({"projectPath": recovery["projectRoot"], "jobId": job_id})
+        except UnityMcpError as exc:
+            if not journal:
+                raise
+            return {"status": "unavailable", "jobId": job_id, "reason": str(exc)}
+        if journal:
+            try:
+                match_readback(journal, status, source)
+            except (ValueError, TypeError, KeyError) as exc:
+                return {"status": "unknown", "needsUserAttention": True, "reason": str(exc)}
         raw_state = str(status.get("status") or "").strip().casefold()
+        if authority and authority[1] != "failed" and raw_state == "unavailable":
+            return {"status": "unavailable", "readback": status, "jobId": job_id,
+                    "reason": "The submitted import is temporarily unavailable for verification."}
         if status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
             return {"status": "pending", "jobId": job_id, "readback": status}
         if status.get("ok") is True and raw_state == "completed":
@@ -136,7 +157,7 @@ class RecoveryReadback:
             try:
                 proof = verify_interrupted_package_import(recovery, status, audit_path=audit_path,
                                                           runtime_path=audit_path.with_name("runtime-runs.jsonl"))
-            except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, tarfile.TarError) as exc:
                 return {"status": "unknown", "needsUserAttention": True,
                         "reason": f"Package import readback could not verify integrity: {exc}", "readback": status}
             return {
@@ -165,6 +186,7 @@ class RecoveryReadback:
                 "next": "Inspect the affected project assets directly if verification is still needed.",
             }
         return {"status": "unknown", "needsUserAttention": not is_partial_import_readback, "readback": status,
+                **({"jobId": job_id} if journal else {}),
                 "reason": str(status.get("readbackFailureReason") or status.get("error")
                               or status.get("reason") or "Package import state after interruption could not be confirmed.")}
 
@@ -520,7 +542,12 @@ class AgentCheckpointRecoveryService:
         """Global archive maintenance waits for project I/O without owning the ledger lock."""
         condition = self._archive_scope_condition
         with condition:
-            condition.wait_for(lambda: not self._archive_scope_maintenance and self._archive_scope_active == 0)
+            background = current_thread() is self._archive_prune_timer
+            condition.wait_for(lambda: (background and self._archive_prune_closed) or (
+                not self._archive_scope_maintenance and self._archive_scope_active == 0
+            ))
+            if background and self._archive_prune_closed:
+                raise InterruptedError("Archive maintenance stopped.")
             self._archive_scope_maintenance = True
         try:
             with self._ports.state.checkpoint_storage_lock:
@@ -1079,6 +1106,7 @@ class AgentCheckpointRecoveryService:
 
     def delete_checkpoint_archives(self, checkpoint_ids: Any) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
+            store_relocation.reconcile(self)
             result = snapshot_lifecycle.delete_archives(self, checkpoint_ids)
             if result.get("deletedCount"):
                 self._archive_prune_baselines = None
@@ -1086,186 +1114,65 @@ class AgentCheckpointRecoveryService:
 
     def relocate_checkpoint_archives(self, target_directory: Any) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
-            return self._relocate_checkpoint_archives_locked(target_directory)
+            store_relocation.reconcile(self)
+            return store_relocation.relocate(self, target_directory)
 
-    def _relocate_checkpoint_archives_locked(self, target_directory: Any) -> dict[str, Any]:
-        """Copy archives and shared objects together. Switch the ledger and config before cleanup."""
-        config = self._ports.ensure_config()
-        raw = normalize_checkpoint_archive_dir(target_directory)
-        if not raw:
-            return {"ok": False, "code": "directory_required", "error": "checkpoint archive directory required"}
-        new_dir = Path(raw)
-        if not new_dir.is_absolute():
-            return {"ok": False, "code": "not_absolute", "error": "directory must be an absolute path"}
-        current_dir = self._ports.checkpoint_store_dir()
-        try:
-            current_resolved = current_dir.resolve()
-        except OSError:
-            current_resolved = current_dir
-        try:
-            new_resolved = new_dir.resolve()
-        except OSError:
-            new_resolved = new_dir
-        if new_resolved == current_resolved:
-            # 目录没变，仅确保配置持久化。
-            config.checkpoint_archive_dir = str(new_resolved)
-            self._ports.save_config(config)
-            usage = self.checkpoint_archive_usage(config)
-            return {
-                "ok": True,
-                "schema": "vrcforge.checkpoint_archive_relocate.v1",
-                "unchanged": True,
-                "directory": str(self._ports.checkpoint_store_dir()),
-                "copiedCount": 0,
-                "rewrittenCount": 0,
-                "removedOldCount": 0,
-                "sizeBytes": usage["sizeBytes"],
-                "archiveCount": usage["archiveCount"],
-            }
-        # 禁止新旧目录互相嵌套，否则复制/删除会自噬。
-        if current_resolved in new_resolved.parents or new_resolved in current_resolved.parents:
-            return {"ok": False, "code": "nested", "error": "new directory must not nest with the current one"}
-        # Only a recovery that uses an archive being moved can lose its rollback path.
-        archives = [path for path in current_dir.rglob("*.zip") if path.is_file()]
-        if archives:
-            protected = snapshot_lifecycle.recovery_ids(self, snapshot_lifecycle.latest_records(self))
-            if any(path.stem in protected for path in archives):
-                return {
-                    "ok": False,
-                    "code": "active_recovery",
-                    "error": "an apply rollback is still pending; resolve it before relocating",
-                }
-        try:
-            new_resolved.mkdir(parents=True, exist_ok=True)
-            # The entire destination becomes subject to checkpoint retention, including
-            # any unrelated ZIPs already there. Never merge stores or overwrite a file.
-            if any(new_resolved.iterdir()):
-                return {"ok": False, "code": "destination_not_empty", "error": "Archive folder is not empty."}
-        except OSError as exc:
-            return {"ok": False, "code": "mkdir_failed", "error": str(exc)}
-
-        copied = len(archives)
-        id_to_new_path = {src.stem: str(new_resolved / src.relative_to(current_dir)) for src in archives}
-        try:
-            with snapshot_lifecycle.staged_relocation(current_dir, new_resolved, archives) as buckets:
-                rewritten = self._rewrite_checkpoint_archive_paths(id_to_new_path)
-                config.checkpoint_archive_dir = str(new_resolved)
-                try:
-                    self._ports.save_config(config)
-                except Exception:
-                    if rewritten:
-                        self._rewrite_checkpoint_archive_paths({src.stem: str(src) for src in archives})
-                    raise
-        except (OSError, ValueError) as exc:
-            self._ports.append_audit(
-                {"event": "checkpoint_archive_relocate_copy_failed", "path": str(new_resolved), "error": str(exc)}
-            )
-            return {"ok": False, "code": "copy_failed", "error": str(exc)}
-        self._archive_prune_baselines = None
-        self._archive_prune_store_dir = ""
-
-        # Only retire original files after both the ledger and the directory have been saved.
-        removed_old = 0
-        if current_dir.is_dir():
-            for src in archives:
-                try:
-                    # A file can have been replaced at the original name while copying the store.
-                    dest = new_resolved / src.relative_to(current_dir)
-                    with src.open("rb") as original, dest.open("rb") as saved:
-                        if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(saved, "sha256").digest():
-                            continue
-                    src.unlink()
-                    removed_old += 1
-                    self._remove_old_relocate_parents(src.parent, current_resolved)
-                except OSError:
-                    continue
-            snapshot_lifecycle.sweep(current_dir, snapshot_lifecycle.archive_files(current_dir), lambda: False)
-            for bucket in buckets:
-                self._remove_old_relocate_parents(bucket, current_resolved)
+    def _relocation_records(self, lines: list[bytes]):
+        for index, line in enumerate(lines):
             try:
-                if not any(current_dir.iterdir()):
-                    current_dir.rmdir()
-            except OSError:
-                pass
-
-        self._ports.append_audit(
-            {
-                "event": "checkpoint_archive_relocated",
-                "from": str(current_resolved),
-                "to": str(new_resolved),
-                "copiedCount": copied,
-                "rewrittenCount": rewritten,
-                "removedOldCount": removed_old,
-            }
-        )
-        usage = self.checkpoint_archive_usage(config)
-        return {
-            "ok": True,
-            "schema": "vrcforge.checkpoint_archive_relocate.v1",
-            "directory": str(self._ports.checkpoint_store_dir()),
-            "from": str(current_resolved),
-            "to": str(new_resolved),
-            "copiedCount": copied,
-            "rewrittenCount": rewritten,
-            "removedOldCount": removed_old,
-            "sizeBytes": usage["sizeBytes"],
-            "archiveCount": usage["archiveCount"],
-        }
-
-    def _rewrite_checkpoint_archive_paths(self, id_to_new_path: dict[str, str]) -> int:
-        """按 checkpointId 把 checkpoints.jsonl 里命中的 archivePath 改写成新路径。"""
-        if not id_to_new_path:
-            return 0
-        path = self._ports.checkpoint_log_path()
-        if not path.exists():
-            return 0
-        lines = path.read_text(encoding="utf-8").splitlines()
-        out: list[str] = []
-        changed = 0
-        for line in lines:
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                out.append(line)
+                record = _load_strict_json(line.decode("utf-8-sig" if not index else "utf-8"))
+            except (UnicodeDecodeError, ValueError):
                 continue
-            if isinstance(record, dict):
-                stored = record.get("archivePath")
-                if isinstance(stored, str) and stored:
-                    cid = str(record.get("id") or Path(stored).stem)
-                    new_path = id_to_new_path.get(cid)
-                    if new_path and new_path != stored:
-                        record["archivePath"] = new_path
-                        changed += 1
-                        out.append(json.dumps(record, ensure_ascii=False))
-                        continue
-            out.append(line)
+            stored = record.get("archivePath") if isinstance(record, dict) else None
+            if not isinstance(stored, str) or not stored:
+                continue
+            source = Path(stored)
+            cid = record.get("id")
+            if (not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", cid) or cid in {".", ".."}
+                    or not source.is_absolute() or source.name != f"{cid}.zip"):
+                continue
+            if record.get("strategy") == "local_state_archive":
+                if source.parent.name != "local-state":
+                    continue
+            elif record.get("strategy") in ("archive", "project_chat_archive"):
+                project = record.get("projectRoot")
+                if project and (not isinstance(project, str) or
+                                source.parent.name != self._checkpoint_project_key(Path(project).resolve())):
+                    continue
+            else:
+                continue
+            yield index, record, source
+
+    def _relocation_archives(self, root: Path) -> set[Path]:
+        path = self.checkpoint_log_path
+        if not path.exists():
+            return set()
+        lines = path.read_bytes().split(b"\n")
+        return {source for _, _, source in self._relocation_records(lines)
+                if source.parent.parent == root and source.is_file()}
+
+    def _rewrite_checkpoint_archive_paths(self, moves: dict[Path, Path]) -> int:
+        """Rewrite only an exact path and owner, preserving unrelated and malformed records."""
+        path = self.checkpoint_log_path
+        if not moves or not path.exists():
+            return 0
+        lines = path.read_bytes().split(b"\n")
+        changed = 0
+        for index, record, source in self._relocation_records(lines):
+            target = moves.get(source)
+            if target:
+                record["archivePath"] = str(target)
+                lines[index] = json.dumps(record, ensure_ascii=False).encode("utf-8")
+                changed += 1
         if changed:
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
-            replace_with_retry(tmp, path)
+            atomic_write_bytes(path, b"\n".join(lines))
             self._invalidate_checkpoint_log_cache()
         return changed
 
-    def _remove_old_relocate_parents(self, start: Path, root: Path) -> None:
-        current = start
-        while True:
-            try:
-                resolved = current.resolve()
-            except OSError:
-                break
-            if resolved == root or root not in resolved.parents:
-                break
-            try:
-                if any(current.iterdir()):
-                    break
-                current.rmdir()
-            except OSError:
-                break
-            current = current.parent
-
     def schedule_archive_prune(self) -> None:
         """Coalesce storage maintenance outside the write/request critical path."""
-        if not normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb):
+        if (not normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb)
+                and not store_relocation.intent_path(self).exists()):
             return
         with self._archive_prune_lock:
             if self._archive_prune_closed:
@@ -1291,6 +1198,9 @@ class AgentCheckpointRecoveryService:
                 return
             self._archive_prune_pending = False
         try:
+            if store_relocation.intent_path(self).exists():
+                with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
+                    store_relocation.reconcile(self)
             # A full prune opens every archive while all project writes wait. After the
             # first scan on startup, repeat it only when the store can exceed its budget.
             limit = normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb)
@@ -1308,8 +1218,9 @@ class AgentCheckpointRecoveryService:
                 if baselines is not None and total <= limit_bytes + sum(baselines.values()):
                     return
             self.prune_checkpoint_archives(headroom=True)
-        except OSError as exc:
-            self._ports.append_audit({"event": "checkpoint_archive_prune_failed", "error": str(exc)})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if not (self._archive_prune_closed and isinstance(exc, InterruptedError)):
+                self._ports.append_audit({"event": "checkpoint_archive_prune_failed", "error": str(exc)})
         finally:
             with self._archive_prune_lock:
                 self._archive_prune_timer = None
@@ -1329,6 +1240,8 @@ class AgentCheckpointRecoveryService:
             timer = self._archive_prune_timer
         if timer is not None:
             timer.cancel()
+            with self._archive_scope_condition:
+                self._archive_scope_condition.notify_all()
             timer.join()
             with self._archive_prune_lock:
                 if self._archive_prune_timer is timer:
@@ -1342,6 +1255,7 @@ class AgentCheckpointRecoveryService:
         headroom: bool = False,
     ) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
+            store_relocation.reconcile(self)
             baselines: dict[str, int] = {}
             result = snapshot_lifecycle.prune_archives(
                 self, max_size_mb, protected_checkpoint_ids=protected_checkpoint_ids,

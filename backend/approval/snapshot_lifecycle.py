@@ -4,13 +4,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import stat
-import tempfile
 import zipfile
 from collections import Counter
-from contextlib import ExitStack, contextmanager
-from itertools import chain
 from pathlib import Path
 from threading import current_thread
 
@@ -92,28 +88,6 @@ def sweep(root, rows, stop):
         except (OSError, zipfile.BadZipFile, KeyError, ValueError):
             continue
     return recovered
-
-
-@contextmanager
-def staged_relocation(root, target, archives):
-    """Prepare the whole store on the destination volume. Only publish our own new entries."""
-    buckets = set()
-    with tempfile.TemporaryDirectory(dir=target) as tmp, ExitStack() as rollback:
-        staging = Path(tmp)
-        for src in chain(_objects(root), archives):
-            dest = staging / src.relative_to(root)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dest)
-            if src.suffix == ".blob":
-                buckets.add(src.parent)
-        for item in list(staging.iterdir()):
-            dest = target / item.name
-            if dest.exists():
-                raise FileExistsError(dest)
-            item.rename(dest)
-            rollback.callback(dest.rename, item)
-        yield buckets
-        rollback.pop_all()
 
 
 def stored_bytes(root):

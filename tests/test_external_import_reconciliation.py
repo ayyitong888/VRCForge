@@ -2,10 +2,11 @@
 import copy
 import json
 from contextlib import nullcontext
-from types import SimpleNamespace
 
 import pytest
 import backend.approval.transactions as transactions
+from approved_unity_execution import current_approved_unity_execution
+from backend.approval import transaction_dispatch
 from backend.host.gateway import AgentGateway
 from prepared_outfit_import_workflow_service import _journal_import_progress
 from prepared_unity_execution import install_prepared_calls, build_prepared_execution_plan
@@ -38,15 +39,15 @@ def execute_interrupted_import(receipt, monkeypatch):
     def handler(arguments):
         executions.append(copy.deepcopy(arguments))
         _journal_import_progress(activeImportIndex=0, importDispatched=True)
+        current_approved_unity_execution().claim("vrc_import_unitypackage", call, receipt.project).complete()
         _journal_import_progress(jobReceipt=initial)
-        monkeypatch.setattr(transactions, "utc_now_iso", lambda: "2026-10-23T08:18:10+00:00")
+        for owner in (transactions, transaction_dispatch):
+            monkeypatch.setattr(owner, "utc_now_iso", lambda: receipt.approval["failedAt"])
         return copy.deepcopy(failed)
     service.register_write_handler("vrcforge_import_outfit_package", "Import one sealed package", "medium", handler,
         requires_approved_execution_context=True, approved_execution_plan_builder=build_prepared_execution_plan,
         checkpoint_prepare_handler=lambda root,args: {"ok": True})
-    monkeypatch.setattr(transactions, "utc_now_iso", lambda: "2026-10-23T08:18:00+00:00")
-    monkeypatch.setattr(transactions, "bind_approved_unity_execution", lambda _: nullcontext())
-    monkeypatch.setattr(transactions, "create_approved_unity_execution_plan", lambda *a: SimpleNamespace(consumed=False, burn=lambda: None))
+    monkeypatch.setattr(transactions, "utc_now_iso", lambda: receipt.approval["approvedAt"])
     monkeypatch.setattr(type(service), "_scan_mutation", lambda *a: nullcontext({}))
     prepared = service.prepare_external_mcp_write("vrcforge_import_outfit_package", args)
     result = service.execute_prepared_external_mcp_write(prepared)

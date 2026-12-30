@@ -1800,7 +1800,7 @@ def test_standalone_texture_uses_turn_grant_and_current_project(tmp_path, monkey
     args = {"packagePath": str(image), "projectPath": str(project),
             "targetFolder": "Assets/New/Textures", "avatarTexturePaths": [image.name]}
     scope = composition.AGENT_GATEWAY.turns.scope
-    loop = SimpleNamespace(session_id="test", project_root=str(project))
+    loop = SimpleNamespace(session_id="test", task_id="texture-import", project_root=str(project))
     plan = composition.WARDROBE_OUTFIT_WORKFLOWS.plan_outfit_import
     with scope._bind_runtime_skill_scope(loop, subagent_read_roots=(str(project), str(image))):
         with pytest.raises(PermissionError):

@@ -5034,19 +5034,19 @@ class AgentApprovalTransactionService:
                         or self._entry_project_key(recovery) != key):
                     continue
                 job_id = _extract_live_job_id(recovery, recovery.get("resultSummary"))
-                if (job_id and job_id != status.get("jobId")) or (recovery.get("importOperation") and not job_id):
+                if job_id and job_id != status.get("jobId"):
                     continue
                 try:
                     proof = verify_interrupted_package_import(
                         recovery, dict(status), audit_path=self._ports.audit_log_path(),
                         runtime_path=self._ports.audit_log_path().with_name("runtime-runs.jsonl"),
                     )
-                except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, tarfile.TarError) as exc:
                     self._ports.append_audit({"event": "unitypackage_import_recovery_not_reconciled",
                                               "recoveryId": recovery.get("id"), "reason": str(exc)[:400]})
                     continue
                 saved = self._finish_apply_recovery(
-                    recovery, status="partial", resolution="verified_partial_import", result_summary=proof,
+                    recovery, status="partial", resolution="verified_partial_import", result_summary=proof, job_id=proof["jobId"],
                     note="The single package commit was independently verified. The original execution remains incomplete; refresh requires normal approval.",
                     readback=proof,
                     what="Verified partial UnityPackage import after interruption.",
@@ -5276,6 +5276,7 @@ class AgentApprovalTransactionService:
         *,
         probe_result: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
+        from backend.approval.import_recovery_reconcile import applying_import, submitted_import
         from unity_import_recovery import import_readback_job_unavailable
 
         if not isinstance(recovery, Mapping) or not recovery.get("id"):
@@ -5311,13 +5312,17 @@ class AgentApprovalTransactionService:
             if isinstance(probe.get("readback"), Mapping)
             else None
         )
-        if probe_status in {"unavailable", "unverified"} or (probe_status == "failed" and is_scene_save_recovery(recovery)):
+        # Preserve the original dispatch/failure witness through an inconclusive poll.
+        if (probe_status in {"unavailable", "unverified"} or (probe_status == "failed" and is_scene_save_recovery(recovery))
+                or (probe_status == "unknown" and submitted_import(recovery))):
             update: dict[str, Any] = {
                 "autoReconcileStatus": probe_status,
                 "autoReconcileReason": str(probe.get("reason") or ""),
                 "autoReconcileReadback": readback_payload,
             }
-            if probe_status == "failed" and recovery.get("reminderDismissed") is not True:
+            if recovery.get("importOperation") and probe.get("jobId"):
+                update["jobId"] = probe["jobId"]
+            if probe_status in {"failed", "unknown"} and recovery.get("reminderDismissed") is not True:
                 update["needsUserAttention"] = True
             if all(recovery.get(key) == value for key, value in update.items()):
                 return None
@@ -5347,6 +5352,7 @@ class AgentApprovalTransactionService:
                 error="",
                 note=str(probe.get("note") or ""),
                 result_summary=summarize_params(readback_payload or dict(probe)),
+                job_id=readback_payload["jobId"] if probe.get("resolution") == "verified_partial_import" else "",
                 readback=readback_payload,
                 what=str(probe.get("what") or f"Auto-readback confirmed '{probe_status}' for {target_label}."),
                 why=str(probe.get("why") or "Unity reconnected and readback matched a terminal state."),
@@ -5369,9 +5375,10 @@ class AgentApprovalTransactionService:
             return self._finish_apply_recovery(
                 {**recovery, **({"affectedTargets": affected} if affected else {})},
                 status="pending",
-                resolution="write_pending",
+                resolution="import_receipt_pending" if recovery.get("importOperation") and applying_import(recovery) else "write_pending",
                 error=str(recovery.get("error") or ""),
-                result_summary=summarize_params(readback_payload or dict(probe)),
+                result_summary=(recovery["resultSummary"] if recovery.get("importOperation") and recovery.get("writeFailure")
+                                and recovery.get("resultSummary") else summarize_params(readback_payload or dict(probe))),
                 readback=readback_payload,
                 job_id=new_job,
                 needs_user_attention=False,
@@ -5467,6 +5474,7 @@ class AgentApprovalTransactionService:
         self, recovery_id: str, probe: Callable[[dict[str, Any]], dict[str, Any]],
     ) -> dict[str, Any] | None:
         """Read one incident under its project write lane and record the evidence."""
+        from backend.approval.import_recovery_reconcile import submitted_import
         recovery = next((item for item in self._ports.checkpoint.active_apply_recoveries()
                          if item.get("id") == recovery_id), None)
         if recovery is None:
@@ -5482,7 +5490,7 @@ class AgentApprovalTransactionService:
         try:
             if not project:
                 result["reason"] = "This recovery has no recorded Unity project."
-            elif acquired and recovery.get("status") not in {"applying", "pending"}:
+            elif acquired and (recovery.get("status") not in {"applying", "pending"} or submitted_import(recovery)):
                 with self._ports.state.shared_state_lock:
                     in_flight = self._project_has_in_flight_write(key)
                 if not in_flight:
@@ -5499,7 +5507,7 @@ class AgentApprovalTransactionService:
             if verified and proof.get("schema") == "vrcforge.verified_partial_import.v1":
                 saved = self._finish_apply_recovery(
                     {**recovery, "lastRecheck": check}, status="partial", resolution="verified_partial_import",
-                    result_summary=proof, readback=proof, needs_user_attention=False,
+                    result_summary=proof, readback=proof, job_id=proof["jobId"], needs_user_attention=False,
                     auto_reconcile_status="partial", auto_reconcile_reason="", expected=recovery,
                 )
             else:

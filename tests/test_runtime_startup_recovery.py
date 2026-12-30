@@ -32,6 +32,7 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
         "BACKEND_OWNER_LEASE": SimpleNamespace(owned=owned),
         "runtime": SimpleNamespace(
             event_bus=SimpleNamespace(set_loop=lambda loop: None),
+            provider_clients=SimpleNamespace(start=lambda: calls.append("providers")),
             start_planner=lambda: calls.append("planner"),
             start_continuations=lambda: calls.append("admission"),
             start_cross_session=lambda: calls.append("relay"),
@@ -43,5 +44,5 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
     }
     exec(compile(ast.Module(body=[startup], type_ignores=[]), str(source), "exec"), namespace)
     asyncio.run(namespace["on_startup"]())
-    assert calls == (["planner", "admission", "relay", "mcp_clients", "recover", "archive", "shell"]
-                     if owned else ["planner", "admission", "mcp_clients", "shell"])
+    assert calls == (["providers", "planner", "admission", "relay", "mcp_clients", "recover", "archive", "shell"]
+                     if owned else ["providers", "planner", "admission", "mcp_clients", "shell"])
