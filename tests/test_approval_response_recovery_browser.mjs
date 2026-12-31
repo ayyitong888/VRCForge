@@ -18,6 +18,8 @@ const bundle = await build({
     import { createRoot } from "react-dom/client";
     import { initializeI18n, setLocale } from "./src/i18n";
     import { useApprovalExecution } from "./src/features/approvals/use-approval-execution";
+    import { runtimePendingItems } from "./src/features/runtime/runtime-pending-items";
+    import { countTaskbarAttention } from "./src/lib/taskbar-attention";
     function Fixture() {
       const [error, setError] = useState("");
       const [notice, setRuntimeNotice] = useState("");
@@ -26,20 +28,33 @@ const bundle = await build({
       window.switchProject = () => setProject("D:/Other");
 
 
+      const [isPending, setPending] = useState(true);
+      window.setPending = setPending;
+      const rows = isPending && project === (approval.projectRoot || "") ? [{ ...approval, status: "pending" }] : [];
       const execution = useApprovalExecution({
         endpoint: "http://127.0.0.1:8757",
         activeRuntimeProjectPath: project,
         checkpointsVisible: false,
-        pendingApprovalItems: project === (approval.projectRoot || "") ? [{ ...approval, status: "pending" }] : [],
+        pendingApprovalItems: rows,
         externalApprovalItems: window.mockExternal ? [approval] : [],
         setRuntimeNotice, setError,
         appendToChat: (id, item) => window.items.push([id, item.type, item.error]), chatIdForSessionId: () => "chat",
-        refresh: async () => { window.refreshes.push("workspace"); },
+        refresh: async () => {
+          window.refreshes.push("workspace");
+          if (window.refreshFailure) throw new Error("snapshot unavailable");
+        },
         refreshRuntimeRuns: async () => { window.refreshes.push("runtime"); },
         loadCheckpoints: async () => { window.refreshes.push("checkpoints"); },
         reloadChatStorageState: async () => { window.refreshes.push("history"); return true; },
       });
+      const pending = rows.filter(execution.awaitingDecision);
+      const items = runtimePendingItems({ t: key => key, approvals: pending, questions: [], runtimeReviews: [],
+        approvalOwner: () => ({id: "chat", title: "Conversation"}) });
+      const badge = countTaskbarAttention({ chats: [], approvals: pending, pendingQuestionIds: new Set() });
+      window.decide = action => action === "revision" ? execution.modifyApprovalInComposer(rows[0], "adjust the curve")
+        : action === "reject" ? execution.rejectShell(approval.id) : execution.approveShell(approval.id);
       return <>
+        <output id="inbox" data-pending={isPending}>{items.length + "/" + badge}</output>
         <button data-project={project} disabled={Boolean(execution.approvalActions[approval.id])}
           onClick={() => execution.approveShell(approval.id)}>批准</button>
         <output id="error">{error}</output>
@@ -61,6 +76,46 @@ const browser = await chromium.launch({
   channel: process.env.VRCFORGE_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
 });
 try {
+  for (const action of ["approve", "reject", "revision"]) {
+    const page = await browser.newPage();
+    await page.setContent('<div id="root"></div>');
+    await page.evaluate(approval => {
+      window.approval = { ...approval, taskContext: { sessionId: "owner" } };
+      window.refreshes = []; window.items = []; window.decisions = [];
+      window.__TAURI_INTERNALS__ = { invoke(command) {
+        if (command === "fetch_agent_approvals") return Promise.resolve({ ok: true, approvals: [{ ...window.approval, status: "pending" }] });
+        window.decisions.push(command);
+        return new Promise(resolve => { window.respond = ok => resolve({ ok }); });
+      } };
+    }, receipt);
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    const inbox = page.locator("#inbox");
+    await inbox.waitFor();
+    const snapshot = async value => {
+      await page.evaluate(next => window.setPending(next), value);
+      await page.locator('#inbox[data-pending="' + value + '"]').waitFor();
+    };
+    assert.equal(await inbox.textContent(), "1/1");
+    for (const accepted of [false, true]) {
+      await page.evaluate(({ action, accepted }) => {
+        window.refreshFailure = accepted;
+        void window.decide(action);
+        void window.decide(action);
+      }, { action, accepted });
+      await page.locator("button:disabled").waitFor();
+      assert.equal(await inbox.textContent(), "0/0", action + ": sidebar and taskbar retire before POST returns");
+      await page.evaluate(ok => window.respond(ok), accepted);
+      await page.locator("button:enabled").waitFor();
+      assert.equal(await inbox.textContent(), accepted ? "0/0" : "1/1",
+        action + ": only an unaccepted decision may become pending again after refresh failure");
+    }
+    await snapshot(false);
+    await snapshot(true);
+    assert.equal(await inbox.textContent(), "0/0", "a late pending snapshot cannot reopen a settled decision");
+    await page.evaluate(action => { void window.decide(action); }, action);
+    assert.equal(await page.evaluate(() => window.decisions.length), 2, "accepted IDs cannot be resubmitted from stale rows");
+    await page.close();
+  }
   const switched = await browser.newPage();
   const requests = [];
   let loseReply;

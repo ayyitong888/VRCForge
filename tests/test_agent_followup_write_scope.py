@@ -95,17 +95,65 @@ def test_native_followup_reviews_only_the_current_unfinished_assignment(tmp_path
         assert not writes
 
 
-@pytest.mark.parametrize("blocking", [True, False])
-def test_answer_can_confirm_one_active_assignment_for_multiple_writes(tmp_path, blocking):
+def _curve(project, key, clip, value):
+    return call(key, "vrcforge_write_animation_curve", {
+        "projectRoot": str(project), "clipPath": f"Assets/{clip}.anim", "curves": [{
+            "bindingPath": "Body", "componentType": "SkinnedMeshRenderer", "propertyName": "blendShape.Fit",
+            "constantFloat": value, "overwriteExisting": True,
+        }],
+    })
+
+
+def _curve_gateway(tmp_path, replies):
+    gateway, _, writes = _write_gateway_for_mode(tmp_path, replies)
+    tool = "vrcforge_write_animation_curve"
+    def preview(args, _):
+        evidence = [{"clipPath": args["clipPath"], "exists": True, "assetGuid": "1" * 32}]
+        return {**args, "previewClips": evidence}, {"ok": True, "preview": True, "clipFiles": evidence}
+    def apply(args):
+        writes.append((args["clipPath"], args["curves"][0]["constantFloat"]))
+        return {"ok": True, "committed": True, "verified": True, "commitState": "complete",
+                "persistedReadback": True, "readback": {"persisted": True, "clips": args["previewClips"]}}
+    gateway.register_tool(tool, "Adjust the animation.", "write/fixture", apply, write=True)
+    gateway.approval_transactions.register_write_handler(tool, "Adjust", "low", apply, request_preparer=preview)
+    return gateway, writes
+
+
+@pytest.mark.parametrize(("entry", "blocking"), [
+    *((entry, blocking) for entry in ("text", "custom", "handoff", "visual") for blocking in (True, False)),
+    ("annotated", True),
+])
+def test_answer_can_confirm_one_active_assignment_for_multiple_writes(tmp_path, blocking, entry):
     project = tmp_path / "UnityProject"
     progress, ask = "vrcforge_progress_replace", "vrcforge_ask_user"
     objective = "Prepare both parts after I confirm the preview."
     question = "Continue preparing both parts?"
-    gateway, _, writes = _write_gateway_for_mode(tmp_path, [
+    options = [{"id": "keep", "label": "Keep"}, {"id": "replace", "label": "Replace"}]
+    prompt = {"question": question, "blocking": blocking}
+    reply = {"answer": "Yes, proceed with both."}
+    if entry != "text":
+        prompt["options"] = options
+        reply["answerAction"] = "custom"
+    if entry in ("handoff", "visual", "annotated"):
+        ask = "vrcforge_call_user"
+        if entry == "handoff":
+            prompt.update(completedWork="Preview ready", userAction="Inspect both",
+                          afterUserAction="Finish the pair")
+        else:
+            prompt.update(kind="visual_checkpoint", options=[
+                {"id": "accept", "label": "Looks good", "resolution": "pass"},
+                {"id": "adjust", "label": "Needs changes", "resolution": "fail"}])
+            reply.update(answerAction="option", selectedOptionId="adjust", answer="Adjust the fit of both parts.")
+            if entry == "annotated":
+                reply.update(answer="Needs changes", attachments=[{
+                    "id": "fixture-image", "name": "preview.png", "type": "image/png", "payloadKind": "data_url",
+                    "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=",
+                }])
+    gateway, writes = _curve_gateway(tmp_path, [
         call("start", progress, {"items": [{"id": "parts", "title": "Prepare both parts.", "status": "in_progress"}]}),
-        call("ask", ask, {"question": question, "blocking": blocking}),
+        call("ask", ask, prompt),
         *([] if blocking else [call("read", "fixture_read", {})]),
-        *[call(key, "fixture_write", {"projectRoot": str(project), "value": key}) for key in ("first", "second")],
+        _curve(project, "first", "Parts", 20), _curve(project, "second", "Parts", 35),
         {"role": "assistant", "content": "I prepared both parts."},
     ])
     _set_mode(gateway, "roslyn_full_auto")
@@ -115,7 +163,7 @@ def test_answer_can_confirm_one_active_assignment_for_multiple_writes(tmp_path, 
     def answer():
         pending, = gateway.questions.list(session_id="native-session", project_root=str(project))["questions"]
         return gateway.questions.answer(pending["questionId"], {
-            "sessionId": "native-session", "projectRoot": str(project), "answer": "Yes, proceed with both.",
+            "sessionId": "native-session", "projectRoot": str(project), **reply,
         })
 
     def read(_):
@@ -124,7 +172,8 @@ def test_answer_can_confirm_one_active_assignment_for_multiple_writes(tmp_path, 
 
     gateway.register_tool(progress, "Update progress.", "plan/preview", gateway.progress_writes.replace, effect="session")
     gateway.register_tool(ask, "Ask for a decision.", "plan/preview",
-                          gateway.continuations.create_runtime_question, effect="session")
+                          gateway.continuations.call_user if ask == "vrcforge_call_user"
+                          else gateway.continuations.create_runtime_question, effect="session")
     gateway.register_tool("fixture_read", "Inspect.", "read/debug", read, write=False)
     gateway.approval_transactions.auto_approval_reviewer = lambda record: review_auto_approval(
         record, lambda prompt: reviews.append(json.loads(prompt.splitlines()[-1])) or '{"decision":"resume_task"}')
@@ -136,5 +185,44 @@ def test_answer_can_confirm_one_active_assignment_for_multiple_writes(tmp_path, 
     assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     review, = reviews
     assert review["question"] == question
+    assert review["currentAnswer"] == reply["answer"]
+    if entry == "annotated":
+        assert review["hasAnswerAttachments"] is True and "data:image" not in json.dumps(review)
     assert review["unfinishedAssignment"]["objective"] == objective
-    assert [args["value"] for args in writes] == ["first", "second"]
+    assert writes == [("Assets/Parts.anim", 20), ("Assets/Parts.anim", 35)]
+
+
+def test_revision_replaces_the_rejected_proposal_and_scopes_later_writes(tmp_path):
+    project = tmp_path / "UnityProject"
+    progress = "vrcforge_progress_replace"
+    objective = "Adjust the fit, keeping the same Avatar."
+    gateway, writes = _curve_gateway(tmp_path, [
+        call("start", progress, {"items": [{"id": "fit", "title": objective, "status": "in_progress"}]}),
+        _curve(project, "proposal", "Old", 10),
+        _curve(project, "revision", "Fit", 20), _curve(project, "refine", "Fit", 35),
+        _curve(project, "unrelated", "Other", 40),
+    ])
+    gateway.register_tool(progress, "Update progress.", "plan/preview", gateway.progress_writes.replace, effect="session")
+    _set_mode(gateway, "approval")
+    first = run(gateway, project, message=objective, clientTurnId="origin")
+    service = gateway.approval_transactions
+    revision = service.request_approval_revision(first["approval_id"], reason="Adjust Fit only.",
+                                                 deny_reason_code="wrong_target", note="Keep the rest intact.")
+    _set_mode(gateway, "roslyn_full_auto")
+    evidence = []
+    def decide(prompt):
+        row = json.loads(prompt.splitlines()[-1])
+        evidence.append(row)
+        return ('{"decision":"resume_task"}' if row["arguments"]["clipPath"] == "Assets/Fit.anim"
+                else '{"decision":"manual","reason":"Different asset."}')
+    service.auto_approval_reviewer = lambda record: review_auto_approval(record, decide)
+    result = gateway.continuations.resume_runtime_task_after_approval(
+        revision["approval"], revision, revision_requested=True)
+    assert writes == [("Assets/Fit.anim", 20), ("Assets/Fit.anim", 35)]
+    assert result["write"]["status"] == "awaiting_approval"
+    assert [row["arguments"]["clipPath"] for row in evidence] == ["Assets/Fit.anim", "Assets/Other.anim"]
+    for row in evidence:
+        assert row["userObjective"] == objective
+        assert row["requestedRevision"] == {"reasonCode": "wrong_target", "reason": "Adjust Fit only.",
+                                            "note": "Keep the rest intact."}
+        assert row["unfinishedAssignment"]["objective"] == objective

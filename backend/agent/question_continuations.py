@@ -132,6 +132,8 @@ def build_question_continuation_dispatch(
             }
         elif seed.get("_questionBlocking") and seed.get("_questionResolution") == "later":
             continuation["terminalPlan"] = deferred_review_plan(question_id)
+    if authenticated_attachments:
+        continuation["hasAnswerAttachments"] = True
     return {
         "params": params,
         "continuation": continuation,

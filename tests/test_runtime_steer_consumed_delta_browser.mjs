@@ -71,7 +71,7 @@ function Harness() {
    },
    notifyPendingAgentQuestions: questions => window.receiptLog.push(["notify", ...questions.map(q => q.questionId)]),
    upsertAgentQuestion: (q, live) => window.receiptLog.push(["question", q.questionId, live]),
-   refreshBootstrap: () => {}, refreshRuntimeRuns: () => {},
+   refreshBootstrap: () => {}, refreshRuntimeRuns: () => {}, refreshRuntimeNotifications: () => {},
  });
  window.receipt = () => deliver({type: 'agentRuntimeDelta', sessionId: 'session', clientTurnId: 'active-turn', consumedSteerInputIds: ['confirmed-input']});
  window.wrongSession = () => deliver({type: 'agentRuntimeDelta', sessionId: 'other-session', clientTurnId: 'active-turn', consumedSteerInputIds: ['pending-input']});

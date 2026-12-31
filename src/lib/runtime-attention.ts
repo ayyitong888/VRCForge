@@ -26,7 +26,8 @@ const STORAGE_KEY = "vrcforge.runtime-attention.notifications.v1";
 function runAttentionStatus(run: AgentRuntimeRun): RuntimeAttentionStatus | null {
   // Child results belong to the parent conversation. Questions and approvals have their own observers.
   if (run.agent === "sub-agent" || run.agent === "sub-agent-worker") return null;
-  if (run.status === "blocked" && isAutomaticToolWait(run, run.shellStatus)) return null;
+  if (run.status === "blocked" && ((run.completionReason || run.reason) === "approval_pending"
+    || isAutomaticToolWait(run, run.shellStatus))) return null;
   const status = attentionStatus(run.status);
   const cancellationReason = run.cancellationReason || run.reason;
   if ((status === "cancelled" || status === "stopped")
@@ -34,7 +35,7 @@ function runAttentionStatus(run: AgentRuntimeRun): RuntimeAttentionStatus | null
   return status;
 }
 
-/** All watched terminal turns must deliver, even if a newer turn already runs. */
+/** Completed work still needs delivery when a later turn is running. */
 export function runtimeAttentionCandidates(runs: AgentRuntimeRun[]): AgentRuntimeRun[] {
   return runs.filter(run => run.sessionId && run.clientTurnId && run.turnId && runAttentionStatus(run) !== null);
 }
@@ -44,7 +45,7 @@ export function latestRuntimeAttentionCandidates(runs: AgentRuntimeRun[]): Agent
   const latest = new Map<string, AgentRuntimeRun>();
   const time = (run: AgentRuntimeRun) => Date.parse(run.startedAt || run.createdAt || run.updatedAt || "") || 0;
   for (const run of runs) {
-    if (!run.sessionId || !run.clientTurnId || !run.turnId) continue;
+    if (!run.sessionId || !run.clientTurnId || !run.turnId || run.agent === "sub-agent" || run.agent === "sub-agent-worker") continue;
     const prior = latest.get(run.sessionId);
     if (!prior || time(run) > time(prior) || (time(run) === time(prior) && (run.updatedAt || "") > (prior.updatedAt || ""))) {
       latest.set(run.sessionId, run);

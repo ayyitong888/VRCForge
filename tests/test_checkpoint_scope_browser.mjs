@@ -119,8 +119,9 @@ const bundle = await build({
           activeProjectPath: projectRoot, setActiveView: noop, startRuntime: async () => null,
           refresh: async () => {}, setError: noop,
         });
+        const [approvalId, setApprovalId] = useState("apr-scene-1");
         const pendingApproval = {
-          id: "apr-scene-1",
+          id: approvalId,
           status: "pending",
           targetTool: "vrcforge_restore_checkpoint",
           arguments: { checkpointId: "ckpt-scene-ready", preview: false },
@@ -143,7 +144,7 @@ const bundle = await build({
           setError: noop,
           appendToChat: noop,
           chatIdForSessionId: () => "",
-          refresh: async () => {},
+          refresh: async () => setApprovalId("apr-scene-2"),
           refreshRuntimeRuns: async () => {},
           loadCheckpoints: async () => {},
           reloadChatStorageState: async () => true,
@@ -161,7 +162,7 @@ const bundle = await build({
         return <section id="scene-precision-ui">
           <output id="scene-ckpt-msg">{controller.checkpointMessage}</output>
           <output id="scene-approval-notice">{notice}</output>
-          <button type="button" onClick={() => void approvalExec.approveShell("apr-scene-1")}>Approve scene restore</button>
+          <button type="button" onClick={() => void approvalExec.approveShell(approvalId)}>Approve scene restore</button>
           <CheckpointWorkspace
             checkpoints={controller.checkpoints}
             selectedProjectPath={projectRoot}
@@ -632,7 +633,7 @@ try {
     if (url.pathname === "/api/app/checkpoints/ckpt-scene-ready/restore") {
       return route.fulfill({ json: sceneRestoreReply });
     }
-    if (url.pathname === "/api/app/agent/approvals/apr-scene-1/approve") {
+    if (url.pathname === "/api/app/agent/approvals/apr-scene-1/approve" || url.pathname === "/api/app/agent/approvals/apr-scene-2/approve") {
       return route.fulfill({ json: approvalExecReply });
     }
     return route.fulfill({ json: { ok: true, checkpoints: [], recoveries: [] } });

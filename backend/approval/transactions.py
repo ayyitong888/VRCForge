@@ -25,7 +25,7 @@ from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CA
 from backend.approval.audit import apply_run_fields, iter_applied_events
 from backend.tools.mcp_client.runtime import McpAgentTools
 from backend.approval.review import (
-    AssignmentReview, WriteReview, WriteReviewer, observed_assignment_target, project_review, review_decision,
+    AssignmentReview, WriteReview, WriteReviewer, corrective_feedback, observed_assignment_target, project_review, review_decision,
 )
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.approval.write_jobs import WriteJobCheckpoints
@@ -225,10 +225,33 @@ def _checkpoint_archive_files_for_write(target_tool: str, arguments: Mapping[str
     return sorted(valid) if len(valid) == len(paths) else []
 
 
+def feedback_write_target(task, tool, arguments):
+    """Only reuse a correction on the same requested and prepared resources."""
+    if not corrective_feedback(task) or not AssignmentReview.active_scope(task):
+        return ()
+    request = task.get("requestedArguments") or {}
+    if tool == "vrcforge_write_animation_curve":
+        from backend.unity.animation import curve_edit_target
+        target = curve_edit_target(request)
+        clips = arguments.get("previewClips") or ()
+        if not target or not clips or not all(row.get("exists") for row in clips):
+            return ()
+        identities = tuple(sorted((row["clipPath"], row["assetGuid"]) for row in clips))
+        execution = json.dumps(arguments.get("executionTarget"), sort_keys=True)
+        return (tool, execution, identities, target) if target == curve_edit_target(arguments) else ()
+    target = action_target(request)
+    if (not target.keys() - {"projectRoot", "projectPath"} or target != action_target(arguments)
+            or any(isinstance(v, (dict, list)) for v in (*request.values(), *arguments.values()))):
+        return ()
+    # Path alone cannot distinguish FX states, components or property selectors.
+    return (tool, json.dumps((request, arguments), sort_keys=True))
+
+
 def _assigned_asset_edit(task, arguments):
     """A custom answer cannot grant a new operation or extend the task to another asset."""
     current = task.get("currentWriteRequest") or {}
-    if ((current.get("answerAction") or current.get("selectedOptionId")) != "custom" or current.get("questionKind") != "decision"
+    if (current.get("revisionOf") or current.get("requestedRevision")
+            or (current.get("answerAction") or current.get("selectedOptionId")) != "custom" or current.get("questionKind") != "decision"
             or current.get("answerTaskId") != task.get("taskId") or not AssignmentReview.active_scope(task)
             or not current["inputId"].startswith("question-answer:")):
         return False
@@ -1048,6 +1071,7 @@ class AgentApprovalTransactionService:
         "_runtime_run_append",
         "_auto_approval_reviewer",
         "_scoped_approval_reviewer",
+        "_reviewed_edits",
         "_recovery_readback_probe",
         "_on_recovery_changed",
         "_settled_recovery_notices",
@@ -1074,6 +1098,7 @@ class AgentApprovalTransactionService:
         self.shell_asset_refresh_handler: Callable[[Path, list[str]], dict[str, Any]] | None = None
         self._auto_approval_reviewer: WriteReviewer | None = None
         self._scoped_approval_reviewer: WriteReviewer | None = None
+        self._reviewed_edits: dict[str, dict[tuple, tuple]] = {}
         self._recovery_readback_probe: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
         self._on_recovery_changed: Callable[[], Any] | None = None
         self._settled_recovery_notices: list[dict[str, Any]] = []
@@ -2116,6 +2141,14 @@ class AgentApprovalTransactionService:
         )
         project = extract_project_root(arguments)
         scoped = project_review(assignment_review, task, execution_mode, project)
+        if internal_runtime and (session := task.get("sessionId")):
+            # Retain only decisions for this input's still-open work across dispatchers.
+            scope = AssignmentReview.active_scope(task) if full_permission_auto else ()
+            with self._ports.state.shared_state_lock:
+                grants = self._reviewed_edits.pop(session, {})
+                live = {key: scope for key, old in grants.items() if AssignmentReview.includes(old, scope)}
+                if live:
+                    self._reviewed_edits[session] = live
         if current_scope and (elevation or target_tool == "vrcforge_import_outfit_package"):
             # Review this exact follow-up, even when a previous action resumed the assignment.
             # Only Auto Approve makes its risk policy a mandatory manual hold.
@@ -2127,6 +2160,10 @@ class AgentApprovalTransactionService:
                 return (observed_assignment_target(task, action_target(requested), target)
                         or _assigned_asset_edit({**task, "tool": tool, "requestedArguments": requested}, prepared))
 
+            if scoped and not steps and (target := feedback_write_target(task, target_tool, arguments)):
+                with self._ports.state.shared_state_lock:
+                    prior = self._reviewed_edits.get(task["sessionId"], {}).get(target, ())
+                scoped = AssignmentReview(confirmed=prior, write_target=target)
             covered = scoped and scoped.covers(task)
             if not covered:
                 covered = (all(covered_member(m["tool"], m["request"], m["arguments"])
@@ -2208,6 +2245,10 @@ class AgentApprovalTransactionService:
             if approval["status"] == "approved":
                 auto_payload = self._auto_execute_approval(approval, config)
                 if auto_payload is not None:
+                    if (scoped and scoped.write_target and scoped.confirmed
+                            and auto_payload.get("status") in {"applied", "done"}):
+                        with self._ports.state.shared_state_lock:
+                            self._reviewed_edits.setdefault(task["sessionId"], {})[scoped.write_target] = scoped.confirmed
                     if settled_recoveries:
                         auto_payload["settledRecoveries"] = settled_recoveries
                     return auto_payload

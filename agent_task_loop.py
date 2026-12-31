@@ -1435,15 +1435,27 @@ def prepare_approval_task_continuation(
             "result": summarize_shell_result(dict(shell_result)), "outcome": _bounded_outcome(outcome),
         }
     if revision_requested:
+        revision = {
+            "reasonCode": _bounded_text(approval.get("denyReasonCode"), 80),
+            "reason": _bounded_text(approval.get("revisionReason"), 600),
+            "note": _bounded_text(approval.get("revisionNote"), 600),
+        }
+        # Keep the original choice and its work boundary. A revision changes the
+        # proposal; neither the discarded write nor its old grant can authorize it.
+        previous = dict(context.get("currentWriteRequest") or {})
+        if not previous:
+            previous = {
+                "inputId": "approval-revision:" + approval_id, "text": revision["reason"],
+                "assignmentTaskId": context.get("taskId"), "assignmentObjective": context.get("objective"),
+            }
+        continuation_context["currentWriteRequest"] = {
+            **previous, "revisionOf": approval_id, "requestedRevision": revision,
+        }
         task_continuation["plannerObservation"] = {
             "tool": _bounded_text(context.get("tool"), 160),
             "kind": "approval_revision",
             "status": "revision_requested",
-            "result": {
-                "reasonCode": _bounded_text(approval.get("denyReasonCode"), 80),
-                "reason": _bounded_text(approval.get("revisionReason"), 600),
-                "note": _bounded_text(approval.get("revisionNote"), 600),
-            },
+            "result": revision,
             "outcome": _bounded_outcome(completion.get("outcome")),
         }
     execution_result = execution.get("result")

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 from backend.context import observations as planner_observations
+from backend.agent import todo_gate_hooks
 from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime, summarize_text
 from backend.tools.contracts import AgentGatewayError
 from agent_subagent_runtime import child_report_sources
@@ -648,6 +649,14 @@ class RuntimeContinuations:
         params = ensure_dict(prepared.get("params"))
         continuation = ensure_dict(prepared.get("taskContinuation"))
         session_id = str(params.get("session_id") or "")
+        if revision_requested:
+            context = continuation["context"]
+            request = context["currentWriteRequest"]
+            if "openWork" not in request:
+                request["openWork"] = todo_gate_hooks.assignment_work(
+                    context.get("taskId"), self.progress.scoped_todos(session_id, context.get("projectRoot") or ""),
+                    context.get("priorActions", ()),
+                )
         client_turn_id = str(params.get("clientTurnId") or "")
         if self._runtime_session_state.final_response(
             session_id=session_id, client_turn_id=client_turn_id,

@@ -47,7 +47,7 @@ const bundle = await build({
       const [snapshot, update] = useState(approvals);
       window.select = select;
       window.update = update;
-      useApprovalNotifications(snapshot, (snapshot ?? []).filter(item => item.id === view), snapshot ?? [], fail);
+      useApprovalNotifications(snapshot, snapshot ?? [], fail);
       useNotificationActions("fixture", {
         sidebarChats:chats, activityOwners:chats, agentQuestions:[question],
         openQuestionReview:(chat,id) => calls.push(["question",chat.id,id]),
@@ -77,6 +77,8 @@ try {
   await page.goto("http://127.0.0.1");
   await page.addScriptTag({type:"module",content:bundle.outputFiles[0].text});
   await page.waitForFunction(()=>calls.some(([cmd])=>cmd==="ack"));
+  assert.deepEqual(await page.evaluate(()=>calls.filter(([cmd])=>cmd==="show_approval_notification").map(c=>c[1])),
+    ["A","B"],"a pending approval must not depend on selecting its chat");
   const queuedFrames = await page.evaluate(async () => {
     let frames = 0;
     const schedule = window.requestAnimationFrame;

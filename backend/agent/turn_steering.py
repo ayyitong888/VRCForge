@@ -49,6 +49,8 @@ class TurnFeedback:
             }
             if ref.get("answerTaskId") and ref["answerTaskId"] == request["answerTaskId"]:
                 request.update(_choice_fields(ref))
+                if continuation.get("hasAnswerAttachments"):
+                    request["hasAnswerAttachments"] = True
             return request
         return None
 

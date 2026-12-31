@@ -770,15 +770,10 @@ export default function App() {
   const hasAgentRuntimeScope = Boolean(sessionId || activeRuntimeProjectPath);
   const latestEditableUserItemId = visibleActionIds.editableUser;
   const runtimeScope = { sessionId, projectRoot: activeRuntimeProjectPath };
-  const projectPendingApprovalItems = (agentApprovals ?? []).filter(
+  const projectApprovals = (agentApprovals ?? []).filter(
     (item) => item.status === "pending" && approvalBelongsToRuntimeScope(item, runtimeScope),
   );
-  const pendingApprovalItems = projectPendingApprovalItems.filter(
-    (item) => displayChat && pendingApprovalOwner(item, activityOwners)?.id === displayChat.id,
-  );
-  const pendingApprovals = projectPendingApprovalItems.length;
-  const externalMcpApprovalItems = runtimeConnected ? bootstrap?.externalMcpConfirmations ?? [] : [];
-  const pendingApprovalInbox = [...projectPendingApprovalItems, ...externalMcpApprovalItems];
+  const externalApprovals = runtimeConnected ? bootstrap?.externalMcpConfirmations ?? [] : [];
   const openRuntimeChat = useCallback((owner: ChatThread) => {
     openChat(owner);
     setSelectedSubAgentPanelOpen(false);
@@ -870,6 +865,7 @@ export default function App() {
     loadingUnityStatus,
     runtimeRuns,
     runtimeAttention,
+    refreshRuntimeNotifications,
     desktopActions,
     activeDesktopActions,
     cancellingDesktopActionIds,
@@ -896,7 +892,7 @@ export default function App() {
     sessionId,
     activeRuntimeProjectPath,
     sending: localActivitySending,
-    pendingApprovals,
+    pendingApprovals: projectApprovals.length,
     applyConfirmedHealth,
     setAgentApprovals,
     setError,
@@ -944,19 +940,6 @@ export default function App() {
     const owner = runtimeProgressOwner(progress, activityOwners);
     if (owner) openRuntimeChat(owner);
   };
-  const pendingRuntimeItems = runtimePendingItems({
-    t, questions: questionReview.targets, approvals: agentApprovals ?? [], runtimeReviews,
-    approvalOwner: (approval) => pendingApprovalOwner(approval, activityOwners),
-    openQuestionReview, openPendingApprovalOwner,
-    openRunReview: (chat, run) => {
-      openRuntimeChat(chat);
-      setReviewTurnReveal({ chatId: chat.id, clientTurnId: run.clientTurnId, turnId: run.turnId });
-      if (!runtimeTurnItemForChat(chat, run)) void readContextChat(chat.id).then(owner => {
-        const item = runtimeTurnItemForChat(owner, run);
-        if (item) return openPersistedChat(chat.id, item.id);
-      }).catch(reportChatSaveError);
-    },
-  });
   const selectedForeground = foreground.find(({ turn }) => turn.chatId === activeChatId);
   const selectedForegroundTurn = selectedForeground?.turn;
   const activeTodoIds = useMemo(() => runtimeConnected
@@ -1081,14 +1064,6 @@ export default function App() {
       return "persisted";
     },
   });
-  useTaskbarUnreadBadge({
-    chats,
-    runs: runtimeRuns,
-    deliveries: backgroundGoals.state?.unread,
-    approvals: runtimeConnected && bootstrap?.approvalsState?.ok !== false ? bootstrap?.approvals : undefined,
-    externalConfirmationCount: externalMcpApprovalItems.length,
-    pendingQuestionIds: questionReview.questionIds,
-  });
   const {
     openCheckpoints,
     loadCheckpoints,
@@ -1108,6 +1083,8 @@ export default function App() {
   });
   const {
     approvalActions,
+    executingApprovals,
+    awaitingDecision,
     pendingApprovalForResponse,
     modifyApprovalInComposer,
     approveShell,
@@ -1116,8 +1093,8 @@ export default function App() {
     endpoint,
     activeRuntimeProjectPath,
     checkpointsVisible: activeView === "checkpoints",
-    pendingApprovalItems: projectPendingApprovalItems,
-    externalApprovalItems: externalMcpApprovalItems,
+    pendingApprovalItems: projectApprovals,
+    externalApprovalItems: externalApprovals,
     setRuntimeNotice,
     setError,
     onDesktopAction: presentDesktopScreenshot,
@@ -1129,7 +1106,35 @@ export default function App() {
     loadCheckpoints,
     reloadChatStorageState,
   });
-  useApprovalNotifications(agentApprovals, pendingApprovalItems, projectPendingApprovalItems, cause =>
+  const pendingDecisions = (agentApprovals ?? []).filter(awaitingDecision);
+  const projectPendingApprovalItems = projectApprovals.filter(awaitingDecision);
+  const externalMcpApprovalItems = externalApprovals.filter(awaitingDecision);
+  const pendingApprovalInbox = [...projectPendingApprovalItems, ...externalMcpApprovalItems];
+  const pendingApprovalItems = [...projectPendingApprovalItems, ...executingApprovals].filter(
+    (item) => displayChat && pendingApprovalOwner(item, activityOwners)?.id === displayChat.id,
+  );
+  const pendingRuntimeItems = runtimePendingItems({
+    t, questions: questionReview.targets, approvals: pendingDecisions, runtimeReviews,
+    approvalOwner: (approval) => pendingApprovalOwner(approval, activityOwners),
+    openQuestionReview, openPendingApprovalOwner,
+    openRunReview: (chat, run) => {
+      openRuntimeChat(chat);
+      setReviewTurnReveal({ chatId: chat.id, clientTurnId: run.clientTurnId, turnId: run.turnId });
+      if (!runtimeTurnItemForChat(chat, run)) void readContextChat(chat.id).then(owner => {
+        const item = runtimeTurnItemForChat(owner, run);
+        if (item) return openPersistedChat(chat.id, item.id);
+      }).catch(reportChatSaveError);
+    },
+  });
+  useTaskbarUnreadBadge({
+    chats,
+    runs: runtimeRuns,
+    deliveries: backgroundGoals.state?.unread,
+    approvals: runtimeConnected ? pendingDecisions : undefined,
+    externalConfirmationCount: externalMcpApprovalItems.length,
+    pendingQuestionIds: questionReview.questionIds,
+  });
+  useApprovalNotifications(agentApprovals, pendingDecisions, cause =>
     setError(actionErrorMessage("appActionError.notifyApproval", cause)));
   const { loadQuestionOwner, persistQuestionAnswer } = questionAnswerHistory({
     sidebarChats, readContextChat, loadChatOwner, updateChat, persistChatsNow, reportChatSaveError,
@@ -1560,6 +1565,7 @@ export default function App() {
     applyExternalRuntimeDelta,
     applyFollowupReceipt,
     patchRuntimeRun,
+    refreshRuntimeNotifications,
     deliverRuntimeTurnContinuation,
     notifyChatStorageChanged,
     notifyPendingAgentQuestions,

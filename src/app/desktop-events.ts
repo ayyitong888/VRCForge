@@ -22,6 +22,7 @@ type DesktopEventActions = {
   loadInterruptedRecoveries(): void;
   refreshBootstrap(): void;
   refreshRuntimeRuns(): void;
+  refreshRuntimeNotifications(receipt?: RuntimeTurnEvent): void;
   refreshSubAgents(): void;
   backgroundGoalsChanged(): void;
   runtimeQueueChanged(): void;
@@ -108,6 +109,7 @@ export function useDesktopEvents(endpoint: string | null, actions: DesktopEventA
       }
       if (eventType === "agentRuntimeTurn") {
         const receipt = message?.payload as RuntimeTurnEvent | undefined;
+        actions.refreshRuntimeNotifications(receipt);
         if (receipt) {
           actions.applyFollowupReceipt(receipt);
           if (receipt.sessionId && (receipt.turnId || receipt.clientTurnId)) {
@@ -127,6 +129,7 @@ export function useDesktopEvents(endpoint: string | null, actions: DesktopEventA
         }
         actions.deliverRuntimeTurnContinuation(receipt, true);
       }
+      if (eventType === "agentRuntimeRuns") actions.refreshRuntimeNotifications();
       if (eventType === "agentRuntimeCancel") {
         const outer = (message ?? {}) as Record<string, unknown>;
         const nested = (outer.payload && typeof outer.payload === "object" ? outer.payload : outer) as Record<string, unknown>;
@@ -184,6 +187,7 @@ export function useDesktopEvents(endpoint: string | null, actions: DesktopEventA
       if (status === "connected") {
         if (disconnected.current === endpoint) {
           disconnected.current = null;
+          latest.current.refreshRuntimeNotifications();
           latest.current.resumeContinuations();
         }
         subAgents.schedule();

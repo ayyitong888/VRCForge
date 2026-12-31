@@ -190,7 +190,7 @@ export function runtimeReviewTargets(chats: ChatThread[], runs: AgentRuntimeRun[
     const item = runtimeTurnItemForChat(chat, run);
     const reason = item?.response.plan?.completionGate?.reason || run.completionReason || run.reason;
     if (item && !runtimeReviewItemForChat(chat, [run], questions)) return [];
-    if (run.notificationQuestionId || reason === "visual_checkpoint_pending"
+    if (run.notificationQuestionId || reason === "approval_pending" || reason === "visual_checkpoint_pending"
       || (reason === "question_pending" && !run.projectSelectionRequested && !item)) return [];
     // Catalog-only histories use the durable notification projection. Old rows
     // without a completion reason need their matching chat receipt to qualify.

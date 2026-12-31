@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from agent_runtime_event_projection import is_sub_agent_wait
 from background_goal_delivery import BackgroundGoalDeliveryError
@@ -42,9 +43,12 @@ def blocks_branch_replacement(approval: dict[str, Any], session_id: str) -> bool
     return status in {"pending", "approved", "applying"}
 
 
+_Delivery = TypeVar("_Delivery")
+
+
 def broadcast_current_approvals(
-    *, list_approvals: Callable[[], list[dict[str, Any]]], broadcast: Callable[..., Awaitable[None]],
-) -> Awaitable[None]:
+    *, list_approvals: Callable[[], list[dict[str, Any]]], broadcast: Callable[..., _Delivery],
+) -> _Delivery:
     return broadcast("agentApprovals", {"approvals": [display_approval(row) for row in list_approvals()]})
 
 
@@ -158,6 +162,28 @@ class ApprovalDecisions:
         self.notify_pending(result)
         return result
 
+    def _announce_decision(self, result: dict[str, Any]) -> None:
+        """The decision is durable before its tool or continuation starts."""
+        if not result.get("ok"):
+            return
+        approval = ensure_dict(result.get("approval"))
+        context = ensure_dict(approval.get("taskContext"))
+        try:
+            broadcast_current_approvals(
+                list_approvals=self.transactions.list_approvals, broadcast=self.events.broadcast_from_sync,
+            )
+            if approval.get("status") == "approved" and context.get("clientTurnId"):
+                self.events.broadcast_from_sync("agentRuntimeDelta", {
+                    "sessionId": context.get("sessionId"),
+                    "turnId": context.get("usageParentTurnId") or context.get("turnId"),
+                    "clientTurnId": context["clientTurnId"],
+                    "phase": "running_tool", "runningTool": approval.get("targetTool"),
+                })
+        except Exception as exc:  # The diagnostic log also uses the event bus.
+            with suppress(Exception):
+                self.emit_log("warn", "agent", "Could not announce the recorded approval decision.",
+                              {"approvalId": approval.get("id"), "errorType": type(exc).__name__})
+
     async def publish(self, payload: dict[str, Any]) -> None:
         execution = ensure_dict(payload.get("execution"))
         approval = ensure_dict(payload.get("approval"))
@@ -184,7 +210,7 @@ class ApprovalDecisions:
                 continuation.pop("harnessJourneyReceipt", None)
             payload["continuation"] = continuation
             delegated_wait = is_sub_agent_wait(ensure_dict(continuation.get("plan")))
-            await self.events.broadcast("agentRuntimeTurn", run_timeline._desktop_turn((persisted or continuation) if delegated_wait else continuation))
+            await self.events.broadcast("agentRuntimeTurn", run_timeline._desktop_turn(persisted or continuation))
             if not delegated_wait and self.completion.observe_continuation is not None:
                 self.completion.observe_continuation(continuation)
             await self.events.broadcast(
@@ -227,14 +253,7 @@ class ApprovalDecisions:
                 return copy.deepcopy(approved["execution"])
             if not isinstance(approval, dict) or not approved.get("ok"):
                 return {}
-            context = ensure_dict(approval.get("taskContext"))
-            if context.get("clientTurnId"):
-                self.events.broadcast_from_sync("agentRuntimeDelta", {
-                    "sessionId": context.get("sessionId"),
-                    "turnId": context.get("usageParentTurnId") or context.get("turnId"),
-                    "clientTurnId": context["clientTurnId"],
-                    "phase": "running_tool", "runningTool": approval.get("targetTool"),
-                })
+            self._announce_decision(approved)
             if approval.get("targetTool") == "vrcforge_shell_execute":
                 return self.shell.execute_approved({"approval_id": approval_id})
             return self.transactions.apply_approved({"approval_id": approval_id})
@@ -320,6 +339,7 @@ class ApprovalDecisions:
                 expected_project_root=((request.expected_project_root if request else "") or ""),
                 global_only=bool(request.global_only if request else True),
             )
+            self._announce_decision(result)
             approval = ensure_dict(result.get("approval"))
             if result.get("ok") and result.get("goalDelivery") is None:
                 try:
@@ -369,6 +389,7 @@ class ApprovalDecisions:
                 expected_project_root=request.expected_project_root or "",
                 global_only=bool(request.global_only),
             )
+            self._announce_decision(result)
             approval = ensure_dict(result.get("approval"))
             if result.get("ok") and result.get("goalDelivery") is None:
                 try:

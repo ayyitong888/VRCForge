@@ -332,6 +332,27 @@ def write_avatar_descriptor_sync(params: dict[str, Any], preview: bool = False) 
     return payload
 
 
+def curve_edit_target(arguments: dict[str, Any]) -> tuple:
+    """Identify the existing numeric bindings being adjusted, independent of sampled values."""
+    from animation_curve_input import expand_animation_curve_sets
+    if arguments.get("action", "set_curve") != "set_curve":
+        return ()
+    params = expand_animation_curve_sets(arguments)
+    bindings = []
+    for clip in params.get("clips", [params]):
+        for row in clip.get("curves", [clip]):
+            if not clip.get("clipPath") or not row.get("propertyName"):
+                return ()
+            if "constantFloat" not in row and not all(
+                isinstance(key.get("value"), (float, int)) for key in row.get("keys") or [{}]
+            ):
+                return ()
+            bindings.append((clip["clipPath"], row.get("bindingPath", row.get("objectPath", "")),
+                             row.get("componentType", "GameObject"), row["propertyName"],
+                             row.get("overwriteExisting", False)))
+    return (params.get("animatorRootPath"), params.get("assetOnly", False), tuple(sorted(bindings))) if bindings else ()
+
+
 def prepare_animation_curve_request(arguments: dict[str, Any], _caller_preview: Any):
     from animation_curve_input import approved_clip_files
 

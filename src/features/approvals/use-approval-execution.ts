@@ -1,7 +1,7 @@
 import { chatTurnFields } from "../../lib/chat-timeline-presentation";
 import { normalizeProjectPathKey } from "../../lib/project-path";
 import { readAppliedApproval, recoveryEffects } from "./approval-receipt";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AgentApproval, AgentDesktopAction, AgentRuntimeResponse } from "../../lib/api";
 import {
@@ -48,12 +48,29 @@ export function useApprovalExecution({
   reloadChatStorageState,
 }: UseApprovalExecutionParams) {
   const { t } = useTranslation();
-  const [approvalActions, setApprovalActions] = useState<Record<string, ApprovalActionState>>({});
+  const [submissions, setSubmissions] = useState<Record<string, { action: ApprovalActionState; running?: AgentApproval }>>({});
+  const { approvalActions, executingApprovals } = useMemo(() => {
+    const approvalActions: Record<string, ApprovalActionState> = {};
+    const executingApprovals: AgentApproval[] = [];
+    for (const [id, request] of Object.entries(submissions)) {
+      approvalActions[id] = request.action;
+      if (request.running) executingApprovals.push(request.running);
+    }
+    return { approvalActions, executingApprovals };
+  }, [submissions]);
   const activeApprovalActions = useRef(new Set<string>());
+  // Bootstrap and runtime snapshots can arrive out of order. Keep only the IDs
+  // accepted on this endpoint, so late "pending" rows cannot reopen a decision.
+  const [acknowledged, setAcknowledged] = useState<ReadonlySet<string>>(() => new Set());
+
+  function awaitingDecision(approval: AgentApproval) {
+    return approval.status === "pending" && !approvalActions[approval.id] && !acknowledged.has(approval.id);
+  }
 
   const project = normalizeProjectPathKey(activeRuntimeProjectPath);
   const visible = useRef({ endpoint, project, checkpointsVisible });
   useLayoutEffect(() => {
+    if (visible.current.endpoint !== endpoint) setAcknowledged(new Set());
     visible.current = { endpoint, project, checkpointsVisible };
   }, [endpoint, project, checkpointsVisible]);
 
@@ -68,9 +85,11 @@ export function useApprovalExecution({
   }
 
   function beginApprovalAction(approvalId: string, action: ApprovalActionState) {
-    if (activeApprovalActions.current.has(approvalId)) return false;
+    if (activeApprovalActions.current.has(approvalId) || acknowledged.has(approvalId)) return false;
     activeApprovalActions.current.add(approvalId);
-    setApprovalActions((current) => ({ ...current, [approvalId]: action }));
+    // Keep the original timeline owner while an early decision snapshot removes the pending row.
+    const running = action === "approve" ? pendingApprovalItems.find(item => item.id === approvalId) : undefined;
+    setSubmissions((current) => ({ ...current, [approvalId]: { action, running } }));
     return true;
   }
 
@@ -95,17 +114,8 @@ export function useApprovalExecution({
 
   function pendingApprovalForResponse(response: AgentRuntimeResponse): AgentApproval | null {
     const approvalId = approvalIdFromResponse(response);
-    if (approvalId) {
-      const pending = pendingApprovalItems.find((approval) => approval.id === approvalId);
-      if (pending) {
-        return pending;
-      }
-    }
-    const shellApproval = response.shell?.approval;
-    if (shellApproval?.status === "pending") {
-      return shellApproval;
-    }
-    return null;
+    const approval = pendingApprovalItems.find(item => item.id === approvalId) ?? response.shell?.approval;
+    return approval && awaitingDecision(approval) ? approval : null;
   }
 
   async function modifyApprovalInComposer(approval: AgentApproval, revisionReasonText = "", denyReasonCode = "") {
@@ -126,6 +136,7 @@ export function useApprovalExecution({
     if (!beginApprovalAction(approval.id, "modify")) return;
     setError("");
     const approvalScope = scopeForApproval(approval.id);
+    let accepted = false;
     try {
       const payload = await requestApprovalRevision(endpoint, approval.id, {
         denyReasonCode,
@@ -136,6 +147,7 @@ export function useApprovalExecution({
       if (!payload.ok) {
         throw new Error(payload.message || t("approval.notificationFailed"));
       }
+      accepted = true;
       const revisedApproval = payload.approval || approval;
       const safeTarget = revisedApproval.targetTool || approval.targetTool || "";
       const requestedAt = revisedApproval.revisionRequestedAt || new Date().toISOString();
@@ -160,7 +172,7 @@ export function useApprovalExecution({
     } catch (cause) {
       if (stillVisible()) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      clearApprovalAction(approval.id);
+      clearApprovalAction(approval.id, accepted);
     }
   }
 
@@ -274,6 +286,7 @@ export function useApprovalExecution({
       // Losing the reply does not tell us whether the write finished. Read
       // back this exact approval; do not send the write request again.
       const approval = externalApproval ? undefined : await readAppliedApproval(endpoint, approvalId, approvalScope);
+      receivedApproval = Boolean(approval);
       if (!stillVisible()) return;
       if (approval) {
         const effects = recoveryEffects(approval.targetTool || pendingTargetTool, { status: approval.status });
@@ -288,7 +301,7 @@ export function useApprovalExecution({
         setError(t("approval.decisionResultUnconfirmed"));
       }
     } finally {
-      clearApprovalAction(approvalId);
+      clearApprovalAction(approvalId, receivedApproval);
     }
   }
 
@@ -296,11 +309,13 @@ export function useApprovalExecution({
     if (!beginApprovalAction(approvalId, "reject")) return;
     setError("");
     const approvalScope = scopeForApproval(approvalId);
+    let accepted = false;
     try {
       const payload = await rejectAgentApproval(endpoint, approvalId, approvalScope);
       if (!payload.ok) {
         throw new Error(payload.message || `Approval ${approvalId} could not be rejected.`);
       }
+      accepted = true;
       if (externalApprovalItems.some((item) => item.id === approvalId)) {
         if (stillVisible()) await refresh();
         return;
@@ -325,13 +340,14 @@ export function useApprovalExecution({
     } catch (cause) {
       if (stillVisible()) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      clearApprovalAction(approvalId);
+      clearApprovalAction(approvalId, accepted);
     }
   }
 
-  function clearApprovalAction(approvalId: string) {
+  function clearApprovalAction(approvalId: string, accepted: boolean) {
+    if (accepted && visible.current.endpoint === endpoint) setAcknowledged(current => new Set(current).add(approvalId));
     activeApprovalActions.current.delete(approvalId);
-    setApprovalActions((current) => {
+    setSubmissions((current) => {
       const next = { ...current };
       delete next[approvalId];
       return next;
@@ -353,6 +369,8 @@ export function useApprovalExecution({
 
   return {
     approvalActions,
+    executingApprovals,
+    awaitingDecision,
     pendingApprovalForResponse,
     modifyApprovalInComposer,
     approveShell,

@@ -13,6 +13,7 @@ from backend.providers.turn_model import PreparedModel, ProviderWorkers, Runtime
 from backend.common.redaction import copy_planner_value as redact_sensitive
 from backend.common.values import ensure_dict, iter_param_leaf_values
 from backend.tasks.todo_gates import ACTIVE_STATUSES
+from backend.tasks import visual_feedback
 from backend.unity.transaction_contract import NAME as TRANSACTION, public_transaction_receipt
 from context_compaction import redact_context_text, redact_user_context_text
 from diagnostic_privacy import _is_secret_key
@@ -44,14 +45,21 @@ def request_evidence(task: dict[str, Any]) -> dict[str, Any]:
         and current.get("answerTaskId") == task.get("taskId")
         and not current.get("replacesClientTurnId")
     )
+    revision = current.get("requestedRevision")
     text = ((current.get("assignmentObjective") or task.get("objective") or task.get("userObjective"))
-            if is_owned_answer else current.get("text") if current else task.get("objective") or task.get("userObjective"))
+            if is_owned_answer or revision else current.get("text") if current else task.get("objective") or task.get("userObjective"))
     objective = redact_sensitive({"objective": text}).get("objective")
     evidence = {"userObjective": redact_user_context_text(str(objective or ""))}
+    if revision:
+        evidence["requestedRevision"] = {key: redact_user_context_text(value) for key, value in revision.items()}
+        if not is_owned_answer and current.get("text") and not str(current.get("inputId")).startswith("approval-revision:"):
+            evidence["previousRequest"] = redact_user_context_text(current["text"])
     if current.get("question"):
         evidence["question"] = redact_user_context_text(current["question"])
     if is_owned_answer:
         evidence["currentAnswer"] = redact_user_context_text(str(current.get("text") or ""))
+        if current.get("hasAnswerAttachments"):
+            evidence["hasAnswerAttachments"] = True
         if owned_question_choice(task):
             evidence["selectedOptionId"] = redact_user_context_text(current["selectedOptionId"])
             evidence["questionOptions"] = [
@@ -94,11 +102,34 @@ def owned_question_choice(task: Any) -> bool:
     )
 
 
+def corrective_feedback(task):
+    """Only a live, owned reply can refine work. A verdict by itself is not a correction."""
+    current = task.get("currentWriteRequest") or {}
+    if current.get("revisionOf"):
+        return task.get("approvalRevisionUsed") is True and bool(ensure_dict(current.get("requestedRevision")).get("reason"))
+    if (not str(current.get("inputId") or "").startswith("question-answer:")
+            or current.get("answerTaskId") != task.get("taskId")):
+        return False
+    if current.get("answerAction") == "custom" and not current.get("selectedOptionId"):
+        return True
+    if current.get("questionKind") != "visual_checkpoint" or current.get("answerAction") != "option":
+        return False
+    options = current.get("questionOptions") or []
+    selected = current.get("selectedOptionId")
+    option = next((item for item in options if item.get("id") == selected), None)
+    return bool(selected and visual_feedback.option_resolution(option) == "fail"
+                and not visual_feedback.needs_clarification({
+                    "resolution": "fail", "answer": current.get("text"),
+                    "options": options, "selectedOptionId": selected, "attachments": current.get("hasAnswerAttachments"),
+                }))
+
+
 @dataclass
 class AssignmentReview:
-    """One dispatcher owns this decision. Never serialize an approval into a task or conversation."""
+    """An in-process decision. Feedback grants are restricted to a reviewed write target."""
 
     confirmed: tuple = ()
+    write_target: tuple = ()
 
     @staticmethod
     def active_scope(task):
@@ -109,27 +140,32 @@ class AssignmentReview:
                          for item in current.get("openWork", ()) if item.get("status") in (ACTIVE_STATUSES | {"pending"}))
         if (all(owner) and work and all(all(item) for item in work) and not current.get("replacesClientTurnId")
                 and current.get("assignmentTaskId") == task["taskId"]):
-            return (*owner, current.get("question"), work)
+            return (*owner, current.get("question"), current.get("revisionOf"), work)
         return ()
 
     @staticmethod
     def scope(task):
         current = task.get("currentWriteRequest") or {}
         # An option describes a choice in prose, not a grant covering other tools or targets.
-        if (current.get("questionOptions") or current.get("selectedOptionId") or current.get("answerAction") == "option"
-                or (str(current.get("inputId") or "").startswith("question-answer:")
-                    and current.get("answerTaskId") != task.get("taskId"))):
+        if (current.get("requestedRevision") or current.get("questionOptions") or current.get("selectedOptionId")
+                or current.get("answerAction") or str(current.get("inputId") or "").startswith("question-answer:")):
             return ()
         return AssignmentReview.active_scope(task)
 
+    def eligible_scope(self, task):
+        return self.active_scope(task) if self.write_target else self.scope(task)
+
+    @staticmethod
+    def includes(confirmed, scope):
+        return bool(confirmed and scope and confirmed[:-1] == scope[:-1] and scope[-1] <= confirmed[-1])
+
     def covers(self, task):
-        if self.confirmed and self.confirmed == self.scope(task):
-            return True
-        self.confirmed = ()
-        return False
+        scope = self.eligible_scope(task)
+        self.confirmed = scope if self.includes(self.confirmed, scope) else ()
+        return bool(self.confirmed)
 
     def resume(self, task):
-        self.confirmed = self.scope(task)
+        self.confirmed = self.eligible_scope(task)
         return bool(self.confirmed)
 
 
@@ -239,8 +275,10 @@ def review_decision(reviewer: WriteReviewer | None, approval: dict[str, Any], as
     try:
         task = approval.get("taskContext") or {}
         record = copy.deepcopy(approval)
-        if assignment_review and assignment_review.scope(task):
+        if assignment_review and assignment_review.eligible_scope(task):
             record["canResumeAssignment"] = True
+            if assignment_review.write_target:
+                record["scopeToWriteTarget"] = True
         response = reviewer(record)
         if isinstance(response, str):
             response = WriteReview(response)
@@ -299,7 +337,7 @@ def review_auto_shell(
     )
     if can_resume:
         prompt = _RESUME_RULE + prompt
-    if "unfinishedAssignment" in evidence or "question" in evidence:
+    if "unfinishedAssignment" in evidence or "question" in evidence or "requestedRevision" in evidence:
         prompt = ("Use userObjective as the authorized objective. A currentAnswer only resolves its question. "
                   "Deny changes for status inquiries, unselected alternatives or new output locations. " + prompt)
     try:
@@ -427,12 +465,23 @@ def review_auto_approval(
         + json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     )
     if current:
+        resume_rule = (
+            "Use resume_task to continue corrections only for the reviewed operation and resources within the "
+            "unfinished assignment. The user's feedback must clearly request those corrections. Do not require "
+            "the user to specify implementation details such as individual animation values. Never resume for "
+            "a status question, a one-off change, an unselected alternative or a new objective. "
+            if record.get("scopeToWriteTarget") else _RESUME_RULE
+        )
         prompt = (
-            (_RESUME_RULE if can_resume else "") +
+            (resume_rule if can_resume else "") +
             "Use userObjective as the authorized task objective. A currentAnswer is only the answer to question and does not replace that objective. "
+            "A requestedRevision supersedes the rejected proposal, subject to the original user's scope and choices. "
+            "A one-time approval never grants authority for further changes. "
             "For other inputs, use current request text as the current request. "
             "An unfinishedAssignment may continue only within the original scope and the user's current choice. "
-            "Require explicit intent for every target and value in a group. Retaining a version, status questions, "
+            "Attachment presence alone grants nothing. " +
+            ("" if record.get("scopeToWriteTarget") else "Require explicit intent for every target and value in a group. ") +
+            "Retaining a version, status questions, "
             "prior work, approvals, failed attempts "
             "and unresolved choices cannot authorize new changes. If selectedOptionId is present, compare the actual "
             "source, dependencies, destinations and effects with that choice. Other options grant no permission. "

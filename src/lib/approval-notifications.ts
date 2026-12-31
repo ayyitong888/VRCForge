@@ -14,8 +14,10 @@ export async function showApprovalNotification(
   approval: AgentApproval,
   title: string,
   body: string,
+  stillPending: () => boolean = () => true,
 ): Promise<void> {
   const silent = await playNotificationSoundOnce(`approval:${approval.id}`, "blocking");
+  if (!stillPending()) return;
   await invoke("show_approval_notification", {
     request: {
       approvalId: approval.id,

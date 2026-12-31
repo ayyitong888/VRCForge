@@ -39,7 +39,7 @@ export function useRuntimeWorkspace({
   });
   const { runtimeRuns } = snapshot;
   useLayoutEffect(() => setUnityRefreshError(""), [runtimeConnected, endpoint, sessionId, activeRuntimeProjectPath]);
-  const runtimeAttention = useRuntimeNotifications(endpoint, runtimeConnected, runtimeRuns, chatForSessionId, setRuntimeNotice);
+  const { runtimeAttention, refreshRuntimeNotifications } = useRuntimeNotifications(endpoint, runtimeConnected, runtimeRuns, chatForSessionId, setRuntimeNotice);
 
   async function refreshUnityStatus(target = endpoint) {
     if (!runtimeConnected || loadingUnityStatus) {
@@ -61,6 +61,7 @@ export function useRuntimeWorkspace({
   return {
     ...snapshot,
     runtimeAttention,
+    refreshRuntimeNotifications,
     runtimeNotice,
     setRuntimeNotice,
     notifyPendingAgentQuestions,

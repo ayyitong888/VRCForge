@@ -496,6 +496,7 @@ def test_resume_decision_cannot_authorize_retired_work_edits_or_option_answers(t
     ctx = _active_context(tmp_path)
     for change in ({"openWork": []}, {"replacesClientTurnId": "first"}, {"assignmentTaskId": "another"},
                    {"inputId": "question-answer:q", "question": "Which package?"},
+                   {"inputId": "question-answer:q", "answerTaskId": ctx["taskId"], "answerAction": "custom"},
                    {"inputId": "question-answer:q", "answerTaskId": ctx["taskId"], "selectedOptionId": "one"}):
         record = {"taskContext": {**ctx, "currentWriteRequest": {**ctx["currentWriteRequest"], **change}}}
         assert review_decision(lambda _: "resume_task", record, AssignmentReview()).decision == "unavailable"
@@ -512,3 +513,86 @@ def test_grant_tracks_active_and_pending_work_under_the_same_input(tmp_path, cha
     assert grant.resume(ctx)
     ctx["currentWriteRequest"]["openWork"][0].update(change)
     assert grant.covers(ctx) is still_covered
+
+
+def test_feedback_grants_distinguish_states_in_one_controller(tmp_path):
+    from backend.approval.transactions import feedback_write_target
+    ctx = _active_context(tmp_path, input_id="question-answer:q")
+    ctx["currentWriteRequest"].update(answerTaskId="task", answerAction="custom", question="Which state?")
+    def target(layer, state):
+        args = {"projectPath": str(tmp_path), "controllerPath": "Assets/Avatar.controller",
+                "action": "update_state", "layerName": layer, "stateName": state}
+        return feedback_write_target({**ctx, "requestedArguments": args}, "vrcforge_manage_fx_animator", args)
+    original = target("Body", "Idle")
+    assert original and original != target("Outfit", "Idle") and original != target("Body", "Active")
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_adjustment_grant_survives_an_intervening_approval_but_covers_only_reviewed_bindings(tmp_path, monkeypatch, manual):
+    from backend.approval.review import AssignmentReview
+    from backend.unity import animation
+
+    gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
+    _set_mode(gateway, "roslyn_full_auto")
+    project = tmp_path / "UnityProject"
+    service = gateway.approval_transactions
+    ctx = _active_context(project, input_id="question-answer:visual")
+    ctx["currentWriteRequest"].update(
+        question="How is the fit?", questionKind="visual_checkpoint", answerTaskId="task",
+        selectedOptionId="adjust", answerAction="option", text="Correct the body shapes in these three clips.",
+        questionOptions=[{"id": "pass", "resolution": "pass"}, {"id": "adjust", "resolution": "fail"}])
+    writes, reviews = [], []
+    guids = {f"Assets/{name}.anim": str(i) * 32 for i, name in enumerate(("A", "B", "C", "Other"), 1)}
+    def preview(args, *, preview):
+        assert preview
+        return {"ok": True, "preview": True, "clipFiles": [
+            {"clipPath": row["clipPath"], "assetGuid": guids[row["clipPath"]], "exists": True}
+            for row in args["clips"]]}
+    monkeypatch.setattr(animation, "write_animation_curve_sync", preview)
+    def apply(args):
+        writes.append(args)
+        return {"ok": True, "verified": True, "committed": True, "commitState": "complete",
+                "persistedReadback": True, "readback": {"persisted": True, "clips": args.get("previewClips", [])}}
+    curve = "vrcforge_write_animation_curve"
+    for name in (curve, "fixture_place"):
+        service.register_write_handler(name, "Adjust", "low", apply, pre_write_checkpoint_required=False,
+                                       request_preparer=animation.prepare_animation_curve_request if name == curve else None)
+    def review(record):
+        reviews.append(record["targetTool"])
+        return "resume_task" if len(reviews) == 1 or (not manual and len(reviews) == 2) else "manual"
+    service.auto_approval_reviewer = review
+
+    def edit(value, clips=("A", "B", "C"), prop="blendShape.Fit", context=ctx):
+        rows = [{"clipPath": f"Assets/{name}.anim", "curves": [
+            {"bindingPath": "Body", "componentType": "SkinnedMeshRenderer", "propertyName": prop,
+             "constantFloat": value, "overwriteExisting": True}]} for name in clips]
+        return service._execute_write_request(curve, {"projectRoot": str(project), "clips": rows},
+                                              "agent", task_context=context, assignment_review=AssignmentReview())
+    assert edit(20)["status"] == "done"
+    assert len(writes) == 1
+    placement = {"projectRoot": str(project), "assetPath": "Assets/Other.prefab"}
+    def place():
+        return service._execute_write_request("fixture_place", placement, "agent", task_context=ctx,
+                                              assignment_review=AssignmentReview())
+    pending = place()
+    if manual:
+        assert pending["status"] == "awaiting_approval"
+        approval_id = pending["approvalId"]
+        assert service.approve(approval_id)["ok"]
+        assert service.apply_approved({"approval_id": approval_id})["approval"]["status"] == "applied"
+    else:
+        assert pending["status"] == "done"
+    edit(35)
+    assert [row["clips"][0]["curves"][0]["constantFloat"] for row in writes if "clips" in row] == [20, 35]
+    assert reviews == [curve, "fixture_place"]
+    if manual:
+        assert place()["status"] == "awaiting_approval"  # one manual approval is not a reusable grant
+    assert edit(50, clips=("A", "B", "Other"))["status"] == "awaiting_approval"
+    assert edit(50, prop="blendShape.Different")["status"] == "awaiting_approval"
+    assert edit(50, context={**ctx, "sessionId": "another"})["status"] == "awaiting_approval"
+    guids["Assets/B.anim"] = "a" * 32
+    assert edit(50)["status"] == "awaiting_approval"
+    guids["Assets/B.anim"] = "2" * 32
+    ctx["currentWriteRequest"]["openWork"][0]["instanceId"] = "replacement"
+    assert edit(50)["status"] == "awaiting_approval"
+    assert len(writes) == 3

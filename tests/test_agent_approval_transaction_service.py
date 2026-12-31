@@ -24,7 +24,7 @@ def _gateway(root: Path) -> AgentGateway:
     return AgentGateway(root / "config.json", root / "audit")
 
 
-@pytest.mark.parametrize("change", ["", "new_asset", "new_target", "preview_only", "new_operation", "edited", "closed"])
+@pytest.mark.parametrize("change", ["", "new_asset", "new_target", "preview_only", "new_operation", "edited", "closed", "revised"])
 def test_custom_answer_cannot_extend_an_existing_asset_assignment(tmp_path, change):
     gateway = _gateway(tmp_path)
     service = gateway.approval_transactions
@@ -64,8 +64,12 @@ def test_custom_answer_cannot_extend_an_existing_asset_assignment(tmp_path, chan
         request["replacesClientTurnId"] = "earlier"
     elif change == "closed":
         request["openWork"][0]["status"] = "completed"
+    elif change == "revised":
+        request.update(revisionOf="proposal", requestedRevision={"reason": "Do not edit A. Use B instead."})
     context = {"taskId": "active", "sessionId": "s", "projectRoot": root, "actions": actions,
                "schema": "vrcforge.agent_task_loop.v2", "objective": "Edit the set", "currentWriteRequest": request}
+    if change == "revised":
+        context["approvalRevisionUsed"] = True
     result = service.create_apply_request({"targetTool": "fixture_edit", "arguments": arguments},
                                           task_context=context, internal_runtime=True)
     assert bool(writes) == (not change)

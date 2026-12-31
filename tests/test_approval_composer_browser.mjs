@@ -84,9 +84,11 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
         loadCheckpoints: async () => { window.checkpointsRefreshed = (window.checkpointsRefreshed || 0) + 1; },
         reloadChatStorageState: async () => false,
       });
+      const pending = approvals.filter(execution.awaitingDecision);
+      const chatApprovals = [...pending, ...execution.executingApprovals];
       return <div className="flex min-h-0 flex-1"><ChatPresentation
         conversation={history} runtimeRuns={[]} agentQuestions={questions} runtimeSessionId={chat.sessionId}
-        scopedPendingApprovals={approvals}
+        scopedPendingApprovals={chatApprovals}
         reviewQuestionReveal={reviewQuestionReveal}
         onReopenQuestion={(questionId) => setReviewQuestionReveal({questionId})}
         pendingReplyQuestionId={pendingReplyQuestionId} onReplyInChat={setPendingReplyQuestionId}
@@ -116,7 +118,7 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
               onSubmit={(event) => { event?.preventDefault(); window.composerSubmitted++; }} onSwitchMode={noop}
               commands={[]} actions={[]} attachments={[]} projects={[]} activeGoal={null} disabledReason=""
               focusInput={Boolean(pendingReplyQuestionId)} onCancelReply={() => setPendingReplyQuestionId("")}
-              scopedPendingApprovals={approvals} approvalActions={execution.approvalActions}
+              scopedPendingApprovals={chatApprovals} approvalActions={execution.approvalActions}
               onApprove={execution.approveShell} onReject={execution.rejectShell}
               onModifyApproval={execution.modifyApprovalInComposer}
               attention={<ChatAttention view={attention}
@@ -128,10 +130,10 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
       </ChatPresentation>
         <div style={{width:320,flexShrink:0}}><RightRuntimeSidebar runtimeConnected loadingUnityStatus={false} workspaceProjectLabel="Fixture"
           workspaceProjectType="general" projectWorkspace authorizationStatus={{source:"none",status:"unknown"}}
-          agentProgress={[]} userAttachmentSources={[]} approvalsLoaded pendingApprovals={approvals.length}
+          agentProgress={[]} userAttachmentSources={[]} approvalsLoaded pendingApprovals={pending.length}
           pendingItems={questions.map((question) => ({id:question.questionId, kind:"question", title:question.question,
             chatTitle:"Fixture", onOpen:() => setReviewQuestionReveal({questionId:question.questionId})}))}
-          approvalPanel={approvalOpen ? <PendingApprovalsStrip approvals={approvals} actions={execution.approvalActions}
+          approvalPanel={approvalOpen ? <PendingApprovalsStrip approvals={pending} actions={execution.approvalActions}
             loading={false} onApprove={execution.approveShell} onReject={execution.rejectShell} /> : undefined}
           workspaceSummary={null} activeDesktopActions={[]} refreshUnityStatus={noop} providerTestAttempted={false}
           onHideSidebar={noop} onOpenPendingApprovals={() => setApprovalOpen((value) => !value)}
@@ -296,6 +298,7 @@ try {
     await approve.evaluate((button) => { button.click(); button.click(); });
     await request;
     await card.waitFor({ state: "hidden" });
+    assert.equal(await approvalEntry.count(), 0, "the sidebar clears before the operation finishes");
     const expected = { attached: true, focused: true, draft: "Keep this draft", selection: [5, 9] };
     assert.deepEqual(await inputState(), expected, "the composer remains mounted and focused during an unresolved rollback");
     assert.deepEqual(pendingState, expected, "revealing approval keeps the original input and selection");
@@ -390,7 +393,7 @@ try {
       await visibleProcess();
       assert.ok(Math.abs((await receipt.boundingBox()).y - y) <= 1);
 
-      const pending = { ...approval, taskContext: { clientTurnId: next.clientTurnId } };
+      const pending = { ...approval, id: "follow-up-request", taskContext: { clientTurnId: next.clientTurnId } };
       await page.evaluate(([items, request]) => window.showDecision(items, [], [request]),
         [[wait, { ...next, phase: "waiting_for_approval" }], pending]);
       await tail.getByRole("button", { name: "Allow once", exact: true }).waitFor();
@@ -410,16 +413,17 @@ try {
         nextStep: "needs_user_action", completionGate: { reason: "approval_pending" },
       } } };
       await page.evaluate(([item, request]) => window.showDecision([item], [], [request]),
-        [receiptItem, { ...approval, taskContext: origin }]);
+        [receiptItem, { ...pending, taskContext: origin }]);
       let finish;
       const held = new Promise(resolve => { finish = resolve; });
-      await page.route("**/approve", async route => {
+      await page.route("**/follow-up-request/approve", async route => {
         await held;
-        await route.fallback();
+        await route.fulfill({ json: { ok: true, approval: { ...pending, status: "approved" } } });
       });
       await tail.getByRole("button", { name: "Allow once", exact: true }).click();
       const executing = round.locator('[data-vrcforge-streaming-phase="running_tool"]');
       await executing.waitFor({ timeout: 3000 });
+      await page.evaluate(item => window.showDecision([item], [], []), receiptItem);
       assert.equal(await round.locator("[data-chat-awaiting-user]").count(), 0);
       await page.clock.fastForward(75000);
       assert.match(await executing.innerText(), /1.*15/);

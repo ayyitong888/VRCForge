@@ -8,6 +8,9 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: 'tsx', 
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {useRuntimeWorkspace} from './src/hooks/use-runtime-workspace';
+import {useDesktopEvents} from './src/app/desktop-events';
+import {useApprovalNotifications} from './src/features/attention/use-approval-notifications';
+import {runtimeReviewTargets} from './src/lib/runtime-scope';
 const noop=()=>{};
 function Harness(){
   const [selectedSessionId,setSelectedSessionId]=React.useState(window.fixture.selectedSessionId ?? window.fixture.sessionId);
@@ -16,18 +19,29 @@ function Harness(){
     activeRuntimeProjectPath:'fixture-project',activeProjectPath:'fixture-project',sending:false,pendingApprovals:0,
     chatForSessionId:id=>window.fixture.chats?.[id],
     applyConfirmedHealth:noop,setAgentApprovals:noop,setError:noop});
+  useDesktopEvents('fixture', {
+    applyFollowupReceipt:noop,patchRuntimeRun:noop,deliverRuntimeTurnContinuation:noop,refreshBootstrap:noop,
+    refreshRuntimeRuns:noop,refreshSubAgents:noop,resumeContinuations:noop,
+    refreshRuntimeNotifications:window.state.refreshRuntimeNotifications,
+  });
+  const [inbox,update]=React.useState({rows:window.fixture.approvals??[]});
+  window.updateInbox=update;
+  useApprovalNotifications(inbox.rows,inbox.rows.filter(a=>a.status==='pending'&&a.id!==inbox.processing),noop);
+  window.reviews=runtimeReviewTargets(Object.values(window.fixture.chats??{}),window.state.runtimeAttention,[]);
   return <div>Runtime notification harness</div>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);
 ` }, bundle: true, write: false, platform: 'browser', format: 'iife', plugins: [{name:'runtime-fixtures',setup(b){
   if(process.env.VRCFORGE_NOTIFICATION_BASELINE_HOOK) b.onLoad({filter:/use-runtime-workspace\.ts$/},async()=>({loader:'ts',contents:await readFile(process.env.VRCFORGE_NOTIFICATION_BASELINE_HOOK,'utf8')}));
   b.onResolve({filter:/^react-i18next$/},()=>({path:'i18n',namespace:'fixture'}));
+  b.onResolve({filter:/^@tauri-apps\/api\/event$/},()=>({path:'events',namespace:'fixture'}));
   b.onResolve({filter:/notification-sound-delivery$/},()=>({path:'sound',namespace:'fixture'}));
   b.onResolve({filter:/^(?:\.\.\/){1,2}lib\/api$/},a=>/use-runtime-(workspace|snapshot|notifications)\.ts$/.test(a.importer)?{path:'api',namespace:'fixture'}:undefined);
   b.onResolve({filter:/^(?:\.\.\/){1,2}lib\/api\/agent-runtime$/},a=>/use-runtime-(workspace|snapshot|notifications)\.ts$/.test(a.importer)?{path:'receipt',namespace:'fixture'}:undefined);
   b.onLoad({filter:/.*/,namespace:'fixture'},a=>({loader:'js',contents:a.path==='i18n'?`const t=k=>k;export const useTranslation=()=>({t});`:
-    a.path==='sound'?`export const playNotificationSoundOnce=async(...args)=>{window.calls.push({sound:args});return true;};`:
-    a.path==='receipt'?`export const fetchAgentRuns=async(...args)=>{window.calls.push({ledger:args});return structuredClone(window.fixture.snapshot.runs);};export const fetchAgentTurnResponse=async(...args)=>{window.calls.push({receipt:args});return structuredClone(window.fixture.receipt);};`:
+    a.path==='events'?`export async function listen(name,fn){window.events[name]=payload=>fn({payload});return ()=>delete window.events[name];}`:
+    a.path==='sound'?`export const playNotificationSoundOnce=async(...args)=>{window.calls.push({sound:args});if(window.fixture.pauseSound)await new Promise(resolve=>window.releaseSound=resolve);return true;};`:
+    a.path==='receipt'?`export const fetchAgentRuns=async(...args)=>{window.calls.push({ledger:args});const result=structuredClone(window.fixture.snapshot.runs);if(window.fixture.pauseLedger)await new Promise(resolve=>window.releaseLedger=resolve);return result;};export const fetchAgentTurnResponse=async(...args)=>{window.calls.push({receipt:args});return structuredClone(window.fixture.receipt);};`:
     `export const fetchDesktopRuntimeSnapshot=async()=>structuredClone(window.fixture.snapshot);
      export const cancelAgentDesktopAction=async()=>({}); export const fetchActiveAgentDesktopActions=async()=>({actions:[]});
      export const fetchWorkspaceDiff=async()=>({});export const refreshUnityReadiness=async()=>({});`}));
@@ -42,6 +56,7 @@ try {
   const errors=[];
   const open=async fixture=>{
     const page=await browser.newPage();
+    await page.addInitScript(()=>{window.events={};window.emit=message=>window.events['vrcforge-backend-event'](message);});
     page.on('pageerror',e=>errors.push(e.message));
     await page.addInitScript(value=>{window.fixture=value;window.calls=[];const timers=new Map();let timerId=0;window.setInterval=fn=>{timers.set(++timerId,fn);return timerId;};window.clearInterval=id=>timers.delete(id);window.tick=()=>{for(const fn of [...timers.values()])fn();};window.__TAURI_INTERNALS__={invoke:async(command,args)=>{window.calls.push({command,args});}};},fixture);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
@@ -50,6 +65,102 @@ try {
   const identity={sessionId:'session',clientTurnId:'client-turn',turnId:'backend-turn'};
   const run={...identity,status:'blocked',startedAt:'2026-01-01T00:00:00Z'};
   const response={...identity,plan:{completionGate:{status:'needs_user_action',reason:'question_pending'}}};
+  const approval={id:'curve',status:'pending',taskContext:{sessionId:'session'}};
+  const blockedApproval={...run,completionReason:'approval_pending',nextStep:'needs_user_action'};
+  const resumed={...identity,status:'running',turnId:'next',clientTurnId:'next',startedAt:'2026-01-01T00:00:06Z'};
+  const flush=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  const done={...run,status:'completed'};
+  // The first time this chat appears in the ledger, the following turn is already running.
+  // Simulate a terminal event during an older poll, then change chats while sound loads.
+  const fast=await open({sessionId:'other',pauseLedger:true,pauseSound:true,snapshot:{runs:{runs:[resumed,done]}}});
+  await fast.waitForFunction(()=>!!window.releaseLedger);
+  await fast.evaluate(done=>{
+    window.emit({type:'agentRuntimeTurn',payload:done});
+    window.emit({type:'agentRuntimeRuns'});
+    window.fixture.pauseLedger=false;
+  },done);
+  await fast.evaluate(()=>window.releaseLedger());
+  await fast.waitForFunction(()=>!!window.releaseSound,null,{timeout:2500});
+  assert.equal(await fast.evaluate(()=>window.calls.filter(c=>c.ledger).length),2,'a burst while busy schedules one follow-up read');
+  await fast.evaluate(()=>{window.selectSession('session');window.tick();});
+  await fast.waitForFunction(()=>window.calls.filter(c=>c.ledger).length===3);
+  await flush(fast);
+  await fast.evaluate(()=>{window.fixture.pauseSound=false;window.releaseSound();});
+  await fast.waitForFunction(()=>window.calls.some(c=>c.command),null,{timeout:2500});
+  await fast.evaluate(()=>{
+    const [next,previous]=window.fixture.snapshot.runs.runs;
+    next.status='completed';
+    window.fixture.snapshot.runs.runs.push({...previous,sessionId:'third',clientTurnId:'third',turnId:'third'});
+    window.emit({type:'agentRuntimeRuns'});
+  });
+  await fast.waitForFunction(()=>window.calls.filter(c=>c.command).length===3,null,{timeout:2500});
+  assert.deepEqual(await fast.evaluate(()=>window.calls.filter(c=>c.command).map(c=>c.args.request.title)),
+    Array(3).fill('workspace.notificationCompletedTitle'),'each completed turn notifies once, including background sessions');
+  await fast.close();
+
+  const polled=await open({sessionId:'',snapshot:{runs:{runs:[]}}});
+  await polled.waitForFunction(()=>window.calls.some(c=>c.ledger));
+  await polled.evaluate(({done,resumed})=>{
+    window.fixture.snapshot.runs.runs=[resumed,done,{...done,sessionId:'stale',status:'blocked'},
+      {...resumed,sessionId:'stale'}];
+    window.tick();
+  },{done,resumed});
+  await polled.waitForFunction(()=>window.calls.some(c=>c.command),null,{timeout:2500});
+  await flush(polled);
+  assert.deepEqual(await polled.evaluate(()=>window.calls.filter(c=>c.command).map(c=>c.args.request.title)),
+    ['workspace.notificationCompletedTitle'],'poll fallback keeps terminal turns but drops superseded blockers');
+  await polled.close();
+
+  // An approval can arrive before the next ledger poll, even in a background chat.
+  const gated=await open({sessionId:'other',approvals:[approval],chats:{session:{id:'owner',sessionId:'session',items:[]}},
+    snapshot:{runs:{runs:[blockedApproval]}}});
+  await gated.waitForFunction(()=>window.calls.some(c=>c.command==='show_approval_notification'));
+  await flush(gated);
+  assert.deepEqual(await gated.evaluate(()=>window.calls.filter(c=>c.command).map(c=>c.command)),['show_approval_notification'],
+    'the actionable approval owns its only notification');
+  assert.equal(await gated.evaluate(()=>window.reviews.length),0,'the same approval cannot also be a blocked review');
+  await gated.evaluate(resumed=>{
+    window.updateInbox({rows:window.fixture.approvals,processing:'curve'});
+    window.fixture.snapshot.runs.runs.unshift(resumed);
+    window.tick();
+  },resumed);
+  await gated.waitForFunction(()=>window.calls.filter(c=>c.ledger).length>=2);
+  await flush(gated);
+  assert.equal(await gated.evaluate(()=>window.calls.filter(c=>c.sound).length),1,'a resumed approval must not sound again');
+  await gated.evaluate(()=>window.updateInbox({rows:[{...window.fixture.approvals[0],status:'applied'}]}));
+  await flush(gated);
+  await gated.evaluate(()=>window.updateInbox({rows:window.fixture.approvals}));
+  await flush(gated);
+  assert.equal(await gated.evaluate(()=>window.calls.filter(c=>c.command).length),1,'a stale snapshot cannot re-announce the same approval');
+  // Sanitized sequence: three later approvals were already answered before their
+  // first notification poll, which arrived 5.05 s, 3.12 s and 8.86 s after resume.
+  for(const [index,offset] of [5053,3116,8863].entries()){
+    await gated.evaluate(index=>{
+      window.updateInbox({rows:[{...window.fixture.approvals[0],id:'action-'+index}]});
+    },index);
+    await gated.waitForFunction(n=>window.calls.filter(c=>c.command==='show_approval_notification').length===n,index+2);
+    await gated.evaluate(({index,offset,blockedApproval,resumed})=>{
+      window.updateInbox({rows:[]});
+      const poll=Date.UTC(2026,0,1,0,index+1);
+      const time=ms=>new Date(poll-offset-ms).toISOString();
+      window.fixture.snapshot.runs.runs.unshift(
+        {...resumed,startedAt:time(0),turnId:'resume-'+index,clientTurnId:'resume-'+index},
+        {...blockedApproval,startedAt:time(8000),turnId:'old-'+index,clientTurnId:'old-'+index});
+      window.tick();
+    },{index,offset,blockedApproval,resumed});
+    await flush(gated);
+  }
+  assert.deepEqual(await gated.evaluate(()=>window.calls.filter(c=>c.command).map(c=>c.args.request.approvalId)),
+    ['curve','action-0','action-1','action-2'],'every distinct approval notifies once with no historical blocker');
+  await gated.close();
+
+  const late=await open({sessionId:'other',approvals:[approval],pauseSound:true,snapshot:{runs:{runs:[]}}});
+  await late.waitForFunction(()=>!!window.releaseSound);
+  await late.evaluate(()=>window.updateInbox({rows:window.fixture.approvals,processing:'curve'}));
+  await flush(late);
+  await late.evaluate(()=>window.releaseSound());
+  assert.equal(await late.evaluate(()=>window.calls.filter(c=>c.command).length),0,'a click while audio is loading cancels the stale toast');
+  await late.close();
   const childRuns = process.env.VRCFORGE_CHILD_NOTIFICATION_REPLAY
     ? JSON.parse(await readFile(process.env.VRCFORGE_CHILD_NOTIFICATION_REPLAY, 'utf8'))
     : ['sub-agent', 'sub-agent-worker'].flatMap(agent => ['failed', 'completed', 'blocked'].map(status =>
