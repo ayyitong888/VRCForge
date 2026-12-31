@@ -35,8 +35,12 @@ def test_followup_reviews_current_request_and_preserves_original_result(tmp_path
     result = run(gateway, project, message=status_request, clientTurnId="second")
     assert [entry["value"] for entry in invoked] == ["final"]
     assert (project / "after.txt").read_text() == "final"
-    assert result["write"]["status"] == "awaiting_approval"
-    assert result["write"]["reason"] == "A status inquiry does not authorize a replacement."
+    if mode == "roslyn_full_auto":
+        assert result["write"]["status"] == "not_executed"
+        assert not any(row["status"] == "pending" for row in service.list_approvals())
+    else:
+        assert result["write"]["status"] == "awaiting_approval"
+        assert result["write"]["reason"] == "A status inquiry does not authorize a replacement."
     assert len(reviews) == 1 and reviews[0]["userObjective"] == status_request
     assert reviews[0]["arguments"]["value"] == "replacement"
     assert "Make the final version" not in json.dumps(reviews[0])
@@ -103,8 +107,10 @@ def test_no_reviewer_cannot_reuse_old_approval_or_direct_wrapper(tmp_path):
     run(gateway, project, message="Apply the base", clientTurnId="start")
     previous = service.list_approvals()[0]
     second = run(gateway, project, message="How did that go?", clientTurnId="next")
-    assert second["write"]["status"] == "awaiting_approval"
-    assert second["approval_id"] != previous["id"] and len(invoked) == 1
+    assert second["write"]["status"] == "not_executed"
+    assert "approval_id" not in second and len(invoked) == 1
+    assert previous["id"] in {row["id"] for row in service.list_approvals()}
+    assert not any(row["status"] == "pending" for row in service.list_approvals())
     direct = []
     gateway.register_tool("fixture_legacy", "Write only when requested.", "write/fixture", direct.append, write=True)
     result = service._execute_write_request("fixture_legacy", {"projectRoot": str(project)}, "fixture",
@@ -113,6 +119,32 @@ def test_no_reviewer_cannot_reuse_old_approval_or_direct_wrapper(tmp_path):
     malformed = service._execute_write_request("fixture_write", {"projectRoot": str(project), "value": "unbound"},
         "fixture", task_context={"currentWriteRequest": {"text": "How did that go?"}})
     assert malformed["status"] == "not_executed" and len(invoked) == 1
+
+
+def test_full_permission_manual_scope_review_does_not_create_an_approval(tmp_path):
+    gateway, _, invoked = _write_gateway_for_mode(tmp_path, [])
+    _set_mode(gateway, "roslyn_full_auto")
+    service = gateway.approval_transactions
+    project = tmp_path / "UnityProject"
+    context = _active_context(project, input_id="question-answer:outfit")
+    context["currentWriteRequest"].update(
+        question="Which outfit should be enabled?", questionKind="decision", answerTaskId="task",
+        selectedOptionId="first", answerAction="option", text="Enable the first outfit.",
+        questionOptions=[{"id": "first", "label": "Enable the first outfit."},
+                         {"id": "second", "label": "Enable the second outfit."}],
+    )
+    reviews = []
+    service.auto_approval_reviewer = lambda approval: reviews.append(approval) or "manual"
+
+    result = service._execute_write_request(
+        "fixture_write", {"projectRoot": str(project), "value": "second outfit"},
+        "test", task_context=context,
+    )
+
+    assert result["status"] == "not_executed", result
+    assert reviews and reviews[0]["permissionMode"] == "roslyn_full_auto"
+    assert "approvalId" not in result and not invoked
+    assert not any(row["status"] == "pending" for row in service.list_approvals())
 
 
 def test_full_mode_shell_proposal_uses_followup_instead_of_old_objective(tmp_path):
@@ -364,7 +396,8 @@ def test_full_mode_managed_capture_with_current_request_uses_scope_review(tmp_pa
                                             "test", task_context=_active_context(project))
     assert calls == [("prepared", ["Object/Renderer"])]
     assert len(reviewed) == 1 and reviewed[0]["targetTool"] == tool
-    assert result["status"] == "awaiting_approval"
+    assert result["status"] == "not_executed"
+    assert "approvalId" not in result and not any(row["status"] == "pending" for row in service.list_approvals())
 
 
 def test_manual_mode_project_shell_uses_normal_approval_without_review(tmp_path):
@@ -420,15 +453,27 @@ def test_full_permission_shell_continuation_stays_inside_the_owned_project(tmp_p
             inputId="question-answer:q", question="Install under my user directory?", answerTaskId=ctx["taskId"],
             questionKind="decision", text="Proceed", selectedOptionId="yes", questionOptions=[{"id": "yes", "label": "Proceed"}])
     reviews = []
-    gateway.shell.bind_auto_reviewer(lambda evidence: reviews.append(evidence) or ShellAutoReview("deny", "no"))
+    def deny(evidence):
+        reviews.append(evidence)
+        return ShellAutoReview("deny", "no")
+
+    gateway.shell.bind_auto_reviewer(deny)
     def route(params, classification, *args, review_manual_reason="", **kwargs):
         assert classification["risk"] == "high" and not classification["readOnly"]
-        return {"route": "review" if reviews else "manual" if review_manual_reason else "direct"}
+        return {"route": "rejected" if reviews else "manual" if review_manual_reason else "direct"}
     monkeypatch.setattr(gateway.shell, "_request_shell_approval", route)
     result = gateway.shell.execute({"command": command, "cwd": str(project / cwd), "workspace_root": str(project),
                                     "projectRoot": str(project)}, task_context=ctx, unity_project_access=True,
                                    bound_project_root=project)
-    assert (result.get("route") or result.get("status")) == expect, result
+    actual = result.get("route") or result.get("status")
+    if expect == "review":
+        assert actual == "rejected", result
+        assert reviews and all(item["permissionMode"] == "roslyn_full_auto" for item in reviews)
+    elif expect == "rejected":
+        assert actual == "rejected", result
+        assert not reviews
+    else:
+        assert actual == expect, result
     assert not owner.processes
 
 
@@ -459,6 +504,38 @@ def test_shell_review_has_current_question_and_unfinished_context(tmp_path):
     assert reviews[0]["unfinishedAssignment"]["openWork"][0]["progressId"] == "parts"
 
 
+@pytest.mark.parametrize("decision", ["deny", "unavailable"])
+def test_full_permission_shell_scope_failure_is_rejected_without_a_manual_card(tmp_path, decision):
+    from tests.test_agent_shell_service import AgentGateway, FakeProcessOwner
+    from backend.approval.review import ShellAutoReview
+
+    project = tmp_path / "UnityProject"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True)
+    owner = FakeProcessOwner()
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", shell_process_ports=owner.ports())
+    _set_mode(gateway, "roslyn_full_auto")
+    context = _active_context(project, input_id="question-answer:default-outfit")
+    context["currentWriteRequest"].update(
+        question="Which outfit is enabled by default?", answerTaskId="task", questionKind="decision",
+        selectedOptionId="base", answerAction="option", text="Use the base outfit.",
+        questionOptions=[{"id": "base", "label": "Use the base outfit."}],
+    )
+    reviews = []
+    gateway.shell.bind_auto_reviewer(
+        lambda evidence: reviews.append(evidence) or ShellAutoReview(decision, "Outside the reviewed scope."))
+
+    result = gateway.shell.execute(
+        {"command": "Set-Content note.txt data", "cwd": str(project), "workspace_root": str(project),
+         "projectRoot": str(project)}, task_context=context, unity_project_access=True, bound_project_root=project,
+    )
+
+    assert result["status"] == "rejected", result
+    assert reviews and reviews[0]["permissionMode"] == "roslyn_full_auto"
+    assert not owner.processes
+    assert not any(row["status"] == "pending" for row in gateway.approval_transactions.list_approvals())
+
+
 def test_unfinished_assignment_requires_distinct_authority_for_resume(tmp_path):
     from backend.approval import review
     gateway, _, invoked = _write_gateway_for_mode(tmp_path, [])
@@ -467,11 +544,11 @@ def test_unfinished_assignment_requires_distinct_authority_for_resume(tmp_path):
     service = gateway.approval_transactions
     ctx = _active_context(project)
     prompts = []
-    decisions = iter(["resume_task", "allow_auto", "manual", "manual"])
+    decisions = iter(["resume_task", "allow_auto", "deny", "deny"])
     def decide(prompt):
         prompts.append(json.loads(prompt.splitlines()[-1]))
         decision = next(decisions)
-        return json.dumps({"decision": decision, **({"reason": "Wrong assignment."} if decision == "manual" else {})})
+        return json.dumps({"decision": decision, **({"reason": "Wrong assignment."} if decision == "deny" else {})})
     service.auto_approval_reviewer = lambda row: review_auto_approval(row, decide)
     scope = review.AssignmentReview()
     def write(value):
@@ -483,11 +560,18 @@ def test_unfinished_assignment_requires_distinct_authority_for_resume(tmp_path):
     ctx = _active_context(project, input_id="choice")
     ctx["currentWriteRequest"].update(question="Which one?", text="Use the first option only")
     write("chosen")
-    assert write("other")["status"] == "awaiting_approval"
+    denied = write("other")
+    assert denied["status"] == "not_executed", denied
+    assert "approvalId" not in denied
+    assert not any(row["status"] == "pending" for row in service.list_approvals())
+    assert all(prompt["permissionMode"] == "roslyn_full_auto" for prompt in prompts)
     assert [p["arguments"]["value"] for p in prompts] == ["assemble", "chosen", "other"]
     ctx = _active_context(project)
     ctx["currentWriteRequest"]["openWork"][0]["instanceId"] = "replacement"
-    assert write("not approved")["status"] == "awaiting_approval"
+    denied = write("not approved")
+    assert denied["status"] == "not_executed", denied
+    assert "approvalId" not in denied
+    assert not any(row["status"] == "pending" for row in service.list_approvals())
     assert [r["value"] for r in invoked] == ["assemble", "finish", "chosen"]
 
 
@@ -559,7 +643,7 @@ def test_adjustment_grant_survives_an_intervening_approval_but_covers_only_revie
                                        request_preparer=animation.prepare_animation_curve_request if name == curve else None)
     def review(record):
         reviews.append(record["targetTool"])
-        return "resume_task" if len(reviews) == 1 or (not manual and len(reviews) == 2) else "manual"
+        return "resume_task" if len(reviews) == 1 or (not manual and len(reviews) == 2) else "deny"
     service.auto_approval_reviewer = review
 
     def edit(value, clips=("A", "B", "C"), prop="blendShape.Fit", context=ctx):
@@ -574,25 +658,38 @@ def test_adjustment_grant_survives_an_intervening_approval_but_covers_only_revie
     def place():
         return service._execute_write_request("fixture_place", placement, "agent", task_context=ctx,
                                               assignment_review=AssignmentReview())
+    if manual:
+        _set_mode(gateway, "approval")
     pending = place()
     if manual:
         assert pending["status"] == "awaiting_approval"
         approval_id = pending["approvalId"]
         assert service.approve(approval_id)["ok"]
         assert service.apply_approved({"approval_id": approval_id})["approval"]["status"] == "applied"
+        _set_mode(gateway, "roslyn_full_auto")
     else:
         assert pending["status"] == "done"
-    edit(35)
-    assert [row["clips"][0]["curves"][0]["constantFloat"] for row in writes if "clips" in row] == [20, 35]
-    assert reviews == [curve, "fixture_place"]
+    resumed = edit(35)
     if manual:
-        assert place()["status"] == "awaiting_approval"  # one manual approval is not a reusable grant
-    assert edit(50, clips=("A", "B", "Other"))["status"] == "awaiting_approval"
-    assert edit(50, prop="blendShape.Different")["status"] == "awaiting_approval"
-    assert edit(50, context={**ctx, "sessionId": "another"})["status"] == "awaiting_approval"
+        assert resumed["status"] == "not_executed"  # changing permission mode clears the prior scope decision
+    else:
+        assert resumed["status"] == "done"
+    expected = [20] if manual else [20, 35]
+    assert [row["clips"][0]["curves"][0]["constantFloat"] for row in writes if "clips" in row] == expected
+    assert reviews == ([curve, curve] if manual else [curve, "fixture_place"])
+    if manual:
+        denied = place()
+        assert denied["status"] == "not_executed"  # one manual approval is not a reusable grant
+        assert "approvalId" not in denied
+    for denied in (edit(50, clips=("A", "B", "Other")),
+                   edit(50, prop="blendShape.Different"),
+                   edit(50, context={**ctx, "sessionId": "another"})):
+        assert denied["status"] == "not_executed", denied
+        assert "approvalId" not in denied
+    assert not any(row["status"] == "pending" for row in service.list_approvals())
     guids["Assets/B.anim"] = "a" * 32
-    assert edit(50)["status"] == "awaiting_approval"
+    assert edit(50)["status"] == "not_executed"
     guids["Assets/B.anim"] = "2" * 32
     ctx["currentWriteRequest"]["openWork"][0]["instanceId"] = "replacement"
-    assert edit(50)["status"] == "awaiting_approval"
-    assert len(writes) == 3
+    assert edit(50)["status"] == "not_executed"
+    assert len(writes) == (2 if manual else 3)

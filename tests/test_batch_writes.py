@@ -185,10 +185,15 @@ def group(transaction_service, monkeypatch):
     def review(prompt):
         state["review"].append(json.loads(prompt.splitlines()[-1]))
         if state["decision"] == "manual":
+            if state.get("mode") == "roslyn_full_auto":
+                return '{"decision":"deny","reason":"The second writer is outside this choice."}'
             return '{"decision":"manual","reason":"The second writer is outside this choice."}'
+        if state["decision"] == "unavailable":
+            raise TimeoutError("isolated reviewer failure")
         return json.dumps({"decision": state["decision"]})
 
     def run(mode="roslyn_full_auto", enabled=True):
+        state["mode"] = mode
         config = gateway.external_config.ensure_config()
         config.execution_mode = mode
         config.auto_checkpoints_enabled = enabled
@@ -253,16 +258,27 @@ def test_new_work_in_same_turn_needs_one_fresh_review_for_the_whole_group(group)
                                    {"text": "First only", "question": "Which variant?", "questionKind": "decision",
                                     "inputId": "question-answer:q", "answerTaskId": "task", "answerAction": "option",
                                     "selectedOptionId": "one", "questionOptions": [{"id": "one", "label": "First only"}]}])
-def test_no_auto_dispatch_for_unselected_or_retired_context(group, change):
+@pytest.mark.parametrize(("mode", "expected_status"), [
+    ("roslyn_full_auto", "not_executed"), ("auto", "awaiting_approval"),
+])
+def test_no_auto_dispatch_for_unselected_or_retired_context(group, change, mode, expected_status):
     group["context"]["currentWriteRequest"].update(change)
     group["decision"] = "manual"
-    result = group["run"]()
-    assert result["status"] == "awaiting_approval"
+    result = group["run"](mode=mode)
+    assert result["status"] == expected_status
     assert len(group["review"]) == 1 and not group["checkpoint"] and not group["apply"]
     if "text" not in change:
         assert "unfinishedAssignment" not in group["review"][0]
-    group["owner"].reject(result["approvalId"])
-    assert group["owner"].apply_approved({"approval_id": result["approvalId"]})["status"] == "denied"
+    if mode == "roslyn_full_auto":
+        assert not result.get("approvalId")
+        assert not any(row["status"] == "pending" for row in group["owner"].list_approvals())
+        events = [json.loads(line) for line in group["gateway"].audit.path.read_text(encoding="utf-8").splitlines()]
+        [scope_check] = [row for row in events if row.get("event") == "write_scope_checked"]
+        assert scope_check["permissionMode"] == mode
+        assert scope_check["reviewerDecision"] == "deny"
+    else:
+        group["owner"].reject(result["approvalId"])
+        assert group["owner"].apply_approved({"approval_id": result["approvalId"]})["status"] == "denied"
     assert not group["apply"]
 
 
@@ -342,10 +358,12 @@ def test_pending_group_keeps_read_evidence_and_cannot_use_model_context(group):
     group["args"]["_batchWrites"] = [{"tool": "other"}]
     group["decision"] = "manual"
     result = group["run"]()
-    record = group["owner"]._ports.state.approvals[result["approvalId"]]
-    assert record["taskContext"]["_batchReadReceipts"] == before
-    assert record["taskContext"]["_batchWrites"] == group["source"]
-    assert "_batchWrites" not in record["arguments"]
+    assert result["status"] == "not_executed"
+    assert not result.get("approvalId")
+    assert not any(row["status"] == "pending" for row in group["owner"].list_approvals())
+    [review] = group["review"]
+    assert review["permissionMode"] == "roslyn_full_auto"
+    assert review["userObjective"] == group["context"]["objective"]
     assert not group["apply"]
 
 

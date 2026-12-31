@@ -581,6 +581,7 @@ class AgentShellService:
                     params["env"] = environment_overrides
                 evidence = {
                     "command": command,
+                    "permissionMode": mode,
                     "cwd": classification["cwd"],
                     "workspaceRoot": classification["workspaceRoot"],
                     "protectedProject": classification["projectRoot"],
@@ -608,27 +609,29 @@ class AgentShellService:
                     except Exception:
                         review = ShellAutoReview("unavailable", "The independent reviewer failed.")
                 self._ports.append_audit({
-                    "event": "shell_independent_auto_review",
+                    "event": "shell_scope_checked" if mode == "roslyn_full_auto" else "shell_independent_auto_review",
+                    "permissionMode": mode,
                     "agent": agent_name,
                     "cwd": classification["cwd"],
                     "reviewerDecision": review.decision,
                     "reason": review.reason,
                 })
                 if review.decision != "allow":
-                    if review.decision != "deny":
+                    if mode == "auto" and review.decision != "deny":
                         return self._request_shell_approval(
                             params, classification, agent_name, task_context,
                             review_manual_reason=f"Automatic approval review could not complete: {review.reason}",
                         )
-                    error = f"Automatic approval review rejected this shell command: {review.reason}"
-                    if classification["projectRoot"] or classification["readOnly"] or classification.get("irreversible"):
+                    error = (f"The command did not pass the current task scope check: {review.reason}"
+                             if mode == "roslyn_full_auto" else f"Automatic approval review rejected this shell command: {review.reason}")
+                    if mode == "auto" and (classification["projectRoot"] or classification["readOnly"] or classification.get("irreversible")):
                         return self._request_shell_approval(
                             params, classification, agent_name, task_context, review_manual_reason=error,
                         )
                     next_step = next_instruction(
                         "Revise the request within the review decision and the user's authorized scope."
                     )
-                    code = "shell_auto_review_denied"
+                    code = "shell_outside_task_scope" if mode == "roslyn_full_auto" else "shell_auto_review_denied"
                     receipt = ShellDenial(
                         code, error, next_step["instruction"],
                         {"reviewerDecision": review.decision, "reviewerReason": review.reason},
@@ -640,7 +643,7 @@ class AgentShellService:
                         "status": "rejected",
                         "classification": classification,
                         "error": error,
-                        "what": "The automatic review stopped Shell before execution.",
+                        "what": "The command was rejected before execution.",
                         "why": error,
                         "next": next_step,
                         "toolRoutingStarted": False, "mutationStarted": False, "committed": False,

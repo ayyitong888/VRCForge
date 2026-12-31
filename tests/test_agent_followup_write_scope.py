@@ -70,7 +70,7 @@ def test_native_followup_reviews_only_the_current_unfinished_assignment(tmp_path
     def decide(prompt):
         reviews.append(json.loads(prompt.splitlines()[-1]))
         return json.dumps({"decision": "resume_task"} if case == "resume"
-                          else {"decision": "manual", "reason": "No current authorization to continue."})
+                          else {"decision": "deny", "reason": "No current authorization to continue."})
 
     gateway.approval_transactions.auto_approval_reviewer = lambda record: review_auto_approval(record, decide)
     run(gateway, project, message=objective, clientTurnId="original", maxAgenticTurns=2)
@@ -80,7 +80,9 @@ def test_native_followup_reviews_only_the_current_unfinished_assignment(tmp_path
         source["replacesClientTurnId"] = "original"
     result = run(gateway, project, message=message, clientTurnId="followup", maxAgenticTurns=2,
                  _humanUserMessageSource=source)
-    review, = reviews
+    assert reviews
+    assert all(review["permissionMode"] == "roslyn_full_auto" for review in reviews)
+    review = reviews[0]
     assert review["userObjective"] == message
     if case in {"resume", "status"}:
         assignment = review["unfinishedAssignment"]
@@ -91,8 +93,10 @@ def test_native_followup_reviews_only_the_current_unfinished_assignment(tmp_path
     if case == "resume":
         assert [args["value"] for args in writes] == ["first", "second"]
     else:
-        assert result["write"]["status"] == "awaiting_approval"
         assert not writes
+        assert not any(row["status"] == "pending" for row in gateway.approval_transactions.list_approvals())
+        # The native turn may issue another planned action after the first denial.
+        assert len(reviews) == 2
 
 
 def _curve(project, key, clip, value):
@@ -213,15 +217,18 @@ def test_revision_replaces_the_rejected_proposal_and_scopes_later_writes(tmp_pat
         row = json.loads(prompt.splitlines()[-1])
         evidence.append(row)
         return ('{"decision":"resume_task"}' if row["arguments"]["clipPath"] == "Assets/Fit.anim"
-                else '{"decision":"manual","reason":"Different asset."}')
+                else '{"decision":"deny","reason":"Different asset."}')
     service.auto_approval_reviewer = lambda record: review_auto_approval(record, decide)
     result = gateway.continuations.resume_runtime_task_after_approval(
         revision["approval"], revision, revision_requested=True)
     assert writes == [("Assets/Fit.anim", 20), ("Assets/Fit.anim", 35)]
-    assert result["write"]["status"] == "awaiting_approval"
+    assert result["write"]["status"] == "not_executed"
+    assert "approval_id" not in result
+    assert not any(row["status"] == "pending" for row in service.list_approvals())
     assert [row["arguments"]["clipPath"] for row in evidence] == ["Assets/Fit.anim", "Assets/Other.anim"]
     for row in evidence:
         assert row["userObjective"] == objective
+        assert row["permissionMode"] == "roslyn_full_auto"
         assert row["requestedRevision"] == {"reasonCode": "wrong_target", "reason": "Adjust Fit only.",
                                             "note": "Keep the rest intact."}
         assert row["unfinishedAssignment"]["objective"] == objective

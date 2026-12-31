@@ -1783,10 +1783,11 @@ class AgentApprovalTransactionService:
                 if (mode != "approval" and task_context and task_context.get("currentWriteRequest")
                         and not (scoped and scoped.covers(task_context))):
                     review = review_decision(self._auto_approval_reviewer,
-                        {"targetTool": tool_name, "arguments": params, "taskContext": task_context}, scoped)
+                        {"targetTool": tool_name, "arguments": params, "taskContext": task_context,
+                         "permissionMode": mode}, scoped)
                     if review.decision != "allow_auto":
-                        raise _write_rejection(tool_name, "This action is not confirmed by the current request. "
-                                               + review.confirmation_reason, status_code=403)
+                        raise _write_rejection(tool_name, review.scope_failure if mode == "roslyn_full_auto"
+                                               else review.confirmation_reason, status_code=403)
                 outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
         except AgentGatewayError as exc:
             error_details = build_external_tool_error(
@@ -2221,6 +2222,7 @@ class AgentApprovalTransactionService:
             ),
             task_context=normalized_task_context,
             initial_status="approved" if directly_approved else "pending",
+            permission_context=permission_context,
             review_before_publish=review_before_publish,
             assignment_review=scoped,
             saved_rule_scope=saved_rule_scope,
@@ -2351,14 +2353,7 @@ class AgentApprovalTransactionService:
 
     def _review_write_approval(self, approval: dict[str, Any], assignment_review=None) -> WriteReview:
         review = review_decision(self._auto_approval_reviewer, approval, assignment_review)
-        self._ports.append_audit({
-            "event": "approval_independent_auto_review",
-            "approvalId": approval["id"],
-            "targetTool": approval["targetTool"],
-            "reviewerDecision": review.decision,
-            **({"reviewerReason": review.reason} if review.reason else {}),
-            "manualPolicyRequired": bool(approval.get("requiresExplicitApproval")),
-        })
+        self._ports.append_audit(review.audit_record(approval))
         return review
 
     def _auto_execute_approval(
@@ -6130,6 +6125,7 @@ class AgentApprovalTransactionService:
         task_context: Mapping[str, Any] | None = None,
         initial_status: str = "pending",
         approval_channel: str = "internal",
+        permission_context: dict[str, Any] | None = None,
         review_before_publish: bool = False,
         assignment_review=None,
         saved_rule_scope: dict[str, str] | None = None,
@@ -6140,7 +6136,7 @@ class AgentApprovalTransactionService:
         normalized_channel = str(approval_channel or "internal").strip().casefold()
         external_mcp = normalized_channel == "external_mcp"
         now = datetime.now(timezone.utc)
-        permission_context = self.permission_audit_context()
+        permission_context = permission_context or self.permission_audit_context()
         prior_history = self._prior_target_write_history(arguments, task_context)
         if isinstance(preview, dict):
             preview = dict(preview)
@@ -6195,6 +6191,8 @@ class AgentApprovalTransactionService:
         if review_before_publish:
             review = self._review_write_approval(approval, assignment_review)
             if review.decision != "allow_auto":
+                if permission_context["fullPermission"]:
+                    raise _write_rejection(target_tool, review.scope_failure, status_code=403)
                 approval.update(
                     requiresExplicitApproval=True, autoApprovalBlocked=True,
                     explicitApprovalReason=review.confirmation_reason,
@@ -6203,8 +6201,9 @@ class AgentApprovalTransactionService:
             else:
                 current_config = self._ports.ensure_config()
                 current_mode = normalize_execution_mode(current_config.execution_mode)
-                if current_mode == permission_context["permissionMode"] and current_mode in {"auto", "roslyn_full_auto"}:
-                    normalized_status = approval["status"] = "approved"
+                if current_mode != permission_context["permissionMode"]:
+                    raise _write_rejection(target_tool, "Permission mode changed before dispatch.", status_code=409)
+                normalized_status = approval["status"] = "approved"
         if normalized_status == "approved":
             approval["approvedAt"] = utc_now_iso()
         if external_mcp or normalized_status == "pending":
