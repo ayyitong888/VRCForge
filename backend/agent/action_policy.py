@@ -345,7 +345,7 @@ def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo, native_binding, child_read_only, task_loop,
     conflicting_writes=(),
-    missing_goal_receipt=False, visual_feedback=(), standalone_answer=False, has_steps=False, unfinished_todos=(),
+    missing_goal_receipt=False, visual_feedback=(), unfinished_todos=(),
 ) -> str:
     """Return the outstanding requirement for a premature native final."""
     if ensure_dict(assessment.get("completionGate")).get("reason") == "child_result_missing":
@@ -377,10 +377,6 @@ def native_incomplete_reply_reason(
     missing_check = missing_goal_receipt or any(_missing_todo_receipt(item) for item in active_todo or ())
     if conflicting_writes:
         return "unresolved_write"
-    if (standalone_answer and not has_steps and not unfinished_todos
-            and claim.get("satisfied") is None and str(plan.get("reply") or "").strip()):
-        # A new question can be answered without certifying or cancelling earlier work.
-        return ""
     if reason == "unresolved_write":
         if not missing_check:
             return ""
@@ -399,7 +395,7 @@ def native_incomplete_reply_reason(
         if not visual_feedback:
             return ""
         return "missing_acceptance_receipt" if missing_check else "visual_review_pending"
-    if missing_check or task_loop.has_unmet_requirements(include_inherited=not standalone_answer):
+    if missing_check or task_loop.has_unmet_requirements():
         return "missing_acceptance_receipt"
     if unfinished_todos and not gate and assessment.get("nextStep") == "done":
         return "unfinished_task_todos"

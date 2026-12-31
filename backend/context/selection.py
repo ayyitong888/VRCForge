@@ -23,16 +23,10 @@ PROGRESS_DELTA = {
                    "status": {"type": "string", "enum": ["in_progress", "completed"]}},
 }
 
-REQUESTED_CHANGE = {
-    "type": "string",
-    "description": "On the first action of new work, quote the change request verbatim from the latest user "
-                   "input (up to 600 characters). Omit for inspection, discussion and continuing a live task.",
-}
-
 RUNTIME_DISPATCH_NAMES = frozenset(("call_tool", "call_batch", "vrcforge_runtime_action"))
 
 
-def single_dispatcher(catalog, child_read_only, task_fields, checkpoint_choice_schema):
+def single_dispatcher(catalog, child_read_only, checkpoint_choice_schema):
     return tool_contracts.PlannerTool("call_tool",
         "When to use: one operation from the current directory or availableToolNames. "
         "When NOT to use: for multiple decided operations prefer call_batch. Never call unknown, unloaded or revoked tools or controls here. "
@@ -41,7 +35,6 @@ def single_dispatcher(catalog, child_read_only, task_fields, checkpoint_choice_s
             "required": ["tool", "arguments"], "properties": {
                 "tool": {"type": "string", "minLength": 1},
                 "arguments": {"type": "object", "additionalProperties": True},
-                **task_fields,
                 **({"progressDelta": PROGRESS_DELTA} if not child_read_only and any(
                     t.runtime_name == "vrcforge_progress_update" for t in catalog.visible_tools) else {}),
                 **({} if child_read_only else {"checkpoint_choice": checkpoint_choice_schema})}})
@@ -70,7 +63,6 @@ def batch_dispatcher(single, tools):
         "runtime/dispatch", effect=ToolEffect.SESSION,
         input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
                       "properties": {"steps": {"type": "array", "minItems": 1, "items": step},
-                                     **({"requested_change": REQUESTED_CHANGE} if "requested_change" in fields else {}),
                                      **({"progressDelta": fields["progressDelta"]} if "progressDelta" in fields else {})}},
     )
 
@@ -338,7 +330,6 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
             if error:
                 return None, error
             return {**decoded, "correction_for_action_id": arguments["correction_for_action_id"],
-                    **({"requested_change": arguments["requested_change"]} if arguments.get("requested_change") else {}),
                     **({"reply": arguments["reply"]} if arguments.get("reply") else {})}, None
         return arguments, None
     if (not tool.server_id and "progressDelta" in arguments
@@ -380,7 +371,6 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
                 return reject("tool_not_visible", f"Transaction requires the currently unavailable writer {writer}.",
                               path=f"steps[{index}].op")
     return {"action": kind, f"{kind}_tool": name, f"{kind}_params": arguments,
-            **({"requested_change": envelope["requested_change"]} if wrapped and envelope.get("requested_change") else {}),
             **({"progressDelta": delta} if delta else {}),
             **({"checkpointChoice": checkpoint_choice} if kind == "write" and checkpoint_choice else {}),
             "reply": "" if public_assistant_messages(receipt) else receipt.get("content") or ""}, None

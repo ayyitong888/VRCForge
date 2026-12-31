@@ -783,7 +783,7 @@ def test_native_session_checkpoint_require_is_applied_to_the_next_gateway_write(
             "action": "reply", "reply": "Checkpoints are on.",
             "checkpoint_choice": {"mode": "require", "quote": require},
         }),
-        call("write", "call_tool", {"tool": "fixture_write", "requested_change": "Write the file.",
+        call("write", "call_tool", {"tool": "fixture_write",
                                     "arguments": {"projectRoot": str(project), "value": "verified"}}),
         finish,
     ])

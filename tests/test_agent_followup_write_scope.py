@@ -46,48 +46,48 @@ def test_manual_mode_local_play_after_user_input(tmp_path, answer_question):
     assert not any(a["status"] == "pending" for a in gateway.approval_transactions.list_approvals())
 
 
-@pytest.mark.parametrize("case", ["resume", "status", "complete", "edit", "old_instruction"])
-def test_new_input_does_not_resume_work_from_an_old_task_or_todo(tmp_path, case):
+@pytest.mark.parametrize("edit", [False, True])
+def test_separate_inspection_keeps_earlier_evidence_and_can_be_followed_by_a_change(tmp_path, edit):
     project = tmp_path / "UnityProject"
-    objective = "Prepare both requested changes."
-    message = "Proceed with the remaining work." if case == "resume" else "What have you finished?"
-    progress = "vrcforge_progress_replace"
-    item = {"id": "parts", "title": "Prepare both parts.",
-            "status": "completed" if case == "complete" else "in_progress"}
+    progress, read = "vrcforge_progress_replace", "vrcforge_read_text_file"
+    answer = "Only the first part is known. The second is still unverified."
     gateway, model, writes = _write_gateway_for_mode(tmp_path, [
-        call("plan", progress, {"items": [item]}),
-        {"role": "assistant", "content": "Here is the current plan."},
-        call("first", "call_tool", {
-            "tool": "fixture_write", "arguments": {"projectRoot": str(project), "value": "first"},
-            **({"requested_change": message} if case == "resume" else
-               {"requested_change": objective} if case == "old_instruction" else {}),
-        }),
-        call("second", "fixture_write", {"projectRoot": str(project), "value": "second"}),
+        call("plan", progress, {"items": [{"id": "parts", "title": "Prepare both parts.",
+             "status": "in_progress", "completionChecks": [{"tool": read, "arguments": {"path": "second"}}]}]}),
+        call("status", read, {"path": "first"}),
+        {"role": "assistant", "content": answer},
     ])
     _set_mode(gateway, "roslyn_full_auto")
     gateway.register_tool(progress, "Update progress.", "plan/preview", gateway.progress_writes.replace,
                           effect="session")
+    gateway.register_tool(read, "Read the result.", "read/debug", lambda _: {"ok": True}, write=False)
     reviews = []
     gateway.approval_transactions.auto_approval_reviewer = reviews.append
-    run(gateway, project, message=objective, clientTurnId="original", maxAgenticTurns=2)
-    source = {"source": "app_user_message", "sessionId": "native-session", "projectRoot": str(project),
-              "clientTurnId": "followup", "message": message}
-    if case == "edit":
+    run(gateway, project, message="Prepare both parts.", clientTurnId="original", maxAgenticTurns=1)
+    session = "native-session"
+    earlier = gateway.runtime_sessions.pending_task(session, str(project))
+    todo = gateway.progress.model_context(session, str(project))["activeTodo"]
+    assert earlier.get("taskId") and todo[0]["completionChecks"]
+    source = {"source": "app_user_message", "sessionId": session, "projectRoot": str(project),
+              "clientTurnId": "followup", "message": "What have you finished?"}
+    if edit:
         source["replacesClientTurnId"] = "original"
-    result = run(gateway, project, message=message, clientTurnId="followup", maxAgenticTurns=2,
+    result = run(gateway, project, message=source["message"], clientTurnId="followup", maxAgenticTurns=2,
                  _humanUserMessageSource=source)
-    assert not reviews
+    assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == answer
+    assert not writes and len(model.requests) == 3
+    assert gateway.progress.model_context(session, str(project))["activeTodo"] == todo
+    assert "Prepare both parts." in str(model.requests[-1]["messages"])
+    assert not result["plan"].get("todoCompletionAdvisory")
+    model.replies = iter([
+        call("first", "call_tool", {
+            "tool": "fixture_write", "arguments": {"projectRoot": str(project), "value": "first"}}),
+        call("second", "fixture_write", {"projectRoot": str(project), "value": "second"}),
+    ])
+    run(gateway, project, message="Apply these two changes.", clientTurnId="modify", maxAgenticTurns=2)
+    assert [args["value"] for args in writes] == ["first", "second"]
+    assert not reviews and len(model.requests) == 5
     assert not any(row["status"] == "pending" for row in gateway.approval_transactions.list_approvals())
-    assert "requested_change" in str(model.requests[2]["messages"])
-    if case == "resume":
-        assert [args["value"] for args in writes] == ["first", "second"]
-        assert len(model.requests) == 4
-    else:
-        assert result["write"]["status"] == "not_executed"
-        assert result["plan"]["nextStep"] == "await_user_instruction"
-        assert result["plan"]["summary"] == result["write"]["reason"]
-        assert len(model.requests) == 3
-        assert not writes
 
 
 def _curve(project, key, clip, value):

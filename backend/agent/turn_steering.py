@@ -8,14 +8,6 @@ from backend.common.values import ensure_dict, ensure_list
 from backend.context import attachments as runtime_attachments
 
 
-TASK_ENTRY = (
-    "New user turn. Past actions and unfinished items are evidence, not a request to continue. "
-    "Inspect or answer questions without starting edits. If the latest user input requests a change, "
-    "quote the part requesting it verbatim in requested_change on your first task action (including a TODO update). "
-    "Put it alongside tool, steps or action. Continue that task without repeating it."
-)
-
-
 def assignment_scope(continuation_context, pending_task, task_loop, replacement):
     request = continuation_context.get("currentWriteRequest")
     objective = task_loop.objective if replacement else (

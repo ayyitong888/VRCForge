@@ -12,12 +12,11 @@ def _write(tmp_path, key, value):
     return call(key, "fixture_write", {"projectRoot": str(tmp_path / "UnityProject"), "value": value})
 
 
-@pytest.mark.parametrize("mode", ["roslyn_full_auto", "auto"])
-def test_followup_reviews_current_request_and_preserves_original_result(tmp_path, mode):
+def test_auto_followup_reviews_current_request_and_preserves_original_result(tmp_path):
     gateway, model, invoked = _write_gateway_for_mode(tmp_path, [
         _write(tmp_path, "first", "final"), finish, _write(tmp_path, "unrequested", "replacement"), finish,
     ])
-    _set_mode(gateway, mode)
+    _set_mode(gateway, "auto")
     service = gateway.approval_transactions
     service.auto_approval_reviewer = lambda _: "allow_auto"
     project = tmp_path / "UnityProject"
@@ -35,30 +34,31 @@ def test_followup_reviews_current_request_and_preserves_original_result(tmp_path
     result = run(gateway, project, message=status_request, clientTurnId="second")
     assert [entry["value"] for entry in invoked] == ["final"]
     assert (project / "after.txt").read_text() == "final"
-    if mode == "roslyn_full_auto":
-        assert result["write"]["status"] == "not_executed"
-        assert not any(row["status"] == "pending" for row in service.list_approvals())
-        assert not reviews and len(model.requests) == 3
-    else:
-        assert result["write"]["status"] == "awaiting_approval"
-        assert result["write"]["reason"] == "A status inquiry does not authorize a replacement."
-        assert len(reviews) == 1 and reviews[0]["userObjective"] == status_request
-        assert reviews[0]["arguments"]["value"] == "replacement"
-        assert "Make the final version" not in json.dumps(reviews[0])
+    assert result["write"]["status"] == "awaiting_approval"
+    assert result["write"]["reason"] == "A status inquiry does not authorize a replacement."
+    assert len(reviews) == 1 and reviews[0]["userObjective"] == status_request
+    assert reviews[0]["arguments"]["value"] == "replacement"
+    assert "Make the final version" not in json.dumps(reviews[0])
 
 
-def test_followup_does_not_dispatch_a_previous_group_without_a_new_task(tmp_path):
+def test_replacement_during_planning_drops_the_entire_stale_group(tmp_path):
     from tests.test_native_multi_call_admission import _receipt
+
+    def old_proposals(_):
+        gateway.runtime_sessions.submit_steer(session_id="native-session", target_client_turn_id="next",
+                                              input_id="change", message="Keep the current version.")
+        return _receipt(_write(tmp_path, "one", "chosen"), _write(tmp_path, "two", "other"))
+
     gateway, model, invoked = _write_gateway_for_mode(tmp_path, [
-        _receipt(_write(tmp_path, "one", "chosen"), _write(tmp_path, "two", "other")), finish,
+        old_proposals, {"role": "assistant", "content": "Kept the current version."},
     ])
     _set_mode(gateway, "roslyn_full_auto")
     reviewed = []
     gateway.approval_transactions.auto_approval_reviewer = reviewed.append
-    response = run(gateway, tmp_path / "UnityProject", message="Keep the selected variant", clientTurnId="next",
+    response = run(gateway, tmp_path / "UnityProject", message="Apply the alternatives", clientTurnId="next",
                    history=[{"role": "user", "text": "Compare alternatives", "messageId": "previous"}])
     assert not reviewed and not invoked
-    assert response["write"]["status"] == "not_executed" and len(model.requests) == 1
+    assert response["consumedSteerInputIds"] == ["change"] and len(model.requests) == 2
     assert not gateway.approval_transactions.list_approvals()
 
 
@@ -94,19 +94,22 @@ def test_full_mode_has_no_review_for_fresh_work_or_read_only_followup(tmp_path):
     assert [row["value"] for row in invoked] == ["base", "final"]
     assert reviewed == []
 
-
 def test_no_reviewer_cannot_reuse_old_approval_or_direct_wrapper(tmp_path):
-    gateway, _, invoked = _write_gateway_for_mode(tmp_path, [
-        _write(tmp_path, "original", "base"), finish, _write(tmp_path, "reproposed", "base"), finish,
+    gateway, model, invoked = _write_gateway_for_mode(tmp_path, [
+        _write(tmp_path, "original", "base"), finish,
+        {"role": "assistant", "content": "The verified result is base."},
     ])
     _set_mode(gateway, "roslyn_full_auto")
     service = gateway.approval_transactions
     service.auto_approval_reviewer = None
     project = tmp_path / "UnityProject"
-    run(gateway, project, message="Apply the base", clientTurnId="start")
+    first = run(gateway, project, message="Apply the base", clientTurnId="start")
     previous = service.list_approvals()[0]
     second = run(gateway, project, message="How did that go?", clientTurnId="next")
-    assert second["write"]["status"] == "not_executed"
+    assert first["task"]["taskId"] != second["task"]["taskId"]
+    assert second["task"]["objective"] == "How did that go?"
+    assert not second["task"]["requirements"] and not second["task"]["actions"]
+    assert len(model.requests) == 3 and "write" not in second
     assert "approval_id" not in second and len(invoked) == 1
     assert previous["id"] in {row["id"] for row in service.list_approvals()}
     assert not any(row["status"] == "pending" for row in service.list_approvals())
@@ -167,19 +170,17 @@ def test_shell_drops_in_flight_review_when_permission_changes(tmp_path, decision
     assert not owner.processes and not gateway.approval_transactions.list_approvals()
 
 
-def test_full_mode_inspection_cannot_start_a_shell_write(tmp_path):
+def test_full_mode_shell_change_after_inspection_uses_current_task(tmp_path):
     from tests.test_agent_shell_service import AgentGateway, FakeProcessOwner
-    from backend.approval.review import ShellAutoReview
     owner = FakeProcessOwner()
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", shell_process_ports=owner.ports())
     _set_mode(gateway, "roslyn_full_auto")
     reviewed = []
-    gateway.shell.bind_auto_reviewer(lambda evidence: reviewed.append(evidence) or ShellAutoReview("deny", "Outside scope."))
+    gateway.shell.bind_auto_reviewer(reviewed.append)
     result = gateway.shell.execute({"command": "Set-Content note.txt hello", "cwd": str(tmp_path)},
-        task_context={"_inspectOnly": True, "objective": "Write a file",
-                      "currentWriteRequest": {"text": "Which file did you write?"}})
-    assert not reviewed
-    assert not owner.processes and result["status"] in {"rejected", "denied", "not_executed"}
+        task_context={"objective": "Write the file.", "currentWriteRequest": {"text": "Write it now."}})
+    assert not reviewed and len(owner.processes) == 1
+    assert result["status"] != "pending_approval"
 
 
 def test_auto_owned_answer_limits_following_candidate_to_current_choice(tmp_path):

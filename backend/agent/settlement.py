@@ -300,7 +300,6 @@ def select_terminal_plan(
         or last_plan.get("reason") in {"tool_poll_timeout", "tool_observation_unavailable"}
         or str(last_plan.get("nextStep") or "") in {
             "plan_mode_blocked",
-            "await_user_instruction",
             "cancelled",
             "paused",
             "context_compaction_required",
@@ -564,7 +563,7 @@ class SettledTurn:
     def record(
         self, *, state, runs, audit, memory_access, task_loop: AgentTaskLoop, params,
         delegated_wait, user_action_wait, consumed_steer_input_ids,
-        child_read_only, usage_reconciliation, cancellation_reason, assignment_objective="",
+        child_read_only, usage_reconciliation, cancellation_reason, assignment_objective="", prior_task=None,
     ) -> dict[str, Any]:
         if self.top_plan.get("nextStep") == "cancelled":
             self = replace(self, message="", attachments=[], vision_payload=None, observe={},
@@ -578,17 +577,9 @@ class SettledTurn:
         )
         params["_runtimeTurnRecorded"] = True
 
-        # A delivered reply can still report unfinished work.
-        obligations = task_loop.pending_obligations()
-        receipts = task_loop.pending_receipts()
-        if self.top_plan.get("nextStep") == "done":
-            reported = ensure_dict(self.top_plan.get("task")).get("unconfirmedActions", {})
-            receipts = [a for a in receipts if a["actionId"] not in reported]
-        paused = self.top_plan.get("nextStep") in {"paused", "context_compaction_required"}
         state.set_pending_obligations(
-            self.session_id, obligations, project_root=self.project_root, receipts=receipts,
-            task_id=task_loop.task_id if obligations or receipts or paused or assignment_objective else "",
-            objective=assignment_objective,
+            self.session_id, project_root=self.project_root,
+            **task_loop.pending_task(self.top_plan, assignment_objective, prior_task),
         )
 
         audit.append(

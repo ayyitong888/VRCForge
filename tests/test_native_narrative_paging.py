@@ -13,6 +13,49 @@ def _quotes(prompt):
     return json.loads(prompt.split("\nTASK_INPUTS=", 1)[1].split("\nPRIOR_HANDOFF=", 1)[0])
 
 
+def test_native_handoff_orders_recent_inputs_and_keeps_source_links():
+    prompts = []
+    latest = "进度到哪了？"
+    request = "整理季度报告的关键变化，并给出一页摘要。"
+    prior = "助手建议把收入变化改成季度表格。"
+    result = compact_context(
+        [{"role": "assistant", "text": MODEL_HANDOFF_PREFIX + prior}],
+        handoff=True,
+        native_narrative=True,
+        prior_handoff=prior,
+        task_inputs=[
+            {
+                "id": "goal-message",
+                "source": "user",
+                "text": request,
+                "recordIndex": 40,
+            },
+            {
+                "id": "status-message",
+                "source": "user",
+                "text": latest,
+                "previousReply": "assistant-status-reply",
+                "latestUser": True,
+                "recordIndex": 42,
+            },
+        ],
+        summarizer=lambda prompt: prompts.append(prompt) or "handoff captured",
+    )
+
+    assert result["ok"] and len(prompts) == 1
+    prompt = prompts[0]
+    sources = json.loads(prompt.split("\nUSER_SOURCES=", 1)[1].split("\nTASK_INPUTS=", 1)[0])
+    task_inputs = json.loads(prompt.split("\nTASK_INPUTS=", 1)[1].split("\nPRIOR_HANDOFF=", 1)[0])
+    redacted_entries = json.loads(prompt.split("\nREDACTED_ENTRIES=", 1)[1])
+
+    assert [row["messageId"] for row in sources] == ["status-message", "goal-message"]
+    assert sources[0]["latestUser"] is True
+    assert sources[0]["previousReply"] == "assistant-status-reply"
+    assert [row["quoteIndex"] for row in sources] == [0, 1]
+    assert task_inputs == [latest, request]
+    assert any(row["role"] == "assistant" and prior in row["text"] for row in redacted_entries)
+
+
 class _NarrativeCompactor:
     def __init__(self, prose):
         self.prose = prose

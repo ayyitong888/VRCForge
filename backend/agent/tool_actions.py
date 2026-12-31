@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 
-from backend.agent import todo_gate_hooks
 from backend.agent.child_results import PENDING_READ
 from backend.diagnostics.dispatch_timing import tool_interval
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
@@ -42,23 +41,6 @@ GENERAL_READ_TOOLS = frozenset(
         "vrcforge_search_text",
     }
 )
-
-
-def starts_task_action(name, arguments, tool, desktop):
-    """Use the runtime effect, including mixed read/input tools and durable session edits."""
-    if name == "vrcforge_agent_desktop_action":
-        return desktop.desktop_action_is_interactive(ensure_dict(arguments.get("params")))
-    if name == "vrcforge_browser":
-        return arguments.get("operation") == "click"
-    if name in todo_gate_hooks.PROGRESS_MUTATIONS or name in SUB_AGENT_TASK_TOOLS:
-        return True
-    if name in {"vrcforge_create_goal", "vrcforge_update_goal"}:
-        return True
-    if tool is None:
-        return False
-    return tool.effective_effect is ToolEffect.WRITE or (
-        name in CONVERSATION_TOOL_NAMES and tool.effective_effect is ToolEffect.SESSION
-    )
 
 
 def bind_action_arguments(action_kind: str, planned_tool: str, arguments: dict[str, Any], *, project_root, is_child, write_input_schema) -> dict[str, Any]:

@@ -39,8 +39,7 @@ def setup_group(group, monkeypatch, mode, *, propose=None, **options):
 
 @pytest.mark.parametrize("mode", ["auto", "roslyn_full_auto"])
 def test_mixed_batch_reaches_one_protected_group(group, monkeypatch, mode):
-    options = {"requested_change": "Create both materials as proposed."} if mode == "roslyn_full_auto" else {}
-    gateway, model = setup_group(group, monkeypatch, mode, **options)
+    gateway, model = setup_group(group, monkeypatch, mode)
     result = run(gateway, group["project"], message="Create both materials as proposed.",
                  history=[{"role": "user", "content": "Check the material targets."}], maxAgenticTurns=2)
     assert len(group["apply"]) == 1, (str(result)[-500:], str(batch_result(model))[:950])
@@ -60,8 +59,8 @@ def test_mixed_batch_reaches_one_protected_group(group, monkeypatch, mode):
     assert not content["batch"]["notExecuted"]
 
 
-@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
-def test_unselected_group_preserves_read_receipt_and_unexecuted_writers(group, monkeypatch, mode):
+@pytest.mark.parametrize("mode", ["approval", "auto"])
+def test_rejected_group_preserves_read_receipt_and_unexecuted_writers(group, monkeypatch, mode):
     from tests.test_native_runtime_continuations import _binding
 
     if mode == "auto":
@@ -73,19 +72,15 @@ def test_unselected_group_preserves_read_receipt_and_unexecuted_writers(group, m
     assert len(group["review"]) == int(mode == "auto")
     assert len(model.requests) == 1, str(batch_result(model))[:1000]
     approvals = group["owner"]._ports.state.approvals
-    if mode == "roslyn_full_auto":
-        assert result["plan"]["nextStep"] == "await_user_instruction"
-        assert not approvals and not group["preview"]
-    else:
-        pending, = approvals.values()
-        assert pending["targetTool"] == NAME
-        assert [row["id"] for row in pending["taskContext"]["_batchWrites"]] == ["x", "y"]
-        assert pending["taskContext"]["_batchReadReceipts"][0]["stepId"] == "source"
-        group["owner"].reject(pending["id"])
-        gateway.continuations.resume_runtime_task_after_approval(
-            pending, {"status": "rejected", "taskCompletion": {
-                "status": "failed", "outcome": {"status": "failed", "summary": "rejected"}}}, rejected=True,
-        )
+    pending, = approvals.values()
+    assert pending["targetTool"] == NAME
+    assert [row["id"] for row in pending["taskContext"]["_batchWrites"]] == ["x", "y"]
+    assert pending["taskContext"]["_batchReadReceipts"][0]["stepId"] == "source"
+    group["owner"].reject(pending["id"])
+    gateway.continuations.resume_runtime_task_after_approval(
+        pending, {"status": "rejected", "taskCompletion": {
+            "status": "failed", "outcome": {"status": "failed", "summary": "rejected"}}}, rejected=True,
+    )
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(group["project"]))
     receipt = json.loads(next(m["content"] for m in snapshot["messages"] if m.get("tool_call_id") == "group"))
     assert "batch" in receipt, receipt
@@ -211,7 +206,7 @@ def test_explicit_operation_requires_each_live_endpoint_even_for_a_deferred_outp
               "material": {"$from": "paint", "pointer": "/material"}}},
          ]}},
     ]
-    parsed, _, _ = parse_batch(json.dumps({"steps": steps}), tools, None)
+    parsed, _ = parse_batch(json.dumps({"steps": steps}), tools, None)
     action, original = write_group(parsed, tools, None, {}, root)
     assert action["write_params"]["steps"][1]["args"]["material"] == {"$ref": "paint.material"}
     assert [item["id"] for item in original] == ["paint", "apply"]
@@ -251,7 +246,8 @@ def test_interruption_before_a_write_group_never_opens_the_transaction(group, mo
         return {"path": "Assets/x.mat"}
 
     gateway._tools["vrcforge_read_text_file"].handler = interrupt
-    run(gateway, group["project"], message="Create both materials.", maxAgenticTurns=2)
+    run(gateway, group["project"], message="Create both materials.", maxAgenticTurns=2,
+        history=[{"role": "user", "content": "Review the two variants."}])
     assert not any(group[key] for key in ("apply", "checkpoint", "review", "preview"))
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(group["project"]))
     assert not gateway.runtime_sessions._native_pending(snapshot)

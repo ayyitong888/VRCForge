@@ -94,18 +94,11 @@ def project_legacy_visual_feedback(item: dict[str, Any]) -> None:
     item["rejectedVisualActionIds"] = sorted(rejected)
 
 
-def instruction_source(quote, inputs):
+def _quote_source(quote, inputs):
     if isinstance(quote, str) and quote.strip() and len(quote) <= 600:
         for input_id, text in inputs:
             if input_id and quote in text:
                 return {"inputId": input_id, "quote": redact_credential_text(quote)}
-    return None
-
-
-def _quote_source(quote, inputs):
-    source = instruction_source(quote, inputs)
-    if source:
-        return source
     raise AgentGatewayError("Cite up to 600 verbatim characters from the user's instruction.", status_code=400)
 
 

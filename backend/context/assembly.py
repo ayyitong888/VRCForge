@@ -844,7 +844,7 @@ def complete_runtime_context_parts(inputs, observe: dict[str, object], *,
         delegated vision analysis) belong to the current turn. The
         combined legacy text joins turn lines first, preserving order.
         """
-    turn_lines: list[str] = [observe["taskEntry"]] if observe.get("taskEntry") else []
+    turn_lines = context_instructions.turn_origin_lines(observe)
     lines = turn_lines
     attachment_lines = observations.runtime_attachment_context_lines((observe.get("turn") or {}).get("attachments"))
     if attachment_lines:

@@ -98,9 +98,9 @@ def test_native_narrative_carries_unresolved_candidate_facts_into_each_page():
         notes = json.loads(prompt.split("\nPRIOR_HANDOFF=", 1)[1].split("\nPENDING_WRITES=", 1)[0])
         assert "Blue Orbit" in notes
         assert "historical-scan-receipt" not in notes
-        assert "List each by its exact name under pending confirmation or unfinished scope." in prompt
-        assert "only when the user's explicit words authorize dropping or deferring" in prompt
-        assert "a generic continuation request, or selecting the first item does not dismiss" in prompt
+        assert "Keep each explicitly requested unresolved outcome" in prompt
+        assert "Do not turn it into a user request, a selected method, or an accepted decision." in prompt
+        assert "A generic continuation request does not choose an assistant-proposed option." in prompt
         if index == 0:
             assert "unresolved" in notes
             assert "Disused material scan details" not in notes

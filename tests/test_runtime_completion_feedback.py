@@ -57,13 +57,54 @@ def test_ordinary_finals_follow_the_current_checklist_across_a_pause(tmp_path):
             {"id": pending["progressId"], "title": pending["title"], "status": "completed"}]}),
         {"role": "assistant", "content": "Compared."},
     ])
-    second = run(gateway, tmp_path, clientTurnId="followup", message="Continue the comparison.")
+    # Resume the suspended invocation. A separate app message has its own reply boundary.
+    second = gateway.turns.run_turn({"message": "Continue the comparison.", "sessionId": "native-session",
+                                    "clientTurnId": "followup", "projectRoot": str(tmp_path)})
     assert first["task"]["taskId"] == second["task"]["taskId"]
     assert [item["path"] for item in reads] == ["first.txt", "second.txt"]
     assert second["plan"]["reply"] == "Compared."
     assert second["plan"]["nextStep"] == "done"
     assert "Compare both files" in str(_feedback(model.requests[7]))
     assert "A progress report." not in str(second["plan"].get("publicMessages"))
+
+
+def test_user_can_resume_a_paused_comparison_after_an_independent_question(tmp_path):
+    from tests.test_native_permission_modes import _set_mode
+
+    answer = "Only the first file has been read."
+    second_path = str(tmp_path / "second.txt")
+    gateway, model, reads = _checklist_gateway(tmp_path, [
+        call("open", "vrcforge_progress_create", {"title": "Compare both files"}),
+        call("first", READER, {"path": "first.txt"}),
+        call("lookup", READER, {"path": "notes.txt"}),
+        {"role": "assistant", "content": answer},
+    ])
+    _set_mode(gateway, "roslyn_full_auto")
+    run(gateway, tmp_path, message="Compare two files.", maxAgenticTurns=2)
+    prior = gateway.runtime_sessions.pending_task("native-session", str(tmp_path))
+    item, = gateway.progress.model_context("native-session", str(tmp_path))["activeTodo"]
+    gateway.goal.create_agent_goal({
+        "chatId": "chat", "sessionId": "native-session", "projectRoot": str(tmp_path),
+        "title": item["title"], "sourceMessageId": "original",
+        "acceptanceChecks": [{"kind": "readback", "tool": READER, "arguments": {"path": second_path},
+                              "result": {"text": "fixture-body"}}],
+    })
+    status = run(gateway, tmp_path, chatId="chat", clientTurnId="query", message="How far did you get?")
+    assert status["plan"]["reply"] == answer and len(model.requests) == 4
+    assert gateway.runtime_sessions.pending_task("native-session", str(tmp_path)) == prior
+    assert not _feedback(model.requests[-1])
+    model.replies = iter([
+        call("second", READER, {"path": second_path}),
+        call("complete", "vrcforge_progress_replace", {"items": [
+            {"id": item["progressId"], "title": item["title"], "status": "completed"}]}),
+        {"role": "assistant", "content": "Compared."},
+    ])
+    resumed = run(gateway, tmp_path, chatId="chat", clientTurnId="resume", message="Continue the comparison.")
+    assert resumed["plan"]["reply"] == "Compared." and len(model.requests) == 7
+    assert [row["path"] for row in reads] == ["first.txt", "notes.txt", second_path]
+    assert not gateway.runtime_sessions.pending_task("native-session", str(tmp_path))
+    completed, = gateway.progress.model_context("native-session", str(tmp_path))["activeTodo"]
+    assert completed["status"] == "completed" and completed["instanceId"] == item["instanceId"]
 
 
 def test_corrections_count_stalls_and_allow_a_shrinking_checklist(tmp_path):
@@ -289,9 +330,11 @@ def test_new_question_with_its_own_readback_can_answer_and_keep_previous_shell_o
     assert len(model.requests) == 2 and len(invoked) == 1
     assert response["plan"]["reply"] == "Checked" and response["plan"]["nextStep"] == "done"
     assert gateway.runtime_runs.list_runs(client_turn_id="native-turn")["runs"][0]["status"] == "completed"
-    assert response["task"]["status"] != "completed"
-    previous, = gateway.runtime_sessions.pending_task("native-session", str(tmp_path))["obligations"]
-    assert previous["actionId"] == "earlier"
+    assert response["task"]["taskId"] != "prior" and not response["task"]["requirements"]
+    pending = gateway.runtime_sessions.pending_task("native-session", str(tmp_path))
+    assert pending["taskId"] == "prior"
+    previous, = pending["obligations"]
+    assert previous["actionId"] == "earlier" and previous["generation"] == 0
 
 
 def test_verified_goal_does_not_convert_an_optional_shell_exit_into_an_obligation(tmp_path, monkeypatch):

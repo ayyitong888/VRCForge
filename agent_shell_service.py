@@ -558,10 +558,6 @@ class AgentShellService:
                     }
                 return response
             mode = self._ports.approvals.execution_mode()
-            if mode == "roslyn_full_auto" and (task_context or {}).get("_inspectOnly") and not classification["readOnly"]:
-                return {"ok": False, "status": "not_executed", "classification": classification,
-                        "error": "The current turn has not started a change. Only inspection is active.",
-                        "toolRoutingStarted": False, "mutationStarted": False, "committed": False}
             if task_context is not None and mode == "auto":
                 params = dict(params)
                 environment_overrides = self._environment_overrides(params)

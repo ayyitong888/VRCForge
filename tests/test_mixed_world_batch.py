@@ -101,7 +101,7 @@ def test_world_renderer_material_slot_and_scene_save_use_generic_batch(group, mo
     ]
     # The ordinary read is ordered after the committed write group without business-name routing.
     change = "Create and bind the material, save the scene, then inspect the slot."
-    model.replies = iter([batch(*steps, requested_change=change), finish])
+    model.replies = iter([batch(*steps), finish])
     result = run(gateway, group["project"], message=change,
                  history=[{"role": "user", "content": "Use the active World scene."}], maxAgenticTurns=2)
     assert "error" not in result, result

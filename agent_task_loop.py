@@ -2553,9 +2553,8 @@ class AgentTaskLoop:
             for action in candidates
         )
 
-    def has_unmet_requirements(self, *, include_inherited=True) -> bool:
-        return any(not self._requirement_matched(item) for key, item in self._requirements.items()
-                   if include_inherited or key not in self._inherited_obligations)
+    def has_unmet_requirements(self) -> bool:
+        return any(not self._requirement_matched(item) for item in self._requirements.values())
 
     @staticmethod
     def _finished_without_commit(action):
@@ -2609,6 +2608,28 @@ class AgentTaskLoop:
             self.require_action(kind=item["kind"], tool=item["tool"], action_id=item.get("actionId", ""),
                                 verification_profile=item.get("verificationProfile", ""),
                                 inherited=True, generation=item.get("generation", 0), target=item.get("target"))
+
+    def pending_task(self, plan, objective, prior_task):
+        """Keep the owner of unresolved work separate from the turn reporting on it."""
+        receipts = self.pending_receipts()
+        obligations = self.pending_obligations()
+        end = plan.get("nextStep")
+        if end == "done":
+            reported = (plan.get("task") or {}).get("unconfirmedActions", {})
+            receipts = [item for item in receipts if item["actionId"] not in reported]
+        elif end == "cancelled":
+            objective = ""
+            if not receipts:
+                obligations = []
+        task_id = self.task_id
+        paused = end in {"paused", "context_compaction_required"}
+        if prior_task and not (obligations or receipts or paused) and end != "cancelled":
+            # Matching evidence may settle prior work without importing it as a new instruction.
+            obligations = [item for item in prior_task.get("obligations", ()) if not self._requirement_matched(item)]
+            if obligations and not objective:
+                task_id = prior_task.get("taskId", "")
+        return {"task_id": task_id if obligations or receipts or objective or paused else "",
+                "obligations": obligations, "receipts": receipts, "objective": objective}
 
     def pending_obligations(self) -> list[dict[str, Any]]:
         """Carry unmet requirements with their original identity, without replaying history."""
@@ -2932,7 +2953,7 @@ class AgentTaskLoop:
     def unconfirmed_actions(self):
         return unconfirmed.unconfirmed_actions(self._actions.values(), self._restored_actions)
 
-    def gate_terminal(self, plan: Mapping[str, Any], *, standalone_answer=False) -> dict[str, Any]:
+    def gate_terminal(self, plan: Mapping[str, Any]) -> dict[str, Any]:
         gated = dict(plan)
         next_step = _status(gated.get("nextStep"))
         if next_step in _TERMINAL_BYPASS_STEPS:
@@ -3033,10 +3054,8 @@ class AgentTaskLoop:
             any(action.get("status") == "failed" for action in actions)
             and not self.completed_action_ids()
         )
-        if reports_failure or only_failed_evidence or self.has_unmet_requirements(include_inherited=not standalone_answer):
+        if reports_failure or only_failed_evidence or self.has_unmet_requirements():
             gated["task"] = self.snapshot("failed")
-        elif standalone_answer and self.has_unmet_requirements():
-            gated["task"] = self.snapshot("planning")
         else:
             gated["task"] = self.snapshot("completed" if self._actions else "")
         unconfirmed.attach_report(gated, reported)

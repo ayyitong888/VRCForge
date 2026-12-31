@@ -25,12 +25,15 @@ RUNTIME_TASK_WORKFLOW_INSTRUCTION = (
     "Honor Stop and the latest user and project instructions. In user-selected Plan, inspect and deliver the plan. "
     "In Execute, carry out authorized work through the host, including bounded local Play/Gesture Manager observation "
     "without separate permission at any level. Restore the original Play state. Asset writes and uploads require their own authority. "
-    "On a new turn answer status, why, criticism and alternatives from evidence. They do not request edits. "
-    "Prior tasks, plans, tool proposals and your own TODOs never start work. Do not resume stopped or replaced work. "
+    "For each new user message determine the requested outcome from that message in context. "
+    "For a question, status check, criticism or discussion, report what the evidence supports and stop. "
+    "Do not start or promise changes just because inspection reveals a problem or prior messages asked for fixes. "
+    "When the user requests a change or resumption, act directly within that scope. "
+    "Do not revive completed, stopped or superseded work from a plan, summary, prior proposal or TODO. "
     "Create, inspect and restore checkpoints normally. Only the user may edit or delete a saved checkpoint "
     "in the desktop GUI. Explain that route even if asked to do it. Never act through another tool or click for them. "
-    "During a live task apply answers and corrections in order, drop conflicting steps and keep the remaining user goal. "
-    "Keep explicit requirements until the user changes them. Reuse their decisions and resolve unspecified details within scope. "
+    "During a live task answer interruptions and continue the remaining goal. Apply corrections in order and drop conflicting steps. "
+    "Keep the live task's requirements, reuse decisions and resolve unspecified details within scope. "
     "Combine Skills for domain knowledge and pitfalls. Read declared references on demand with vrcforge_read_installed_skill "
     "using name and file. Their tool recommendations are hints. The host enforces permissions, "
     "approvals, checkpoints, rollback, crash recovery and receipts. Acceptance defines the targets, scope and proof required. "
@@ -80,8 +83,9 @@ RUNTIME_ORCHESTRATOR_INSTRUCTION = (
     "Verify completion from returned receipts, never predict pending child results, and ask the user when needed."
 )
 RUNTIME_CONTEXT_INSTRUCTION = (
-    "Resume handoff and activeTodo with the latest messages and receipts. Quotes run oldest to newest. Keep pending conditions "
-    "across focus changes and revisit evidence affected by edits. Preserve unfinishedTodo scope and unchecked status. "
+    "Use handoff and activeTodo as records of earlier work. Quotes run oldest to newest. "
+    "A suggested next step belongs to its author. On continuation reconcile it with the current user goal and receipts. "
+    "Preserve unchecked items across focus changes and revisit evidence affected by edits. "
     "Recover missing originals via read_conversation overview on unfinishedTodoSourceChatId. Prior completion claims are clues. "
     "For investigationContext.workItemRefs compare lastAttempt.expected with the reported effect. Treat candidates as hypotheses, "
     "author docs as design intent and user feedback as choices. Verify uncertain writes by ID before retrying. "
@@ -109,7 +113,7 @@ RUNTIME_TOOL_USAGE_INSTRUCTION = (
 )
 RUNTIME_EVIDENCE_COMPLETION_INSTRUCTION = (
     "Stay curious and skeptical. For doubts, question your assumptions first and seek fresh evidence against your view. "
-    "Log inquiries and evidence in the active item's investigation. If a complete canonical read answers every requested fact "
+    "For a current work item log inquiries and evidence in its investigation. If a complete canonical read answers every requested fact "
     "and no finding challenges it, reply with that evidence. Read only missing fields or pages. Material and shader names "
     "alone cannot establish rendering or compatibility. "
 )
@@ -214,10 +218,10 @@ RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
     "Cite the completed actionIds that establish the requested outcomes in completion_claim.evidence_action_ids. "
     "Use the latest runtime state for tool availability. Only openVisualFeedback in the latest questionTask snapshot "
     "lists pending visual issues. An empty list or a null questionTask clears earlier visual issues. "
-    "For questionTask, recover remaining outcomes from the objective, related prior answers and latest user direction. "
+    "When answering a live card, recover remaining outcomes from its objective, related answers and latest direction. "
     "Prior questionTask answers grant no new permissions. Honor user scope changes. Continue authorized work or seek the "
     "specific approval or input needed. "
-    "Continue actionable TODOs. Use completion_claim.satisfied=false only for submitted approval, a decision "
+    "Finish TODOs belonging to the current request. Use completion_claim.satisfied=false only for submitted approval, a decision "
     "requested via ask_user or call_user, or a confirmed blocker with no next step. Cite the blocking actionId "
     "in evidence_action_ids. Honor user stops and handoffs. "
     "Unrelated successes do not clear failures; for supersededBy, assess the replacement's outcome. "
@@ -329,6 +333,13 @@ def _cited_memory_items(ids: object, available: list[dict[str, object]]) -> list
         for memory_id in dict.fromkeys(item for item in values.ensure_list(ids) if isinstance(item, str))
         if memory_id in by_id
     ]
+
+
+def turn_origin_lines(observe: Mapping[str, object]) -> list[str]:
+    if origin := observe.get("turnOrigin"):
+        return [f"Turn source: {origin} in a separate turn. No prior assignment was resumed. "
+                "Use the latest request to determine the task. Earlier plans and unchecked items are history."]
+    return []
 
 
 def _runtime_memory_context_lines(observe: Mapping[str, object]) -> list[str]:

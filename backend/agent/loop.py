@@ -68,7 +68,6 @@ from backend.compaction import budget as compaction_budget
 from backend.tools import schemas as planner_schemas
 from backend.desktop import shell as desktop_shell
 from backend.tasks import questions as question_tasks
-from backend.tasks.todo_progress_state import instruction_source
 from agent_question_service import AgentQuestionServiceError
 from agent_runtime_session_state import latest_handoff_graph
 from agent_runtime_input import (
@@ -372,7 +371,11 @@ def run_turn_body(
         session_id=session_id,
     )
     restored_absent_paths = checkpoint_restore_absence_paths(ensure_dict(task_continuation))
+    # An app message starts its own turn. Answers, steers and runtime continuations
+    # already have an owner. Keep any unsettled operation with its original owner.
+    separate_input = input_source.is_human and not is_child and task_continuation is None
     pending_task = {}
+    prior_task = {}
     if continuation_context and continuation_completion:
         task_loop = AgentTaskLoop.from_approval_context(
             {**continuation_context, "priorActions": _restored_actions(
@@ -383,6 +386,12 @@ def run_turn_body(
         )
     else:
         pending_task = self._runtime_session_state.pending_task(session_id, project_root)
+        if separate_input and not pending_task.get("receipts"):
+            # A paused checklist keeps its owner for a later answer or resumption.
+            # Its unfinished actions are evidence, not this new message's requirements.
+            prior_task, pending_task = pending_task, {}
+            if prior_task.get("objective") and not replacement:
+                pending_task = {"taskId": prior_task["taskId"], "objective": prior_task["objective"]}
         task_loop = AgentTaskLoop(
             message, task_id="" if replacement else pending_task.get("taskId", ""),
             exposure_layer=EXPOSURE_LAYER_PLANNING if child_read_only or plan_mode or orchestrator else EXPOSURE_LAYER_EXECUTION,
@@ -607,14 +616,12 @@ def run_turn_body(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         )
 
-    def standalone_answer():
-        return (native_binding and authenticated_app_input and input_source.is_human and not is_child
-                and task_continuation is None and not required_memory_tool
-                and all(step.get("kind") == "skill" for step in steps))
+    has_history = bool(replacement or history or native_turn.has_prior_context or prior_task or pending_task or visual_feedback)
+    separate_followup = separate_input and has_history
 
     def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
         task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes)
-        return task_loop.gate_terminal(plan, standalone_answer=standalone_answer())
+        return task_loop.gate_terminal(plan)
 
     native_incomplete_reply_continuations = 0
     native_incomplete_reply_limit = 2
@@ -643,12 +650,14 @@ def run_turn_body(
         continuation_context.get("acceptanceGoalId") == current_acceptance_goal_id else ""
     )
 
+    # A session goal still receives matching evidence. Its open checks belong to
+    # its own delivery, not to an independent follow-up in the same chat.
+    completion_goal_id = "" if separate_followup else acceptance_goal_id
+
     def runtime_approval_seed(**kwargs: Any) -> dict[str, Any]:
         kwargs.setdefault("usage_parent_turn_id", turn_id)
         seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
         seed["clientTurnId"] = client_turn_id
-        if new_user_turn and kwargs.get("requested_kind") == "shell":
-            seed["_inspectOnly"] = True
         if current_request:
             seed["currentWriteRequest"] = todo_gate_hooks.current_write_scope(
                 current_request, seed, observed_todos if observed_todos is not None
@@ -840,8 +849,6 @@ def run_turn_body(
 
     if continuation_context.get("playReservation"):
         rounds.finish(continuation_context["playReservation"], {"result": approved_result, "outcome": continuation_completion.get("outcome")})
-    # A separate user turn can inspect old work without resuming it.
-    new_user_turn = False
     if native_question_answer:
         ref = owned_question_reference(native_question_answer["id"]) or {}
         if owned_answer or authenticated_app_input:
@@ -854,13 +861,11 @@ def run_turn_body(
         latest_feedback = todo_gate_hooks.feedback_source(user_inputs, native_question_answer["text"], questionId=native_question_answer["id"])
     elif authenticated_app_input and input_source.is_human:
         latest_feedback = turn_feedback.record_message(user_source, message)
-        followup = not resuming_task and (
-            replacement or history or native_turn.has_prior_context or pending_task or visual_feedback
-        )
-        new_user_turn = bool(followup and not is_child and not plan_mode)
-        if project_context_active and followup:
+        if project_context_active and not resuming_task and has_history:
             current_request = bind_input({"text": user_source.get("message") or "", "inputId": client_turn_id,
                                           **({"replacesClientTurnId": replacement} if replacement else {})})
+    previous_items = {item["instanceId"] for item in (current_request or {}).get("openWork", ())
+                      if separate_followup and item.get("instanceId")}
     memory_user_texts = [
         *([memory_request_text] if memory_request_text else []),
         *(str(item.get("text") or item.get("message") or "") for item in history if item.get("role") == "user"),
@@ -1171,10 +1176,8 @@ def run_turn_body(
                 planner_observe["sessionHandoff"] = session_handoff
             planner_observe["agentMode"] = mode
             planner_observe["planMode"] = task_loop.plan_mode
-            if full_permission:
-                planner_observe["fullPermission"] = True
-                if new_user_turn:
-                    planner_observe["taskEntry"] = turn_steering.TASK_ENTRY
+            if separate_followup and not pending_task.get("receipts"):
+                planner_observe["turnOrigin"] = "edited user message" if replacement else "new user message"
             if child_read_only:
                 planner_observe["childReadOnly"] = True
             turn_planning.add_task_context(
@@ -1354,17 +1357,16 @@ def run_turn_body(
                 continue
 
             command, final_candidate = turn_decision.classify_reply(plan, step_index, param_command)
-            if new_user_turn and full_permission and not final_candidate and instruction_source(
-                plan.get("requestedChange"), user_inputs[-1:],
-            ):
-                # The planner selects a change from this input, never a historical goal or its own TODO.
-                new_user_turn = False
-                assignment_objective = user_inputs[-1][1]
             terminal_assessment = assess_task_terminal(plan) if final_candidate else {}
             conflicting_writes = conflicting_write_receipts(plan, terminal_assessment)
             delegated_wait = is_sub_agent_wait(terminal_assessment)
+            completion_todos = planner_observe.get("activeTodo")
+            if final_candidate and separate_followup:
+                completion_todos = [item for item in completion_todos or ()
+                                    if item.get("ownerTaskId") == task_loop.task_id
+                                    and item.get("instanceId") not in previous_items]
             unfinished_todos = todo_gate_hooks.unfinished_task_todos(
-                terminal_assessment, planner_observe.get("activeTodo"),
+                terminal_assessment, completion_todos,
                 resumed=resuming_task or latest_feedback.get("questionId"),
                 substantive_progress=substantive_progress or bool(previous_unfinished),
                 claim=ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")),
@@ -1372,14 +1374,14 @@ def run_turn_body(
             incomplete_reply_reason = native_incomplete_reply_reason(
                 plan, terminal_assessment,
                 native_binding=native_binding, child_read_only=child_read_only, task_loop=task_loop,
-                active_todo=planner_observe.get("activeTodo"),
-                standalone_answer=standalone_answer(), has_steps=bool(steps),
-                missing_goal_receipt=any(check["goalId"] == acceptance_goal_id for check in
+                active_todo=completion_todos,
+                missing_goal_receipt=any(check["goalId"] == completion_goal_id for check in
                                          planner_observe.get("outstandingGoalChecks", {}).get("items", ())),
-                visual_feedback=visual_feedback, conflicting_writes=conflicting_writes, unfinished_todos=unfinished_todos,
+                visual_feedback=visual_feedback if not separate_followup or latest_feedback.get("questionId") else (),
+                conflicting_writes=conflicting_writes, unfinished_todos=unfinished_todos,
             )
             incomplete_reply_reason = todo_gate_hooks.final_reply_advice(
-                incomplete_reply_reason, conflicting_writes, plan, terminal_assessment, planner_observe.get("activeTodo"),
+                incomplete_reply_reason, conflicting_writes, plan, terminal_assessment, completion_todos,
                 enabled=full_permission, substantive_progress=substantive_progress, native_turn=native_turn if native_binding else None,
                 steps=steps, questions=self.questions, session_id=session_id, project_root=project_root)
             decision = turn_decision.ReplyDecision(
@@ -1489,8 +1491,9 @@ def run_turn_body(
                     last_plan = {**plan, **deferred_review_plan(latest_feedback["questionId"])}
                     break
                 guidance = completion_feedback.correction(
-                    incomplete_reply_reason, assessment=terminal_assessment, observe=planner_observe,
-                    goal_id=acceptance_goal_id, task_loop=task_loop, conflicting_writes=conflicting_writes,
+                    incomplete_reply_reason, assessment=terminal_assessment,
+                    observe={**planner_observe, "activeTodo": completion_todos},
+                    goal_id=completion_goal_id, task_loop=task_loop, conflicting_writes=conflicting_writes,
                     visual_feedback=visual_feedback, unfinished_todos=unfinished_todos,
                 )
                 remaining = completion_feedback.remaining_checks(incomplete_reply_reason, guidance)
@@ -1527,16 +1530,6 @@ def run_turn_body(
                 continue
 
             planned_tool, planned_arguments = action_preparation.planned_call(plan, action_kind, shell_step)
-            if new_user_turn and action_kind != "shell" and (
-                action_kind == "write" or planning_selected_write
-                or tool_actions.starts_task_action(planned_tool, planned_arguments, plan_tool, self._desktop)
-            ):
-                if self.approval_transactions.permission_audit_context()["fullPermission"]:
-                    write_payload = action_preparation.unstarted_change()
-                    loop_state.append({"tool": planned_tool, "kind": action_kind, **write_payload})
-                    last_plan = {"nextStep": "await_user_instruction", "continueLoop": False,
-                                 "summary": write_payload["reason"], "planner": "runtime"}
-                    break
             # Internal Agent turns already carry a bound Unity project in the
             # runtime/session context.  Keep the model's action identity based
             # on its submitted arguments, but inject that bound project only
@@ -1584,9 +1577,7 @@ def run_turn_body(
             )
             loop_action_id = (canonical_action_id(action_kind, planned_tool, execution_arguments)
                               if execution_arguments != planned_arguments else planned_action_id)
-            progress_delta = None if new_user_turn and full_permission else todo_gate_hooks.bind_delta(
-                self.progress, session_id, project_root, plan,
-            )
+            progress_delta = todo_gate_hooks.bind_delta(self.progress, session_id, project_root, plan)
             planned_definition = self.tool_for_name(planned_tool)
             process_observation = is_shell_process_observation(planned_tool, execution_arguments)
             process_poll = process_observation and str(execution_arguments.get("action") or "").strip().lower() == "poll"
@@ -1969,7 +1960,7 @@ def run_turn_body(
                          and step_params.get("status") == "register_acceptance")):
                 bound_goal = ensure_dict(ensure_dict(step_payload.get("result")).get("goal"))
                 if bound_goal.get("acceptanceChecks") and bound_goal.get("status") == "active":
-                    acceptance_goal_id = str(bound_goal["goalId"])
+                    acceptance_goal_id = completion_goal_id = str(bound_goal["goalId"])
             if step_payload.get("error"):
                 steps[-1]["error"] = str(step_payload.get("error"))
 
@@ -1991,7 +1982,7 @@ def run_turn_body(
                 )
                 todo_receipt = todo_gate_hooks.project_completion_receipt(receipt, plan, partial(completion_catalog, runtime_exposure_layer))
                 todo_receipts.append(todo_receipt)
-                if not (new_user_turn and full_permission) and todo_tools.intersection(todo_receipt["completionTools"]):
+                if todo_tools.intersection(todo_receipt["completionTools"]):
                     self.progress.advance(session_id, project_root, [todo_receipt])
                 if progress_delta and not native_turn.cancelled():
                     delta_result = self.settle_progress_delta(session_id, project_root, progress_delta, receipt)
@@ -2238,11 +2229,12 @@ def run_turn_body(
         mode=mode, continuation_source=continuation_source,
         resumed_approval_id=resumed_approval_id if continuation_context else "",
     )
+    todos = self.progress.scoped_todos(session_id, project_root) if project_context_active and not is_child else ()
     return result.record(
-        assignment_objective=assignment_objective if project_context_active and not is_child and
-            todo_gate_hooks.assignment_work(task_loop.task_id, self.progress.scoped_todos(session_id, project_root)) else "",
+        assignment_objective=assignment_objective if todo_gate_hooks.assignment_work(task_loop.task_id, todos) else "",
         state=self._runtime_session_state, runs=self._runtime_run_ledger, audit=self.audit,
         memory_access=self.memory_access, params=params, task_loop=task_loop,
+        prior_task=prior_task if not replacement else None,
         delegated_wait=delegated_wait, user_action_wait=user_action_wait, consumed_steer_input_ids=consumed_steer_input_ids,
         child_read_only=child_read_only, usage_reconciliation=usage_reconciliation,
         cancellation_reason=stop.reason,

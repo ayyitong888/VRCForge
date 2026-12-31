@@ -832,7 +832,7 @@ class RuntimePlannerService:
 
             base = {
                 **({"nativeCallIds": native_call_ids} if native_call_ids else {}),
-                **planner_responses.task_selection(payload, action),
+                **({"progressDelta": payload["progressDelta"]} if action in ("skill", "write") and payload.get("progressDelta") else {}),
                 **({"publicMessages": public_messages} if public_messages else {}),
                 **({"_modelReply": reply} if reply else {}),
                 **({"formatCorrection": dict(format_correction)} if format_correction else {}),

@@ -82,7 +82,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         call("before", CAPTURE, {}),
         lambda request: _question(request, original, target, ["before"]),
         call("change", "call_tool", {
-            "tool": TOGGLE, "requested_change": "请修正可见性并重新检查",
+            "tool": TOGGLE,
             "arguments": {"projectPath": scope["projectRoot"], "objectPath": part,
                           "active": not local, "saveAssets": False},
         }),
