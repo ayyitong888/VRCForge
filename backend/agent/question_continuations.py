@@ -12,6 +12,24 @@ from backend.approval.checkpoints import is_unity_project_root
 from backend.common.values import ensure_dict
 
 
+def question_dispatch_result(
+    result: Mapping[str, Any], seed: Mapping[str, Any], *, new_turn: bool, local_pause: bool,
+) -> tuple[bool, Mapping[str, Any]]:
+    """Only replies after the answer (or an explicit local pause) confirm dispatch."""
+    previous_replies = 0 if new_turn else int(seed.get("modelTurnsUsed") or 0)
+    plan = ensure_dict(result.get("plan"))
+    handled = result.get("modelReplyCount", 0) > previous_replies or (
+        local_pause and plan.get("nextStep") == "needs_user_action")
+    if not handled or new_turn or not seed.get("_authenticatedQuestionFeedbackPending"):
+        return handled, result
+    gate = {"status": "needs_user_action", "reason": "visual_checkpoint_pending"}
+    return True, {
+        **result, "status": "needs_user_action", "completionGate": gate,
+        "plan": {**plan, "nextStep": "needs_user_action", "continueLoop": False, "completionGate": gate},
+        "task": {**ensure_dict(result.get("task")), "status": "needs_user_action"},
+    }
+
+
 def build_question_continuation_dispatch(
     question_id: str,
     task_seed: Mapping[str, Any],

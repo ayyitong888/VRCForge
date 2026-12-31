@@ -7,6 +7,7 @@ import re
 from typing import Any, Callable
 
 from agent_runtime_event_projection import is_sub_agent_wait
+from backend.agent.settlement import unconfirmed_followup
 from backend.agent.turns import TurnEngine
 from backend.application import approvals as approvals_application
 from backend.application.goals import BackgroundGoalActions
@@ -184,6 +185,7 @@ class AppTurns:
         wake_chain: tuple[str, ...] = ()
         followup_claim_token = ""
         runtime_returned = False
+        pause_followup = False
         admission_rejected = False
         deferred_for_child = False
         if runtime_request.followup_queue_id:
@@ -208,6 +210,7 @@ class AppTurns:
             queued_root = str(queued.get("projectRoot") or "").strip()
             if (queued.get("clientTurnId") != runtime_request.client_turn_id
                     or (queued_session_id and queued_session_id != str(runtime_request.session_id or "").strip())
+                    or (queued.get("chatId") and queued["chatId"] != runtime_request.chat_id)
                     or (wake_chain and (not agent_relay or queued.get("chatId") != runtime_request.chat_id
                         or queued.get("sessionId") != followup_lane_id
                         or project_index.normalize_chat_project_key(queued_root) != project_index.normalize_chat_project_key(request_root)))):
@@ -216,6 +219,8 @@ class AppTurns:
                     followup_lane_id, followup_claim_token, keep_pending=True,
                 )
                 raise business_failure(409, not_ready)
+            if not agent_relay:
+                runtime_params["_followupQueueId"] = runtime_request.followup_queue_id
             # Replay retains the user's mode when this input was queued, including
             # after restart; a new composer's default cannot change that task.
             # Old rows have only planMode. Their local transcript can still supply
@@ -295,6 +300,7 @@ class AppTurns:
                     **browser_options,
                 )
             runtime_returned = True
+            pause_followup = bool(runtime_params.get("_followupQueueId")) and unconfirmed_followup(payload)
             payload = self.completion.attach(payload)
         except BackgroundGoalDeliveryError as exc:
             raise business_failure(exc.status_code, runtime_error("request_rejected", message=str(exc.detail)[:400])) from exc
@@ -323,14 +329,14 @@ class AppTurns:
             followup_lane_id = runtime_request.followup_lane_id or runtime_request.session_id
             if runtime_request.followup_queue_id and followup_lane_id and followup_claim_token:
                 try:
-                    if runtime_returned:
-                        await asyncio.to_thread(self.queue.ack_runtime_followup, runtime_request.followup_queue_id, followup_lane_id, followup_claim_token)
-                    elif admission_rejected:
+                    if admission_rejected or pause_followup:
                         await asyncio.to_thread(
                             self.queue.release_runtime_followup, runtime_request.followup_queue_id,
                             followup_lane_id, followup_claim_token,
                             **({"keep_pending": True} if deferred_for_child else {}),
                         )
+                    elif runtime_returned:
+                        await asyncio.to_thread(self.queue.ack_runtime_followup, runtime_request.followup_queue_id, followup_lane_id, followup_claim_token)
                     else:
                         recovery = await asyncio.to_thread(
                             self.read_session,
@@ -338,7 +344,10 @@ class AppTurns:
                             client_turn_id=runtime_request.client_turn_id or "",
                         )
                         if recovery.get("status") in {"completed", "failed"}:
-                            await asyncio.to_thread(self.queue.ack_runtime_followup, runtime_request.followup_queue_id, followup_lane_id, followup_claim_token)
+                            settle = (self.queue.release_runtime_followup if not agent_relay
+                                      and unconfirmed_followup(ensure_dict(recovery.get("response")))
+                                      else self.queue.ack_runtime_followup)
+                            await asyncio.to_thread(settle, runtime_request.followup_queue_id, followup_lane_id, followup_claim_token)
                 except (OSError, AgentGatewayError):
                     pass
             if not deferred_for_child:

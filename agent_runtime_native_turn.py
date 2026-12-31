@@ -167,7 +167,6 @@ class NativeRuntimeTurn:
         client_turn_id: str = "",
         retain_recovery: Callable[[dict[str, Any]], str] | None = None,
         project_context_active: bool = False,
-        on_steer_consumed: Callable[[list[str]], None] | None = None,
         subagent_batch: list[dict[str, Any]] | None = None,
         input_source: RuntimeInputSource = RuntimeInputSource.USER,
         late_approval_id: str = "",
@@ -201,8 +200,6 @@ class NativeRuntimeTurn:
         self._deferred_hidden_messages: list[str] = []
         # Keep media bound to its human history slot for this turn only.
         self.steer_attachments: dict[int, list[dict[str, Any]]] = {}
-        self._consumed_steer_input_ids: list[str] = []
-        self._on_steer_consumed = on_steer_consumed
         self.batch = None
         self._queued_calls: list[dict[str, Any]] = []
         self._queued_failure_scopes: dict[str, str] = {}
@@ -373,9 +370,9 @@ class NativeRuntimeTurn:
             if question_answer and not input_source.is_human:
                 self._append_question_answer(question_answer["id"], question_answer["text"], attachments)
 
-    def _append_question_answer(self, question_id: str, answer: str, attachments=None) -> None:
+    def _append_question_answer(self, question_id: str, answer: str, attachments=None) -> int | None:
         reference = self._question_reference(question_id) if self._question_reference else None
-        self._state.append_native_user(
+        return self._state.append_native_user(
             self._session_id, binding=self._binding, message=answer, input_source=RuntimeInputSource.USER,
             input_id="question-answer:" + question_id, attachments=attachments,
             references=[reference] if reference else None,
@@ -421,11 +418,6 @@ class NativeRuntimeTurn:
     @property
     def session_id(self) -> str:
         return self._session_id
-
-    @property
-    def consumed_steer_input_ids(self) -> list[str]:
-        """Exact receipts from successful insertion before a model boundary."""
-        return list(self._consumed_steer_input_ids)
 
     def freeze_tool_block_ids(self, block_ids: list[str]) -> list[str]:
         if not self._binding:
@@ -764,6 +756,9 @@ class NativeRuntimeTurn:
         """Settle native calls only after all canonical observations are final."""
         if not self._binding:
             return
+        if terminal is not None:
+            self._state.settle_native_steers(self._session_id, confirmed=False)
+            self._native_steers.clear()
         if self._native_decision is not None:
             observations = self._loop_state[self._native_decision["cursor"] :]
             from backend.agent.preview_plans import complete_observations
@@ -863,41 +858,30 @@ class NativeRuntimeTurn:
             return
         self._flush_deferred_hidden_messages()
         self.output_truncation.flush_feedback(self)
+        if flush_steers and self._native_steers:
+            self._state.stage_native_steers(self._session_id)
         while flush_steers and self._native_steers:
             steer = self._native_steers[0]
             input_id = steer["inputId"]
             source = classify_steer(input_id)
             if not steer["message"] and not steer["attachments"]:
                 source = RuntimeInputSource.RUNTIME
-            if terminal is not None and not input_id.startswith("question-answer:"):
-                # The queue owns unsent inputs. Appending them here would expose
-                # a paused steer to the next model request without its replay.
-                self._native_steers.pop(0)
-                continue
-            if steer["message"] or not steer["authenticatedAnswer"]:
+            answer = steer["authenticatedAnswer"]
+            if steer["message"] or not answer:
                 history_index = self._state.append_native_user(
                     self._session_id,
                     binding=self._binding,
                     message=steer["message"] or "See attached materials.",
                     input_source=source,
                     input_id=input_id,
-                    attachments=steer["attachments"],
+                    attachments=None if answer else steer["attachments"],
                     source_text=steer["message"],
                 )
-                if steer["attachments"] and history_index is not None:
-                    self.steer_attachments[history_index] = steer["attachments"]
-            if answer := steer["authenticatedAnswer"]:
-                self._append_question_answer(input_id.removeprefix("question-answer:"), answer, steer["attachments"])
+            if answer:
+                history_index = self._append_question_answer(input_id.removeprefix("question-answer:"), answer, steer["attachments"])
+            if steer["attachments"] and history_index is not None:
+                self.steer_attachments[history_index] = steer["attachments"]
             self._native_steers.pop(0)
-            # A saved Question answer has its own durable handoff.
-            if terminal is None and input_id and input_id not in self._consumed_steer_input_ids:
-                if len(self._consumed_steer_input_ids) < 256:
-                    self._consumed_steer_input_ids.append(input_id)
-                    if self._on_steer_consumed is not None:
-                        try:
-                            self._on_steer_consumed([input_id])
-                        except Exception:
-                            pass  # Presentation failure cannot retract a durable consumption receipt.
 
     def _append_terminal_runtime_notice(self, terminal: Mapping[str, Any]) -> None:
         """Record the runtime's terminal decision separately from assistant text and tool output."""

@@ -38,7 +38,7 @@ _HISTORY_SEED_FIELDS = (
     "agentName", "sessionId", "projectRoot", "clientTurnId", "turnId", "usageParentTurnId",
     "requestedTool", "acceptanceGoalId", "parentChatId", "_nativeCallId", "_toolLoopPause",
 )
-_QUESTION_CHECKPOINT_VERSION = 1
+_QUESTION_CHECKPOINT_VERSION = 2
 RUNTIME_TOOL_LOOP_SOURCE = "runtime_tool_loop"
 ASK_USER_USAGE_INSTRUCTION = (
     "Use ask_user for a missing fact, preference, or decision only the user can supply and that changes the next step. "
@@ -514,6 +514,9 @@ class AgentQuestionPersistence:
         }
         if event.get("event") == "question_answered":
             merged["answeredAt"] = event.get("createdAt") or event.get("updatedAt")
+            # Reinsertion below orders both pending deliveries and prior decisions by
+            # the answer journal, even when cards were opened in the reverse order.
+            questions.pop(question_id, None)
         seed = event.get("runtimeTaskSeed")
         if isinstance(seed, Mapping) and seed.get("usageParentTurnId"):
             # Older event logs recorded the task root on resumed turns.
@@ -953,6 +956,20 @@ class AgentQuestionService:
             self.record_runtime_continuation(question_id, "claimed", runtimeContinuesParent=continues_parent, **identity)
             return True
 
+    def settle_answer_dispatch(self, question_id: str, client_turn_id: str, *, handled: bool) -> None:
+        """Do not overwrite a newer answer submitted while the previous turn was closing."""
+        with _locked(self._persistence.shared_state_lock):
+            current = self._project(include_answered=True).get(question_id, {})
+            if (current.get("runtimeContinuationStatus") != "claimed"
+                    or current.get("runtimeContinuationClientTurnId") != client_turn_id):
+                return
+            if handled:
+                self.record_runtime_continuation(question_id, "delivered",
+                    **({} if current.get("runtimeContinuesParent") else {"runtimeQuestionFeedbackPending": False}))
+            else:
+                self.record_runtime_continuation(question_id, "interrupted",
+                    error="Your answer was saved, but no model response confirmed delivery.")
+
     def claim_related_answers(self, question_id: str, *, session_id: str, project_root: str,
                               turn_id: str, client_turn_id: str, parent: Mapping | None = None) -> list[dict[str, object]]:
         """Claim matching queued decisions for an answer turn or the returning parent."""
@@ -1303,7 +1320,7 @@ class AgentQuestionService:
                 continue
             if answer := self._sanitize_answer_for_model(str(question.get("answer") or "")):
                 answers.append({"questionId": str(question["questionId"]), "resolution": "answered",
-                                "question": str(question.get("question") or "")[:600], "answer": answer[:2000]})
+                                "question": str(question.get("question") or ""), "answer": answer})
         return answers[-8:]
 
     def unresolved_visual_feedback(self, *, session_id: str, project_root: str) -> list[dict[str, object]]:

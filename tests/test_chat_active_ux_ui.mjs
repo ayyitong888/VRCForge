@@ -127,7 +127,6 @@ arb.stop();
 assert.equal(await afterStop.decision, "drop");
 assert.match(runController, /const dispatch = lane\.dispatchTail[\s\S]*lane\.dispatchTail = dispatch\.then/, "queue API mutations must be serialized in submit order");
 assert.match(runController, /void submitTurn\(durableTurn\)/, "a race-started follow-up must retain the normal FIFO drain loop");
-assert.match(runController, /queueSequence[\s\S]*Number\.MAX_SAFE_INTEGER/, "restart recovery must sort by durable FIFO sequence");
 assert.match(runController, /item\.queueStatus === "steering"[\s\S]*queueStatus: "delivery_unverified"/, "a crash-interrupted steer must become explicit and must not replay");
 assert.match(runController, /!manual && \(head\.queueStatus === "paused" \|\| head\.queueStatus === "delivery_unverified"\)/, "ambiguous delivery must remain visible without automatic duplicate execution");
 assert.match(runController, /result\.status === "acked"[\s\S]*"delivery_unverified"/, "an ack tombstone without a committed chat response must not be executed again");

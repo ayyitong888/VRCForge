@@ -553,11 +553,6 @@ def run_turn_body(
             late_approval_id=str(continuation.get("approvalId") or "") if approval_continuation else "",
             restore_frozen_native=restore_frozen_native,
             subagent_batch=([*batch_continuations, continuation] if "_subAgentBatch" in continuation else None),
-            on_steer_consumed=lambda ids: (self._settle_async_question_steers(ids, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id), self._runtime_status_changed({
-                **identity,
-                "sessionId": session_id, "turnId": turn_id,
-                "clientTurnId": client_turn_id, "consumedSteerInputIds": ids,
-            })),
         )
     except ValueError as exc:
         raise AgentGatewayError(str(exc), status_code=409) from exc
@@ -696,7 +691,7 @@ def run_turn_body(
     timed_preparation(turn_id, "tool_binding", self._runtime_session_state.bind_live_tool_steps,
                       session_id, client_turn_id, turn_id, steps)
     timeline_clock_start = time.perf_counter()
-    params["_runtimeFailureProgress"] = {"steps": steps, "timeline": timeline, "contextUsage": context_usage, "_nativeTurn": native_turn, "_nativeBinding": bool(native_binding)}
+    params["_runtimeFailureProgress"] = {"steps": steps, "timeline": timeline, "contextUsage": context_usage, "_nativeTurn": native_turn}
 
     stop = runtime_stop.RuntimeLoopStop(self._runtime_session_state, {
         "session_id": session_id, "turn_id": turn_id, "client_turn_id": client_turn_id,
@@ -803,9 +798,11 @@ def run_turn_body(
     substantive_progress = False
     budget_pause = None
     consumed_steer_input_ids: list[str] = []
-    pending_legacy_steer_ids: list[str] = []
+    pending_steers: list[dict[str, Any]] = []
+    pre_steer_request, pre_steer_history_end = None, 0
     consumed_steer_seen: set[str] = set()
     params["_runtimeFailureProgress"]["consumedSteerInputIds"] = consumed_steer_input_ids
+    params["_runtimeFailureProgress"]["pendingSteers"] = pending_steers
     memory_request_text = message if input_source.is_human else str(
         ensure_dict(continuation.get("authenticatedQuestionAnswer")).get("answer") or ""
     )
@@ -878,8 +875,12 @@ def run_turn_body(
             return run_vision_analysis(self.vision_analyze_fn, str(item.get("message") or ""), images)
         return None
 
-    def record_consumed_steers(items: list[dict[str, Any]]) -> None:
+    def prepare_steers(items: list[dict[str, Any]]) -> None:
         nonlocal loop_reminder_pending, wake_chain, visual_feedback, latest_feedback, current_request
+        nonlocal pre_steer_request, pre_steer_history_end
+        if not pending_steers:
+            pre_steer_request, pre_steer_history_end = current_request, len(task_loop.history)
+        pending_steers.extend(items)
         if project_context_active and any(str(item.get("inputId") or "").startswith("question-answer:") for item in items):
             visual_feedback = self._runtime_visual_feedback(session_id, project_root)
         for item in items:
@@ -889,6 +890,7 @@ def run_turn_body(
                 if request is not None:
                     current_request = bind_input(request)
             turn_steering.record_attachments(item, native_binding, observe, analyze_steer_images)
+            window.history.extend(steering.legacy_runtime_steer_history(item))
         native_turn.queue_steers(items)
         if items:
             tool_loop_progress.reset()
@@ -902,14 +904,6 @@ def run_turn_body(
                 "kind": "user_interjection" if human else "runtime_input",
                 "status": "received", "result": {"count": len(items)},
             })
-        nonlocal memory_request_text
-        for memory_request_text in turn_steering.memory_inputs(
-            items, consumed_steer_seen, pending_legacy_steer_ids, native_binding, classify_steer,
-        ):
-            memory_user_texts.append(memory_request_text)
-            required_memory_tool = requested_memory_tool(memory_request_text)
-            if required_memory_tool and not orchestrator:
-                task_loop.require_action(kind="write", tool=required_memory_tool)
 
     tool_calls_used = task_loop.tool_calls_used if continuation_context else 0
     read_only = child_read_only or task_loop.plan_mode
@@ -973,10 +967,44 @@ def run_turn_body(
     finished_native_calls: set[str] = set()
     reply_received_ms = None
 
+    def confirm_steers() -> None:
+        nonlocal memory_request_text
+        ids = [item["inputId"] for item in pending_steers if item.get("inputId")]
+        consumed_steer_input_ids.extend(ids)
+        for memory_request_text in turn_steering.memory_inputs(pending_steers, consumed_steer_seen, classify_steer):
+            memory_user_texts.append(memory_request_text)
+            if not orchestrator and (required := requested_memory_tool(memory_request_text)):
+                task_loop.require_action(kind="write", tool=required)
+        pending_steers.clear()
+        try:
+            self._runtime_followup_queue.transition_steers(
+                session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+                consumed=set(ids), only_consumed=True,
+            )
+        except OSError:
+            pass  # Terminal settlement retries using the same confirmed IDs.
+        self._settle_async_question_steers(ids, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id)
+        try:
+            self._runtime_status_changed({
+                **identity, "sessionId": session_id, "turnId": turn_id,
+                "clientTurnId": client_turn_id, "consumedSteerInputIds": ids,
+            })
+        except Exception:
+            pass  # A disconnected listener cannot retract a confirmed receipt.
+
     def count_model_reply() -> bool:
         nonlocal reply_received_ms
         reply_received_ms = clock.offset(time.perf_counter())
         task_loop.model_turns_used += 1
+        # A blocking answer may have waited behind an admitted read even
+        # without live steers. Commit every sampled native batch. A history
+        # failure still surfaces, but cannot turn the input into a new task.
+        try:
+            if native_binding:
+                self._runtime_session_state.settle_native_steers(session_id, confirmed=True)
+        finally:
+            if pending_steers:
+                confirm_steers()
         if native_binding:
             visual_review.record_seen(steps, native_turn.tool_media)
         if entry := sent_knowledge.pop("history", None):
@@ -1113,9 +1141,7 @@ def run_turn_body(
             if step_index > 0 or answer_owner or returning_parent or pending_reads:
                 steer_inputs = drain_inputs(take_siblings=not native_turn.has_queued_calls)
                 if steer_inputs:
-                    record_consumed_steers(steer_inputs)
-                    for item in steer_inputs:
-                        window.history.extend(steering.legacy_runtime_steer_history(item))
+                    prepare_steers(steer_inputs)
             # Keep the caller's observation immutable; publish current authority
             # and capabilities without host-owned budget counters.
             planner_observe = dict(observe) if isinstance(observe, dict) else {}
@@ -1167,12 +1193,6 @@ def run_turn_body(
                     planner_observe, dispatch, task_loop, self.approval_transactions,
                     self.checkpoint_recovery, unresolved_completion_outcomes,
                 )
-            if pending_legacy_steer_ids:
-                consumed_steer_input_ids.extend(pending_legacy_steer_ids)
-                self._settle_async_question_steers(
-                    pending_legacy_steer_ids, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
-                )
-                pending_legacy_steer_ids.clear()
             native_turn.allow_pressure_send = step_index == 0 and manual_pressure_send
             clock.mark("ready.context")
             if session_id and not queued_native_action:
@@ -1281,9 +1301,7 @@ def run_turn_body(
             # tool work already proposed by this turn; a terminal reply can consume it now.
             steer_inputs = drain_inputs(take_siblings=not any(plan.get(key) for key in ("skillNeeded", "writeNeeded", "shellNeeded")))
             if steer_inputs:
-                record_consumed_steers(steer_inputs)
-                for item in steer_inputs:
-                    window.history.extend(steering.legacy_runtime_steer_history(item))
+                prepare_steers(steer_inputs)
                 continue
 
             planner_argument_validation = ensure_dict(plan.get("argumentValidation"))
@@ -2142,6 +2160,13 @@ def run_turn_body(
         pending_approval_outcome=pending_approval_outcome, native_binding=native_binding, loop_state=loop_state,
     )
     if pending_question:
+        if native_binding:
+            self._runtime_session_state.settle_native_steers(session_id, confirmed=False)
+        if pending_steers:
+            # A later answer must resume the work that actually ran, without
+            # inheriting the paused batch as history or write authority.
+            current_request = pre_steer_request
+            del task_loop.history[pre_steer_history_end:]
         self.questions.refresh_pending_runtime_tasks(session_id=session_id, client_turn_id=client_turn_id,
             task_seed=runtime_approval_seed(
                 tool_calls_used=tool_calls_used, exposure_layer=runtime_exposure_layer,
@@ -2177,8 +2202,7 @@ def run_turn_body(
             todo_gate_hooks.assignment_work(task_loop.task_id, self.progress.scoped_todos(session_id, project_root)) else "",
         state=self._runtime_session_state, runs=self._runtime_run_ledger, audit=self.audit,
         memory_access=self.memory_access, params=params, task_loop=task_loop,
-        delegated_wait=delegated_wait, user_action_wait=user_action_wait, native_binding=native_binding,
-        native_turn=native_turn, consumed_steer_input_ids=consumed_steer_input_ids,
+        delegated_wait=delegated_wait, user_action_wait=user_action_wait, consumed_steer_input_ids=consumed_steer_input_ids,
         child_read_only=child_read_only, usage_reconciliation=usage_reconciliation,
         cancellation_reason=stop.reason,
     )

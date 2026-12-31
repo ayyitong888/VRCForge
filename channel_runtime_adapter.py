@@ -13,7 +13,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
-from agent_runtime_input import chat_input_source, legacy_goal_input_ids
+from agent_runtime_input import chat_input_source, legacy_goal_input_ids, undelivered_chat_input
 from channel_turn_coordinator import ChannelRuntimePort, ChannelTurnCoordinator, ChannelTurnMetadata
 from channel_session_controls import ChannelSessionControls, SessionControlError
 
@@ -598,7 +598,7 @@ class ChannelRuntimeAdapter:
             if isinstance(item_id, str)
         }
         for item in items:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or undelivered_chat_input(item):
                 continue
             if isinstance(item.get("id"), str) and item["id"] in summarized_item_ids:
                 continue

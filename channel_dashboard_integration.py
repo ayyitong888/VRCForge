@@ -107,6 +107,8 @@ class DashboardChannelRuntime:
                     message: str, context: dict) -> dict:
         # Calls the existing mailbox directly, not the ordinary follow-up queue.
         return self._steer({"sessionId": session_id, "targetClientTurnId": target_client_turn_id,
+                            "chatId": context["chatId"],
+                            "planMode": self._config_value(context, "planMode", self._current_config()) is True,
                             "clientTurnId": client_turn_id, "message": message,
                             "projectType": context.get("projectType") or ("unity" if context.get("projectRoot") else "general"),
                             "projectPath": context.get("projectRoot") or None, "attachments": []})

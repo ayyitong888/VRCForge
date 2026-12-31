@@ -183,6 +183,32 @@ class SessionTurnHistory:
 
     __slots__ = ()
 
+    def stage_native_steers(self, session_id: str) -> None:
+        """Keep the last settled history on disk while the next request is unconfirmed."""
+        with self._session_lock(session_id):
+            if session_id not in self._native_steer_base:
+                session = self._sessions.get(session_id, {})
+                selections = {key: session[key] for key in ("internalToolBlocks", "internalToolSelections") if key in session}
+                self._native_steer_base[session_id] = self._native_conversations[session_id], selections, None
+
+    def settle_native_steers(self, session_id: str, *, confirmed: bool) -> None:
+        """Commit exactly the sampled batch, or release it back to its durable owner."""
+        with self._session_lock(session_id):
+            staged = self._native_steer_base.pop(session_id, None)
+            if staged is None:
+                return
+            if confirmed:
+                self._save_native(session_id, self._native_conversations[session_id])
+                return
+            self._native_conversations[session_id], selections, projection = staged
+            if projection is not None:
+                media = self._native_media[session_id]
+                media.rows, media.seen, media.delivered_sheets = projection
+            session = self._sessions.get(session_id, {})
+            session.pop("internalToolBlocks", None)
+            session.pop("internalToolSelections", None)
+            session.update(selections)
+
     def append_turn(self, session_id: str, *, now: str, updated_at: str, turn: dict[str, Any]) -> None:
         with self._session_lock(session_id):
             session = self._sessions.setdefault(

@@ -31,7 +31,7 @@ from agent_runtime_event_projection import project_runtime_turn_event
 from agent_task_loop import repair_legacy_subagent_batch_identities, prepare_approval_task_continuation, prepare_shell_task_continuation, prepare_sub_agent_task_continuation
 from backend.agent.cancellation import cancelled_runtime_plan
 from backend.agent.turns import TurnEngine
-from backend.agent.question_continuations import build_question_continuation_dispatch
+from backend.agent.question_continuations import build_question_continuation_dispatch, question_dispatch_result
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.agent.events import QuestionUpdates
 from backend.approval.audit import AuditService
@@ -264,20 +264,8 @@ class RuntimeContinuations:
                     result = self._dispatch_runtime_task_after_question(stable_id, task_seed, continuation_prompt)
                 if result is None:
                     raise AgentGatewayError("The Question has no resumable task context.", status_code=409)
-                if not new_turn and task_seed.get("_authenticatedQuestionFeedbackPending") and isinstance(result, Mapping):
-                    result = dict(result)
-                    result["status"] = "needs_user_action"
-                    result["completionGate"] = {"status": "needs_user_action", "reason": "visual_checkpoint_pending"}
-                    plan = dict(ensure_dict(result.get("plan")))
-                    plan["nextStep"] = "needs_user_action"
-                    plan["continueLoop"] = False
-                    plan["completionGate"] = dict(result["completionGate"])
-                    result["plan"] = plan
-                    task = dict(ensure_dict(result.get("task")))
-                    task["status"] = "needs_user_action"
-                    result["task"] = task
-                self.questions.record_runtime_continuation(stable_id, "delivered",
-                    **({"runtimeQuestionFeedbackPending": False} if new_turn else {}))
+                handled, result = question_dispatch_result(result, task_seed, new_turn=new_turn, local_pause=bool(pause))
+                self.questions.settle_answer_dispatch(stable_id, client_turn_id, handled=handled)
                 self.turns.publish_question_update(stable_id)
                 try:
                     self.turns._runtime_turn_completed(result)
@@ -427,9 +415,10 @@ class RuntimeContinuations:
                 session_id=session_id, client_turn_id=origin, turn_id=turn_id,
             ):
                 return None
-            result = {} if attachments else self._runtime_session_state.submit_steer(
-                session_id=session_id, target_client_turn_id=origin,
+            result = self._runtime_session_state.submit_steer(
+                session_id=session_id, chat_id=str(seed.get("parentChatId") or ""), target_client_turn_id=origin,
                 input_id=input_id, message=prompt, followup_lane_id=lane,
+                attachments=attachments,
                 authenticated_answer=str(seed.get("_authenticatedUserAnswer") or ""),
             )
             if result.get("accepted") is True:
@@ -753,7 +742,7 @@ class RuntimeContinuations:
         client = continuation_client_turn_id(str(seed.get("clientTurnId") or ""), "subagent", task_id)
         return self._has_dispatch_receipt(seed, client, continuation_identity("sub_agent_finished", seed), claimed_at)
 
-    def _has_dispatch_receipt(self, seed, client_id, identity, claimed_at=None) -> bool:
+    def _has_dispatch_receipt(self, seed, client_id, identity, claimed_at=None, *, previous_replies=None) -> bool:
         """Bind the latest public receipt to its actual start and settlement, not just the client ID."""
         session = str(seed.get("sessionId") or "")
         runs = self._runtime_run_ledger
@@ -785,6 +774,9 @@ class RuntimeContinuations:
             return False
         # A parked sub-agent wait is projected under the wait source; its outer rows retain the trigger.
         step = receipt["plan"].get("nextStep")
+        if (previous_replies is not None and end.get("modelReplyCount", 0) <= previous_replies
+                and end["event"] != "runtime_turn_waiting_user"):
+            return False
         if end["event"] == "runtime_turn_parked":
             return end.get("status") == "parked" and receipt.get("continuationSource") == "sub_agent_waiting"
         if receipt.get("continuationSource") != identity["continuationSource"] or not step:
@@ -831,7 +823,8 @@ class RuntimeContinuations:
         confirmed = (client == expected and question.get("sessionId", seed.get("sessionId")) == seed.get("sessionId")
                 and question.get("originTurnId", dispatch_turn_id(seed)) == dispatch_turn_id(seed)
                 and question.get("originClientTurnId", seed.get("clientTurnId")) == seed.get("clientTurnId")
-                and self._has_dispatch_receipt(seed, client, identity, question.get("updatedAt") or ""))
+                and self._has_dispatch_receipt(seed, client, identity, question.get("updatedAt") or "",
+                                               previous_replies=int(seed.get("modelTurnsUsed") or 0) if parent else 0))
         with self._lock:
             current = self.questions.get_public(question_id) or {}
             if current.get("runtimeContinuationStatus") != "claimed" or current.get("updatedAt") != question.get("updatedAt"):

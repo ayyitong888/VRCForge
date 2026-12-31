@@ -14,7 +14,9 @@ const bundle = await build({
 });
 const api = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
 const commands = [
-  ["record_agent_run_queued", () => api.recordAgentRunQueued("", { sessionId: "s", clientTurnId: "turn" })],
+  ["record_agent_run_queued", () => api.recordAgentRunQueued("", {
+    sessionId: "s", chatId: "owner-chat", laneId: "queue-lane", clientTurnId: "turn", targetClientTurnId: "active",
+  })],
   ["cancel_agent_run_followup", () => api.cancelAgentRunFollowup("", "q", { sessionId: "s" })],
 ];
 for (const [expected, call] of commands) {
@@ -23,6 +25,11 @@ for (const [expected, call] of commands) {
       async invoke(command, { request }) {
         assert.equal(command, expected);
         assert.equal(request.timeoutMs, 30_000);
+        if (command === "record_agent_run_queued") {
+          assert.equal(request.chatId, "owner-chat");
+          assert.equal(request.laneId, "queue-lane");
+          assert.equal(request.targetClientTurnId, "active");
+        }
         throw failure;
       },
     } };

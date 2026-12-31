@@ -32,6 +32,7 @@ export type QueuedTurn = {
   queueLaneId?: string;
   queueSequence?: number;
   queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled";
+  deferredSteer?: boolean;
   queueActionError?: { action: "enqueue" | "steer" | "edit" | "remove"; failure: "timed_out" | "failed" };
   staleBranch?: boolean;
   queueTransition?: "enqueue" | "dispatch";

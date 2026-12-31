@@ -1,9 +1,25 @@
 import type { AgentRuntimeFollowup } from "../../../lib/api/agent-runtime";
-import type { ChatAttachment, ChatThread, ConversationItem } from "../../../lib/chat-types";
+import { steerConsumptionOwner, type ChatAttachment, type ChatThread, type ConversationItem } from "../../../lib/chat-types";
 import { normalizeSubAgentRoute, resolveAgentMode } from "../../../lib/agent-mode";
 import { isAgentRelayInput, isRelayReplay, relayAttribution } from "../../../lib/chat-relay-presentation";
 import { followsChatSession } from "./turn-ownership";
 import type { QueuedTurn } from "./turn-types";
+
+/** A live or persisted receipt beats a late admission response or stale queue snapshot. */
+export function recordedSteerOutcome(chat: ChatThread | undefined, inputId: string, target?: string) {
+  if (!chat || !target) return;
+  for (const item of chat.items) {
+    if (item.forkInherited) continue;
+    if (item.type === "user" && item.clientTurnId === inputId) {
+      const owner = item[steerConsumptionOwner];
+      if (owner && owner.sessionId === chat.sessionId && owner.clientTurnId === target) return "steered";
+    }
+    if (item.type !== "agent" || item.response.clientTurnId !== target
+      || (item.response.sessionId || item.response.session_id || chat.sessionId) !== chat.sessionId) continue;
+    if (item.response.consumedSteerInputIds?.includes(inputId)) return "steered";
+    if (item.response.deferredSteerFollowups?.some(row => row.inputId === inputId && row.queueId)) return "queued";
+  }
+}
 
 export function restoreRuntimeFollowup(entry: AgentRuntimeFollowup, chat: ChatThread, existingTurn?: QueuedTurn) {
   const laneId = entry.sessionId;
@@ -13,6 +29,7 @@ export function restoreRuntimeFollowup(entry: AgentRuntimeFollowup, chat: ChatTh
     item.type === "user" && item.clientTurnId === entry.clientTurnId
     && (!staleBranch || (item.queueEnvelope?.sessionId === runtimeSessionId && item.queueEnvelope.queueId === entry.queueId))
   ));
+  if (!staleBranch && recordedSteerOutcome(chat, entry.clientTurnId, entry.targetClientTurnId) === "steered") return;
   // The backend can dispatch this relay using the durable transcript.
   // Wait for its attributed row before restoring it into the local UI.
   if (isAgentRelayInput(entry.clientTurnId) && !(savedItem && (savedItem.deliveryMode === "trigger_turn"
@@ -55,6 +72,7 @@ export function restoreRuntimeFollowup(entry: AgentRuntimeFollowup, chat: ChatTh
     queueLaneId: laneId,
     queueSequence: entry.sequence,
     queueStatus: status,
+    deferredSteer: existingTurn?.deferredSteer || Boolean(entry.targetClientTurnId && !isAgentRelayInput(entry.clientTurnId)),
     staleBranch,
     onCompletedReply: !staleBranch ? existingTurn?.onCompletedReply : undefined,
   };

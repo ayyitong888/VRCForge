@@ -120,8 +120,7 @@ def _curve_gateway(tmp_path, replies):
 
 
 @pytest.mark.parametrize(("entry", "blocking"), [
-    *((entry, blocking) for entry in ("text", "custom", "handoff", "visual") for blocking in (True, False)),
-    ("annotated", True),
+    *((entry, blocking) for entry in ("text", "custom", "handoff", "visual", "annotated") for blocking in (True, False)),
 ])
 def test_answer_can_confirm_one_active_assignment_for_multiple_writes(tmp_path, blocking, entry):
     project = tmp_path / "UnityProject"

@@ -508,8 +508,11 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
     ])
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: for writes.",
                           "plan/preview", gateway.continuations.create_runtime_question, effect="session")
+    long_question = "Which setting for " + "layer " * 110 + "on the second outfit?"
+    earlier = gateway.questions.create({**scope, "question": long_question})["question"]
     prior = gateway.questions.create({**scope, "question": "Which deliverables?"})["question"]
     gateway.questions.answer(prior["questionId"], {**scope, "answer": "Configure the avatar and all three outfits."})
+    gateway.questions.answer(earlier["questionId"], {**scope, "answer": "Start in the second outfit."})
     unrelated = gateway.questions.create({**scope, "sessionId": "other", "question": "Other?"})["question"]
     gateway.questions.answer(unrelated["questionId"], {**scope, "sessionId": "other", "answer": "No."})
     gateway.turns._runtime_turn_completed = lambda payload: (results.append(payload), completed.set())
@@ -537,7 +540,9 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
     assert task["objective"] == "Continue configuring the project"
     assert task["priorAnswers"] == [
         {"questionId": prior["questionId"], "resolution": "answered",
-         "question": "Which deliverables?", "answer": "Configure the avatar and all three outfits."}
+         "question": "Which deliverables?", "answer": "Configure the avatar and all three outfits."},
+        {"questionId": earlier["questionId"], "resolution": "answered",
+         "question": long_question, "answer": "Start in the second outfit."},
     ]
     assert any("The dependency is installed" in message.get("content", "")
                for message in request["messages"] if isinstance(message.get("content"), str))

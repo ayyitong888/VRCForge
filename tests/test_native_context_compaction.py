@@ -84,6 +84,34 @@ def plan(planner, turn, usage=None):
         return planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn, context_usage=usage)
 
 
+def test_unconfirmed_steer_restores_the_previous_media_and_history_after_compaction(tmp_path, monkeypatch):
+    store = NativeHistoryStore(tmp_path / "history")
+    compactor = Compactor()
+    state, planner, model, turn = fixture(compactor, store=store)
+    media = turn.tool_media
+    row = {"role": "user", "runtimeToolMedia": True, "content": "Previously displayed image"}
+    media.remember([{}, row], [{}, row], {("old", "read-old")})
+    media.delivered_sheets.add("earlier")
+    prior = state.native_conversation("s", binding="b")
+    turn.queue_steers([{"inputId": "new", "message": "Follow the second direction"}])
+    turn.settle()
+
+    def reject(request):
+        model.requests.append(request)
+        raise ValueError("Request rejected after compaction")
+
+    monkeypatch.setattr(model, "plan_native", reject)
+    result = plan(planner, turn)
+    assert len(compactor.calls) == 1 and result["nextStep"] == "planner_failed"
+    assert sum("Follow the second direction" in str(item["content"])
+               for item in model.requests[-1]["messages"] if item["role"] == "user") == 1
+    turn.settle(result)
+    messages = store.load("s", "b")["native"]["messages"]
+    assert messages[:len(prior["messages"])] == prior["messages"]
+    assert not any(row.get("messageId") == "new" for row in messages)
+    assert media.rows == ((1, row),) and media.delivered_sheets == {"earlier"}
+
+
 @pytest.mark.parametrize(("failure", "action"), [
     ("provider_auth", "重新登录"),
     ("provider_transient", "重试"),

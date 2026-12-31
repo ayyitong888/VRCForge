@@ -295,6 +295,10 @@ class TurnEngine:
                     continuation_shutdown_guard=continuation_shutdown_guard,
                     child_read_roots=child_read_roots,
                 )
+            if owned_params.get("_followupQueueId") and settlement.unconfirmed_followup(response_payload):
+                # The queue keeps the only retryable copy. Close its unsampled native tail
+                # while this turn still owns the session, leaving the run receipt intact.
+                self._runtime_session_state.discard_cancelled_turn(response_payload["sessionId"], response_payload["turnId"])
             response_payload = backend_values.public_runtime_payload(response_payload)
             return response_payload
         except Exception as exc:
@@ -370,11 +374,7 @@ class TurnEngine:
                 if progress.get("model"):
                     failed_turn["model"] = progress["model"]
                     response_payload["model"] = progress["model"]
-                consumed_ids = (
-                    native_turn.consumed_steer_input_ids
-                    if isinstance(native_turn, NativeRuntimeTurn) and progress.get("_nativeBinding")
-                    else progress.get("consumedSteerInputIds", [])
-                )
+                consumed_ids = progress.get("consumedSteerInputIds", [])
                 continuation_event = project_runtime_turn_event({
                     **response_payload,
                     "continuationSource": str(ensure_dict(task_continuation).get("source") or "foreground_completed"),
@@ -428,7 +428,7 @@ class TurnEngine:
         finally:
             self._runtime_session_state.set_stream_context(previous_stream_context)
             self.resources.context.reset(resource_token)
-            owned_params.pop("_runtimeFailureProgress", None)
+            progress = ensure_dict(owned_params.pop("_runtimeFailureProgress", None))
             owned_params.pop("_runtimeTurnStarted", None)
             owned_params.pop("_runtimeTurnRecorded", None)
             resolved_session_id = str(owned_params.get("_resolvedRuntimeSessionId") or "")
@@ -475,10 +475,9 @@ class TurnEngine:
                 self._worker_turn_settled(owned_params["_executionWorker"]["taskId"], response_payload)
             # An answer the old turn never consumed is still queued in the
             # question ledger. Start it in a new turn through the same worker.
-            for item in late_steers:
-                input_id = str(item.get("inputId") or "")[:180]
+            for item in [*progress.get("pendingSteers", []), *late_steers]:
                 question = steering.question_input_owner(
-                    input_id, self.questions._project, session_id=resolved_session_id, client_turn_id=resolved_client_turn_id,
+                    item.get("inputId"), self.questions._project, session_id=resolved_session_id, client_turn_id=resolved_client_turn_id,
                     turn_id=str(owned_params.get("_resolvedRuntimeTurnId") or ""),
                 )
                 if question:

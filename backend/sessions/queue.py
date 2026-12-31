@@ -104,7 +104,7 @@ class AgentRuntimeFollowupQueue:
             blocked = {"apiKey", "api_key", "authorization", "token", "password", "secret", "dataUrl", "content"}
             return {str(k): "<redacted>" if str(k) in blocked else self._safe(v) for k, v in value.items()}
         if isinstance(value, list):
-            return [self._safe(v) for v in value[: self.MAX_ATTACHMENTS]]
+            return [self._safe(v) for v in value]
         return value
 
     def enqueue(self, *, session_id: str, client_turn_id: str, message: str,
@@ -192,14 +192,16 @@ class AgentRuntimeFollowupQueue:
 
     def transition_steers(self, *, session_id: str, turn_id: str, client_turn_id: str,
                           draining: set[str] | None = None, consumed: set[str] | None = None,
-                          stopped: bool = False, stopping: bool = False) -> list[dict[str, Any]]:
+                          stopped: bool = False, stopping: bool = False, only_consumed: bool = False) -> list[dict[str, Any]]:
         """Move exact turn-owned records before use or at terminal handoff."""
+        consumed = consumed or set()
         with self._ports.lock:
             entries = [entry for entry in self._entries
                        if entry.get("status") in self.LIVE_STEER_STATES
                        and entry.get("runtimeSessionId") == session_id
                        and entry.get("steerTurnId") == turn_id
                        and entry.get("targetClientTurnId") == client_turn_id
+                       and (not only_consumed or entry["clientTurnId"] in consumed)
                        and (not stopping or entry["status"] == "steering")
                        and (draining is None or entry["clientTurnId"] in draining)]
             if not entries:
@@ -210,7 +212,7 @@ class AgentRuntimeFollowupQueue:
                     entry["status"] = "steer_inflight"
                 elif stopping:
                     entry["status"] = "steer_stopping"
-                elif entry["clientTurnId"] in (consumed or set()):
+                elif entry["clientTurnId"] in consumed:
                     self._make_terminal_tombstone(entry, "acked")
                 elif self.is_targeted_relay(entry):
                     # The attributed note is already saved in the transcript.

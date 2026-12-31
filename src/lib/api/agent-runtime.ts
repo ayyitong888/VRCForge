@@ -455,6 +455,7 @@ export type AgentRuntimeFollowup = {
   sessionId: string;
   clientTurnId: string;
   targetClientTurnId?: string;
+  steerNeedsConfirmation?: boolean;
   questionId?: string;
   continuationSource?: string;
   message: string;

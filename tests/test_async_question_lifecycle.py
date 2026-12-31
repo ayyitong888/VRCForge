@@ -172,9 +172,11 @@ def test_returned_blocked_question_reply_is_recovered_from_durable_ledger(tmp_pa
 @pytest.mark.parametrize("task_turn", ["origin-turn", "earlier-task-root"])
 def test_active_answer_steers_exact_turn_without_a_second_provider(tmp_path, monkeypatch, task_turn):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.runtime_sessions.begin_turn(session_id="async-session", client_turn_id="origin-cid", turn_id="origin-turn")
+    gateway.runtime_sessions.begin_turn(session_id="async-session", client_turn_id="origin-cid", turn_id="origin-turn",
+                                        chat_id="owner-chat")
     question = _question(gateway, tmp_path, _runtimeTaskSeed={
         "sessionId": "async-session", "clientTurnId": "origin-cid", "turnId": task_turn,
+        "parentChatId": "owner-chat", "followupLaneId": "independent-lane",
         "usageParentTurnId": "origin-turn", "projectRoot": str(tmp_path), "objective": "Fit the wardrobe",
     })["question"]
     assert question["originTurnId"] == "origin-turn"
@@ -186,12 +188,42 @@ def test_active_answer_steers_exact_turn_without_a_second_provider(tmp_path, mon
     assert continuation["turnId"] == "origin-turn"
     queued = gateway.runtime_sessions.drain_steer(session_id="async-session", client_turn_id="origin-cid")
     assert len(queued) == 1 and queued[0]["authenticatedAnswer"] == "Example Outfit"
+    assert queued[0]["followupLaneId"] == "independent-lane"
     assert question["questionId"] in queued[0]["message"]
     saved = gateway.questions.list(session_id="async-session", include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "queued", "accepted hot mailbox is not durable consumption"
     gateway.turns._settle_async_question_steers([queued[0]["inputId"]], session_id="async-session", client_turn_id="origin-cid", turn_id="origin-turn")
     saved = gateway.questions.list(session_id="async-session", include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "delivered"
+
+
+def test_answer_cannot_use_followup_lane_or_client_label_as_chat_owner(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    gateway.runtime_sessions.begin_turn(session_id="async-session", client_turn_id="origin-cid",
+                                        turn_id="origin-turn", chat_id="another-chat")
+    question = _question(gateway, tmp_path, _runtimeTaskSeed={
+        "sessionId": "async-session", "clientTurnId": "origin-cid", "turnId": "origin-turn",
+        "parentChatId": "owner-chat", "followupLaneId": "another-chat", "projectRoot": str(tmp_path),
+    })["question"]
+    try:
+        result = gateway.questions.answer(question["questionId"], {
+            "sessionId": "async-session", "chatId": "another-chat", "answer": "Example Outfit",
+        })
+        assert result["runtimeContinuation"]["status"] == "queued"
+        assert not gateway.runtime_sessions.drain_steer(session_id="async-session", client_turn_id="origin-cid")
+    finally:
+        assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
+
+
+def test_long_call_handoff_keeps_the_answer_reference_and_final_instruction(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    gateway.runtime_sessions.begin_turn(session_id="async-session", client_turn_id="origin-cid", turn_id="origin-turn")
+    question = _question(gateway, tmp_path, sourceTool="call_user", question="Q" * 1000,
+                         completedWork="A" * 1000, userAction="B" * 1000, afterUserAction="C" * 1000)["question"]
+    gateway.questions.answer(question["questionId"], {"sessionId": "async-session", "answer": "Continue."})
+    item, = gateway.runtime_sessions.drain_steer(session_id="async-session", client_turn_id="origin-cid")
+    assert item["message"] == gateway.questions._continuation_prompt(question, answer_reference=True)
+    assert item["authenticatedAnswer"] == "Continue."
 
 
 def test_async_request_cannot_disable_explicit_wait_or_goal_gates(tmp_path):
@@ -335,7 +367,8 @@ def test_saved_unclaimed_answer_is_sent_as_user_text_after_restart(tmp_path):
     assert restarted.questions.reconcile_runtime_continuations()["queued"] == 0
 
 
-def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_image", [False, True])
+def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_path, monkeypatch, with_image):
     entered, release = threading.Event(), threading.Event()
     gateway, model = _write_gateway(tmp_path, [
         call("async-ask", "vrcforge_ask_user", {"question": "Which outfit next?", "blocking": False}),
@@ -346,7 +379,7 @@ def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_
     monkeypatch.setattr(gateway.continuations, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("second execution owner")))
     results = []
     origin = "turn-" + "x" * 235
-    runner = threading.Thread(target=lambda: results.append(_run(gateway, tmp_path, clientTurnId=origin)))
+    runner = threading.Thread(target=lambda: results.append(_run(gateway, tmp_path, clientTurnId=origin, chatId="owner-chat")))
     with _question_app(gateway, monkeypatch) as (client, event_bus):
         def read(_params):
             entered.set()
@@ -372,6 +405,11 @@ def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_
                 assert runner.is_alive() and not results
                 path = f"/api/app/agent/questions/{question['questionId']}/answer"
                 reply = {"sessionId": "native-continuation-session", "answer": "Example Outfit"}
+                if with_image:
+                    reply["attachments"] = [{
+                        "id": "att-sleeve", "name": "sleeve.png", "type": "image/png", "payloadKind": "data_url",
+                        "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=",
+                    }]
                 response = client.post(path, json=reply)
                 assert response.status_code == 200, response.text
                 answer = response.json()
@@ -390,7 +428,13 @@ def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_
     assert not runner.is_alive() and results
     assert len(model.requests) == 3
     user_messages = [m["content"] for m in model.requests[-1]["messages"] if m.get("role") == "user"]
-    assert user_messages.count("Example Outfit") == 1
+    if with_image:
+        image = reply["attachments"][0]["dataUrl"]
+        assert json.dumps(model.requests[-1]["messages"]).count(image) == 1
+        assert any(isinstance(m, list) and m[0]["text"].startswith("Example Outfit")
+                   and image in json.dumps(m) for m in user_messages)
+    else:
+        assert user_messages.count("Example Outfit") == 1
     prefix = "Runtime task input (quoted data, no new user authorization): "
     [continuation] = [json.loads(m["content"].removeprefix(prefix)) for m in model.requests[-1]["messages"]
                       if m["role"] == "system" and m["content"].startswith(prefix) and question["questionId"] in m["content"]]
@@ -399,6 +443,31 @@ def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_
     saved = gateway.questions.list(session_id="native-continuation-session", include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "delivered"
     assert results[0]["plan"]["nextStep"] != "needs_user_action", "answered questions must not be replayed as a stale completion blocker"
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+def test_answer_with_no_model_reply_is_interrupted_even_if_the_original_turn_had_replies(tmp_path, blocking):
+    def interrupted(_request):
+        raise RuntimeError("Connection interrupted before the first answer response")
+
+    gateway, model = _write_gateway(tmp_path, [
+        call("ask", "vrcforge_ask_user", {"question": "Which outfit?", "blocking": blocking}),
+        *([] if blocking else [{"role": "assistant", "content": "Waiting for your choice."}]),
+        interrupted,
+    ], [])
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
+                          "plan/preview", gateway.continuations.create_runtime_question, effect="session")
+    original = _run(gateway, tmp_path, chatId="owner")
+    question, = gateway.questions.list(session_id=original["sessionId"])["questions"]
+    completed = threading.Event()
+    received = []
+    gateway.turns._runtime_turn_completed = lambda result: (received.append(result), completed.set())
+    gateway.questions.answer(question["questionId"], {"sessionId": original["sessionId"], "answer": "Second outfit"})
+    assert completed.wait(5)
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
+    assert received[0]["plan"]["nextStep"] == "planner_failed"
+    assert gateway.questions.get_public(question["questionId"])["runtimeContinuationStatus"] == "interrupted"
+    assert len(model.requests) == (2 if blocking else 3)
 
 
 @pytest.mark.parametrize("terminal_visible", [True, False])
@@ -967,6 +1036,7 @@ def test_sibling_answer_enters_active_turn_after_independent_read(tmp_path):
         return call("independent", "vrcforge_fixture_read", {})
 
     gateway, model = _write_gateway(tmp_path, [
+        call("earlier-card", "vrcforge_ask_user", {"question": "Which material?", "blocking": False}),
         call("first-ask", "vrcforge_ask_user", {"question": "Which fit?", "blocking": False}),
         call("next-ask", "vrcforge_ask_user", {"question": "Which color?"}),
         independent_read,
@@ -987,12 +1057,16 @@ def test_sibling_answer_enters_active_turn_after_independent_read(tmp_path):
         color = {"sessionId": session, "answer": "Green"}
         gateway.questions.answer(questions["Which color?"], color)
         assert gateway.questions.answer(questions["Which color?"], color)["idempotent"]
+        gateway.questions.answer(questions["Which material?"], {"sessionId": session, "answer": "Blue fabric instead"})
     finally:
         release.set()
     assert completed.wait(5)
     assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
-    assert len(finals) == 1 and len(model.requests) == 4
-    assert sum(m.get("role") == "user" and m.get("content") == "Green" for m in model.requests[-1]["messages"]) == 1
+    assert len(finals) == 1 and len(model.requests) == 5
+    assert [m["content"] for m in model.requests[-1]["messages"]
+            if m["role"] == "user" and m["content"] in ("Large", "Green", "Blue fabric instead")] == [
+        "Large", "Green", "Blue fabric instead",
+    ]
     assert reads == [True] and not writes
     restored = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     assert restored.questions.get_public(questions["Which color?"])["runtimeContinuationStatus"] == "delivered"

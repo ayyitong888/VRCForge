@@ -137,6 +137,15 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
             finally:
                 composition.AGENT_GATEWAY = original_gateway
 
+    def test_internal_queue_rejects_oversized_attachment_list_without_dropping_its_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
+            queue = gateway._runtime_followup_queue
+            receipt = queue.enqueue(session_id="session", client_turn_id="input", message="Read all files.",
+                                    attachments=[{"name": str(n)} for n in range(queue.MAX_ATTACHMENTS + 1)])
+            self.assertEqual(receipt.get("reason"), "attachments_oversize")
+            self.assertEqual(queue.list(), [])
+
     def test_message_endpoints_reject_independent_attachment_overflow(self) -> None:
         files = [{"id": f"file-{i}", "name": f"file-{i}.txt"} for i in range(11)]
         quotes = [{"id": f"selection-{i}", "name": "Selected text", "text": "quote"} for i in range(6)]

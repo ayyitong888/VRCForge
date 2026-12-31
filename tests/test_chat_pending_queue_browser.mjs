@@ -34,6 +34,7 @@ const bundled = await build({
       const [sent,setSent]=useState(false);
       window.queueState=queued;
       window.setQueueText=text=>setQueued(current=>current.map(turn=>({...turn,text})));
+      window.setDeferredStatus=queueStatus=>setQueued([{...pending,queueStatus,deferredSteer:true}]);
       window.setQueuePhase=queueTransition=>setQueued(current=>current.map(turn=>({...turn,queueTransition})));
       window.markSent=()=>{setQueued([]);setSent(true);};
       window.restoreQueue=()=>setQueued([pending]);
@@ -125,6 +126,12 @@ try {
   const row = page.locator('[data-chat-pending-turn="queued-turn-1"]');
   await row.waitFor().catch(cause=>{throw new Error(`pending queue fixture did not render: ${errors.join(" | ") || cause.message}`);});
   assert.doesNotMatch(await page.locator("[data-chat-pending-queue]").innerText(), /chat\.(queued|pendingQueue)/);
+  for (const [state, label] of [["queued", "chat.queued"], ["delivery_unverified", "chat.deliveryUnverifiedShort"], ["paused", "chat.paused"]]) {
+    await page.evaluate(status => window.setDeferredStatus(status), state);
+    await page.waitForFunction(text => document.querySelector("[data-chat-pending-turn]")?.innerText.includes(text), label);
+    assert.equal(await row.getByRole("status").innerText(), label, "the visible row distinguishes a deferred steer from an uncertain delivery");
+  }
+  await page.evaluate(() => window.restoreQueue());
   assert.equal(await page.locator("[data-chat-history-scroll] [data-history-item='queued-user']").count(), 0, "pending queued user input is hidden from sent history");
   assert.equal(await page.locator("[data-chat-history-scroll] [data-history-item='old']").innerText(), "已发送历史", "ordinary sent history remains visible");
   assert.equal(await row.locator("[data-chat-pending-turn-preview]").innerText(), "待发送提示", "queued message appears as a compact preview above composer");
@@ -166,7 +173,7 @@ try {
   assert.equal(await row.locator('[data-chat-pending-action-status]').innerText(),'chat.queueActionTimedOut');
   assert.equal(await row.count(),1,'a timed out steer keeps the original message available');
   assert.equal(await row.locator('[data-chat-pending-turn-steer]').isDisabled(),false,'a failed action can be retried');
-  await page.evaluate(()=>window.nextQueueActionFailure={action:'edit',outcome:'failed'});
+  await page.evaluate(()=>{window.setDeferredStatus('paused');window.nextQueueActionFailure={action:'edit',outcome:'failed'};});
   await row.locator('[data-chat-pending-turn-edit]').click();
   await page.waitForFunction(()=>document.querySelector('[data-chat-pending-action-status]')?.textContent==='chat.queueActionFailed');
   assert.equal(await row.count(),1,'a failed edit keeps the original message queued');

@@ -95,7 +95,9 @@ from backend.approval.checkpoints import (
 from backend.approval.transaction_dispatch import _confirmed_no_write_failure
 from backend.approval.transaction_steps import authorize_steps, bind_group, check_current_group, native_write_receipt
 from backend.unity.batch_writes import supervised_group
-from backend.approval.write_preparation import _prepare_write_arguments, _write_policy, _write_preparation, _write_rejection, check_import_scope
+from backend.approval.write_preparation import (
+    _prepare_write_arguments, _write_policy, _write_preparation, _write_rejection, check_import_scope, check_write_input,
+)
 from backend.approval.policy import (
     AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, _requires_pre_write_checkpoint,
     automatic_checkpoint, extract_approval_id, is_unity_undo_write, saves_scene, unity_undo_receipt,
@@ -2320,16 +2322,11 @@ class AgentApprovalTransactionService:
         if mode == "roslyn_full_auto" and normalize_execution_mode(config.execution_mode) != mode:
             code = "permission_changed"
             reason = "Full Permission changed before dispatch. Request this write under the current mode."
-        elif mode == "roslyn_full_auto" and task.get("clientTurnId") and self._ports.runtime_steer_pending(
-            session_id=task["sessionId"], client_turn_id=task["clientTurnId"],
-        ):
-            code = "write_instruction_changed"
-            reason = "A newer user input is waiting. Reassess this operation against it."
         elif self._scene_save_deferred(target, arguments, task, approval.get("approvedUnityExecutionPlan")):
             code = "scene_save_deferred"
             reason = "Scene saving was deferred before dispatch. Request approval for this save if it is still needed."
         else:
-            return
+            return check_write_input(self._ports, target, task)
         raise AgentGatewayError(reason, cause_code=code, operation_kind="write", tool=target,
                                 tool_routing_started=False, mutation_started=False, committed=False, commit_state="not_started")
 
@@ -2748,9 +2745,12 @@ class AgentApprovalTransactionService:
             lane_root, parent_id, operation_id=approval_id, target_tool=pre_target_tool, session=pre_session,
             arguments=pre_arguments, approval=peek,
         ) as reservation, self._ports.state.shared_state_lock:
-            if reservation.cancelled:
-                return reservation.cancelled
             approval = self._ports.state.approvals.get(approval_id) or self._load_approval_from_audit(approval_id)
+            if reservation.cancelled:
+                if automatic_mode and approval and approval.get("status") == "approved":
+                    stopped = self._set_approval_status(approval_id, "cancelled")
+                    return {**reservation.cancelled, "outcome": reservation.cancelled, "approval": stopped["approval"]}
+                return reservation.cancelled
             if not approval:
                 if self._reconcile_unrecoverable_linked_approval(approval_id):
                     raise AgentGatewayError(
@@ -2974,6 +2974,15 @@ class AgentApprovalTransactionService:
                     write_handler, arguments, ensure_dict(approval.get("approvedUnityExecutionPlan")),
                     self._ports.state.write_handlers, enabled=current_config.auto_checkpoints_enabled,
                 )
+
+            def handler_starting():
+                self._observe_apply_lifecycle("handler_starting", approval, checkpoint=checkpoint,
+                                              arguments_digest=handler_arguments_digest)
+                # Input can arrive during verification or checkpoint I/O. Recheck before
+                # starting recovery ownership or handing any operation to its writer.
+                if automatic_mode:
+                    check_write_input(self._ports, target_tool, task_context or self._ports.runtime_turn_context())
+
             # Chat repair and skill mutations need their writer locks even when
             # the user turns backups off. Other writes release storage before Core I/O.
             with ExitStack() as writers:
@@ -3014,8 +3023,7 @@ class AgentApprovalTransactionService:
                         else:
                             approval["checkpoint"] = checkpoint
                             self._observe_apply_lifecycle("checkpoint_created", approval, checkpoint=checkpoint)
-                            self._observe_apply_lifecycle("handler_starting", approval, checkpoint=checkpoint,
-                                                          arguments_digest=handler_arguments_digest)
+                            handler_starting()
                             if target_tool == groups.NAME:
                                 capture_pending = False
                                 transaction_plan, recovery, _ = transaction_dispatch.register(
@@ -3030,8 +3038,7 @@ class AgentApprovalTransactionService:
                 if not checkpoint:
                     approval.update(skip_info)
                     call_trace.update(skip_info)
-                    self._observe_apply_lifecycle("handler_starting", approval, checkpoint=None,
-                                                  arguments_digest=handler_arguments_digest)
+                    handler_starting()
                 failure_layer = "approved_write_execution"
                 if target_tool == "vrcforge_shell_execute" and (
                     (project_root and not host_shell and classification.get("readOnly") is not True)

@@ -288,7 +288,7 @@ pub(crate) struct DesktopAgentRunDetailRequest {
     timeout_ms: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopAgentRunQueuedRequest {
     agent_mode: Option<String>,
@@ -297,10 +297,13 @@ pub(crate) struct DesktopAgentRunQueuedRequest {
     #[serde(default)]
     plan_mode: bool,
     session_id: Option<String>,
+    chat_id: Option<String>,
     lane_id: Option<String>,
     client_turn_id: String,
     target_client_turn_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     attachments: Option<Vec<serde_json::Value>>,
     provider: Option<String>,
     provider_label: Option<String>,
@@ -308,6 +311,7 @@ pub(crate) struct DesktopAgentRunQueuedRequest {
     project_path: Option<String>,
     project_root: Option<String>,
     project_type: Option<String>,
+    #[serde(skip_serializing)]
     timeout_ms: Option<u64>,
 }
 
@@ -1278,6 +1282,21 @@ mod agent_message_transport_tests {
     }
 
     #[test]
+    fn queue_body_preserves_the_owner_separately_from_the_lane() {
+        let request: super::DesktopAgentRunQueuedRequest = serde_json::from_value(serde_json::json!({
+            "sessionId": "runtime", "chatId": "owner", "laneId": "followups",
+            "clientTurnId": "new", "targetClientTurnId": "active",
+            "attachments": [{"name": "fixture.txt"}], "timeoutMs": 30000
+        })).unwrap();
+        let body = serde_json::json!(request);
+        assert_eq!(body["chatId"], "owner");
+        assert_eq!(body["laneId"], "followups");
+        assert_eq!(body["targetClientTurnId"], "active");
+        assert_eq!(body["attachments"][0]["name"], "fixture.txt");
+        assert!(body.get("timeoutMs").is_none());
+    }
+
+    #[test]
     fn recovery_archive_preserves_long_text_separately_from_history() {
         let text = format!("{}TAIL", "original fact ".repeat(2500));
         let archive = serde_json::json!({"sourceEntries": [{"role": "user", "text": text}]});
@@ -1341,24 +1360,7 @@ pub async fn record_agent_run_queued(
         backend_json_request_with_error_envelope(
             "POST",
             "/api/app/agent/runs/queue".to_string(),
-            Some(serde_json::json!({
-                "sessionId": request.session_id,
-                "laneId": request.lane_id,
-                "clientTurnId": request.client_turn_id,
-                "targetClientTurnId": request.target_client_turn_id,
-                "agentMode": request.agent_mode,
-                "thinkingLevel": request.thinking_level,
-                "subAgentRoute": request.sub_agent_route,
-                "planMode": request.plan_mode,
-                "message": request.message,
-                "attachments": request.attachments.unwrap_or_default(),
-                "provider": request.provider,
-                "providerLabel": request.provider_label,
-                "model": request.model,
-                "projectPath": request.project_path,
-                "projectRoot": request.project_root,
-                "projectType": request.project_type,
-            })),
+            Some(serde_json::json!(request)),
             request.timeout_ms.or(Some(30_000)),
         )
     })

@@ -233,6 +233,22 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
             "createdAt": "",
         }])
 
+    def test_only_dispatched_composer_messages_belong_to_dialogue(self):
+        harness = Harness()
+        service = harness.service()
+        chat = harness.chats["source"]
+        chat["items"] = [
+            {"type": "user", "text": "Sent", "clientTurnId": "sent", "queuedFrom": True},
+            {"type": "user", "text": "Later", "composerQueued": True, "queueStatus": "queued"},
+            {"type": "user", "text": "Withdrawn", "queueStatus": "cancelled"},
+            {"type": "user", "text": "Unconfirmed", "queuedFrom": True, "queueStatus": "delivery_unverified"},
+        ]
+        request = {**trusted_context(), "chatId": "source"}
+        self.assertEqual([m["text"] for m in service.read_conversation(request)["messages"]], ["Sent"])
+        overview = service.read_conversation({**request, "mode": "overview"})
+        self.assertEqual(overview["latestHumanHandoff"]["text"], "Sent")
+        self.assertEqual([r["text"] for r in service._history_before(chat, "next")], ["Sent"])
+
     def test_read_only_loads_target_and_uses_trusted_host_scope(self):
         harness = Harness()
         result = harness.service().read_conversation({**trusted_context(), "chatId": "offscreen"})
@@ -441,7 +457,7 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
                               _resolvedRuntimeTurnId="last-runtime-turn",
                               _resolvedRuntimeClientTurnId="active-turn")
                 gateway._runtime_session_state.begin_turn(
-                    session_id="offscreen-session", turn_id="last-runtime-turn", client_turn_id="active-turn",
+                    session_id="offscreen-session", turn_id="last-runtime-turn", client_turn_id="active-turn", chat_id="offscreen",
                 )
                 note = service.send_message({
                     **trusted_context(), "chatId": "offscreen", "message": "Note for the next review.",

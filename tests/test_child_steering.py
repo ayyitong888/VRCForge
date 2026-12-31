@@ -57,13 +57,14 @@ def test_parent_input_reaches_child_once_across_retirement(tmp_path, monkeypatch
                                     child_steering=gateway.turns.steering)
     seed = {"sessionId": "parent", "projectRoot": str(tmp_path), "clientTurnId": "owner"}
     source = registry.create_task(role="llm_readonly", task="Check the fixture.", display_name="Reviewer",
-                                  parent_session_id="parent", project_path=str(tmp_path),
+                                  parent_session_id="parent", parent_chat_id="parent-chat", project_path=str(tmp_path),
                                   params={"_taskSeed": seed, "model": "fixture-child-model"})["task"]
     try:
         assert entered.wait(5)
         for foreign in ({"sessionId": "other"}, {"projectRoot": "other"}):
             assert not registry.resume_task(source["id"], task="Forbidden", task_seed={**seed, **foreign})["ok"]
         result = registry.resume_task(source["id"], task="FOLLOW_UP_SENTINEL", task_seed=seed, thinking_level="high")
+        assert result["ok"], result
         assert result["mode"] == ("followup" if phase == "retired" else "steer")
         assert result["taskId"] == source["id"]
     finally:
@@ -80,3 +81,55 @@ def test_parent_input_reaches_child_once_across_retirement(tmp_path, monkeypatch
     assert "FOLLOW_UP_SENTINEL" in messages and "parent_agent" in messages
     assert "Forbidden" not in messages
     assert not gateway.turns.steering.list_runtime_followups(session_id=source["childSessionId"], include_terminal=False)
+
+
+@pytest.mark.parametrize("boundary", ["claimed", "created", "retired"])
+def test_restart_settles_only_the_child_that_owns_the_parent_note(tmp_path, monkeypatch, boundary):
+    gateway, _, _ = _child_gateway(tmp_path, [])
+    steering = gateway.turns.steering
+    dispatched, callbacks = [], []
+
+    def handler(payload, _):
+        dispatched.append(payload["task"])
+        return {"ok": True, "resumable": True}
+
+    def registry(**kwargs):
+        return SubAgentTaskRegistry(tmp_path / "tasks", build_sub_agent_roles(), {"llm_readonly": handler},
+                                    task_finished=callbacks.append, child_steering=steering, **kwargs)
+
+    original = registry(wait_parent_idle=lambda *args, **kwargs: False)
+    task_id = original.create_task(role="llm_readonly", task="Inspect", parent_session_id="parent",
+                                   params={"_taskSeed": {"sessionId": "parent"}})["task"]["id"]
+    original._threads[task_id].join(5)
+    source = original._tasks[task_id]
+    with original._child_input_boundary(), original._lock:
+        assert original._steer_child_locked(source, "Recheck", "high")["ok"]
+
+    class Restart(Exception):
+        pass
+
+    def interrupt(*args, **kwargs):
+        raise Restart
+
+    # Stop at a durable boundary, before the successor can contact its provider.
+    with monkeypatch.context() as stage:
+        stage.setattr(original, "_run_task", lambda *_: None)
+        if boundary == "claimed":
+            stage.setattr(original, "_start_child_turn", interrupt)
+        elif boundary == "created":
+            stage.setattr(original, "_record_parent_delivery_locked", interrupt)
+        else:
+            stage.setattr(steering, "ack_runtime_followup", interrupt)
+        with pytest.raises(Restart):
+            original._notify_task_finished(task_id)
+
+    restored = registry()
+    for thread in restored._threads.values():
+        thread.join(5)
+    successor, = (t for t in restored._tasks.values() if t.resume_of == task_id)
+    assert successor.task == "Recheck"
+    assert dispatched == (["Inspect", "Recheck"] if boundary == "claimed" else ["Inspect"])
+    assert [(event["subAgentTaskId"], event["status"]) for event in callbacks] == [
+        (successor.id, "completed" if boundary == "claimed" else "interrupted")]
+    entry, = steering.list_runtime_followups(session_id=source.child_session_id)
+    assert entry["status"] == "acked"

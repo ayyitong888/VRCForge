@@ -46,6 +46,12 @@ def terminal_turn_status(plan: Mapping[str, Any]) -> dict[str, Any]:
     return runtime_turn_status(status, error=error)
 
 
+def unconfirmed_followup(response: Mapping[str, Any]) -> bool:
+    """Only an unsuccessful first request can return a queued input to its owner."""
+    return (response.get("modelReplyCount") == 0
+            and terminal_turn_status(ensure_dict(response.get("plan")))["status"] in {"failed", "interrupted"})
+
+
 def user_adjustment_wait_plan(reason: str = "") -> dict[str, Any]:
     notice = reason or "The adjustment proxy is ready. Finish the manual adjustment, then send a new message."
     return {"planner": "runtime", "businessStatus": {"code": "user_adjustment_handoff", "message": notice},
@@ -556,7 +562,7 @@ class SettledTurn:
 
     def record(
         self, *, state, runs, audit, memory_access, task_loop: AgentTaskLoop, params,
-        delegated_wait, user_action_wait, native_binding, native_turn, consumed_steer_input_ids,
+        delegated_wait, user_action_wait, consumed_steer_input_ids,
         child_read_only, usage_reconciliation, cancellation_reason, assignment_objective="",
     ) -> dict[str, Any]:
         if self.top_plan.get("nextStep") == "cancelled":
@@ -618,8 +624,6 @@ class SettledTurn:
             if run_status in {"completed", "failed", "denied", "cancelled", "blocked"}
             else ""
         )
-        if native_binding:
-            consumed_steer_input_ids[:] = native_turn.consumed_steer_input_ids
         stop_identity = {"session_id": self.session_id, "turn_id": self.turn_id, "client_turn_id": self.client_turn_id}
         stop_flags = {}
         if state.dispatch_stopped(**stop_identity):

@@ -11,6 +11,60 @@ from backend.host import composition as host
 from backend.host.gateway import AgentGateway
 
 
+@pytest.mark.parametrize("already_replied", [False, True])
+def test_queued_native_failure_only_releases_an_unconfirmed_message(tmp_path, monkeypatch, already_replied):
+    from tests.test_native_runtime_continuations import _write_gateway
+    from tests.test_native_runtime_gateway import call
+
+    def fail(_request):
+        raise RuntimeError("provider failed")
+
+    first = [call("inspect", "fixture_read", {})] if already_replied else []
+    gateway, model = _write_gateway(tmp_path, [*first, fail, {"role": "assistant", "content": "Accepted"}], [])
+    gateway.register_tool("fixture_read", "When to use: read. When NOT to use: write.",
+                          "read/debug", lambda _: {"ok": True}, write=False)
+    bind_app_turns(monkeypatch, host, gateway)
+    monkeypatch.setattr(host.APP_TURNS, "events", Mock(broadcast=AsyncMock()))
+    monkeypatch.setattr(host.APP_TURNS, "notify_foreground", None)
+    monkeypatch.setattr(host.CROSS_SESSION, "_service", Mock())
+    message = "Fit the second outfit"
+    queue = gateway.turns.steering
+    queued = queue.enqueue_runtime_followup({
+        "sessionId": "lane", "runtimeSessionId": "s", "chatId": "chat", "clientTurnId": "input", "message": message,
+    })
+    request = AgentRuntimeMessageRequest(message=message, session_id="s", chatId="chat", projectRoot=str(tmp_path),
+                                        clientTurnId="input", followupQueueId=queued["queueId"], followupLaneId="lane")
+    failed = asyncio.run(turn_routes.app_agent_runtime_message(request))
+    assert failed["plan"]["nextStep"] == "planner_failed"
+    item, = queue.list_runtime_followups(session_id="lane")
+    if already_replied:
+        assert item["status"] == "acked"
+        assert len(model.requests) == 2
+    else:
+        assert (item["status"], item["message"]) == ("paused", message)
+        retried = asyncio.run(turn_routes.app_agent_runtime_message(request))
+        assert retried["plan"]["nextStep"] == "done"
+        assert queue.list_runtime_followups(session_id="lane")[0]["status"] == "acked"
+        assert [sum(m["role"] == "user" and m["content"] == message for m in r["messages"])
+                for r in model.requests] == [1, 1]
+
+
+def test_queued_input_remains_owned_by_the_chat_that_received_it(tmp_path, monkeypatch):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    gateway.turns.run_turn = Mock(side_effect=AssertionError("wrong chat was admitted"))
+    bind_app_turns(monkeypatch, host, gateway)
+    queue = gateway.turns.steering
+    queued = queue.enqueue_runtime_followup({
+        "sessionId": "lane", "runtimeSessionId": "s", "chatId": "original", "clientTurnId": "input", "message": "task",
+    })
+    request = AgentRuntimeMessageRequest(message="task", session_id="s", chatId="other", clientTurnId="input",
+                                        followupQueueId=queued["queueId"], followupLaneId="lane")
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(turn_routes.app_agent_runtime_message(request))
+    assert failure.value.detail["code"] == "followup_queue_not_ready"
+    assert queue.list_runtime_followups(session_id="lane")[0]["status"] == "pending"
+
+
 def test_rejected_followup_keeps_input_and_can_be_reclaimed(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     queued = gateway.turns.steering.enqueue_runtime_followup({"sessionId": "lane", "clientTurnId": "input", "message": "do the requested task"})

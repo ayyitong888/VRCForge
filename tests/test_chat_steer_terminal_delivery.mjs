@@ -8,8 +8,16 @@ const { outputFiles } = await build({
   },
   format: "esm", platform: "node", bundle: true, write: false,
 });
-const { classifySteerReceipt, applyRuntimeResponseToChat, settleSteerQueue } =
+const { classifySteerReceipt, applyRuntimeResponseToChat, settleSteerQueue, orderQueuedTurns } =
   await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+const restored = [
+  { id: "separate", chatId: "other", queueSequence: 9 },
+  { id: "unconfirmed", chatId: "a", queueStatus: "delivery_unverified" },
+  { id: "later", chatId: "a", queueSequence: 3 }, { id: "earlier", chatId: "a", queueSequence: 2 },
+];
+orderQueuedTurns(restored);
+assert.deepEqual(restored.map(t => t.id), ["separate", "unconfirmed", "earlier", "later"],
+  "another chat's server sequence cannot move an item ahead of an unresolved submission");
 const intents = new Map(["consumed", "deferred", "busy", "unknown", "other"].map(id =>
   [id, { id, chatId: id === "other" ? "b" : "a", sessionId: "session" }]));
 const response = {

@@ -83,6 +83,8 @@ class TurnFeedback:
                        **({"question": (ref or {}).get("text", "")} if answer else {})}
             if answer and ref and ref.get("answerTaskId"):
                 request.update(_choice_fields(ref))
+                if item.get("attachments"):
+                    request["hasAnswerAttachments"] = True
         return feedback, request
 
 
@@ -116,14 +118,12 @@ def record_attachments(item, native_binding, observe, analyze_images):
         observe["turn"] = turn_context
 
 
-def memory_inputs(items, seen, pending_legacy_ids, native_binding, classify_steer):
+def memory_inputs(items, seen, classify_steer):
     """Record each ID once and let the caller apply memory requirements in input order."""
     for item in items:
         input_id = str(item.get("inputId") or "").strip()
         if input_id and input_id not in seen and len(seen) < 256:
             seen.add(input_id)
-            if not native_binding:
-                pending_legacy_ids.append(input_id)
             if not classify_steer(input_id).is_human and not item.get("authenticatedAnswer"):
                 continue
             yield str(item.get("authenticatedAnswer") or item.get("message") or "")

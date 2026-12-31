@@ -37,7 +37,7 @@ export function classifySteerReceipt(
       ))
       .map(([inputId]) => inputId),
   );
-  return { consumedSteerInputIds, deferredSteerFollowups, deferredSteerBackpressure, terminalUnverifiedSteerInputIds };
+  return { chatId, chatSessionId, consumedSteerInputIds, deferredSteerFollowups, deferredSteerBackpressure, terminalUnverifiedSteerInputIds };
 }
 
 export function applyRuntimeResponseToChat(current: ChatThread, {

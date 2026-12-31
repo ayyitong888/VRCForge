@@ -230,7 +230,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
             claims = [task for task in self._tasks.values() if task.parent_continuation_status == "dispatching"]
         # Runtime ledger reads precede the registry commit; never hold the source lock across them.
         confirmed = {task.id for task in claims if self._has_parent_receipt(task)}
-        with self._lock:
+        with self._child_input_boundary(), self._lock:
             if self._shutdown or self._startup_reconciled:
                 return False
             for task in claims:
@@ -240,6 +240,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
                     else:
                         self._record_parent_delivery_locked(task, "interrupted", reason="process_restart_after_dispatch")
             self._stage_existing_parent_continuations_locked()
+            self._recover_child_steers_locked()
             self._reconcile_parent_batches_locked()
             self._compact_settled_recovery_seeds_locked()
             pending_continuations = [

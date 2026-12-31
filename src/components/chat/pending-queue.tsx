@@ -9,6 +9,7 @@ export type QueuedChatTurn = {
   text: string;
   attachments: ChatAttachment[];
   queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled";
+  deferredSteer?: boolean;
   queueActionError?: { action: "enqueue" | "steer" | "edit" | "remove"; failure: "timed_out" | "failed" };
   staleBranch?: boolean;
   queueTransition?: "enqueue" | "dispatch";
@@ -38,6 +39,12 @@ function PendingQueuedTurnCard({
   const busy = activeAction !== null || Boolean(turn.queueTransition);
   const actionErrorText = turn.queueActionError?.failure === "timed_out"
     ? t("chat.queueActionTimedOut") : t("chat.queueActionFailed");
+  const status = turn.queueTransition || turn.queueActionError?.action === "edit" || turn.queueActionError?.action === "remove" ? undefined
+    : turn.queueStatus === "delivery_unverified" ? t("chat.deliveryUnverifiedShort")
+    : turn.queueStatus === "paused" ? t("chat.paused")
+    : turn.queueStatus === "waiting_for_resources" ? t("chat.waitingForResources")
+    : turn.queueStatus === "queued" && turn.deferredSteer && sending ? t("chat.queued")
+    : undefined;
   const runAction = async (action: "steer" | "edit" | "remove", callback?: (turnId: string) => void | Promise<unknown>) => {
     if (busy) return;
     setActiveAction(action);
@@ -60,7 +67,13 @@ function PendingQueuedTurnCard({
       ) : null}
       <p className="min-w-0 flex-1 truncate text-sm" data-chat-pending-turn-preview>{turn.text || t("chat.pendingQueue")}</p>
       <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground/70 group-hover:text-muted-foreground group-focus-within:text-muted-foreground">
-        {turn.queueActionError ? <span id={`chat-pending-action-status-${turn.id}`} role="status" aria-live="polite" data-chat-pending-action-status data-app-tooltip={actionErrorText} className="max-w-48 truncate text-[10px] text-destructive">{actionErrorText}</span> : null}
+        {status || turn.queueActionError ? (
+          <span id={`chat-pending-action-status-${turn.id}`} role="status" aria-live="polite" data-chat-pending-action-status
+            data-app-tooltip={turn.queueActionError ? actionErrorText : status}
+            className={`max-w-48 truncate text-[10px] ${turn.queueActionError ? "text-destructive" : ""}`}>
+            {status || actionErrorText}
+          </span>
+        ) : null}
         {sending && !turn.staleBranch ? (
           <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={turn.queueActionError?.action === "steer" ? actionErrorText : t("chat.sendQueuedNow")} aria-label={t("chat.sendQueuedNow")} aria-describedby={turn.queueActionError?.action === "steer" ? `chat-pending-action-status-${turn.id}` : undefined} disabled={busy} onClick={() => void runAction("steer", onSteer)} data-chat-pending-turn-steer={turn.id}>
             <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />

@@ -20,6 +20,8 @@ const scenarios=[
  ...['timeout','denied','busy'].map(name=>({name,chats:[{...owner,items:[...owner.items,restoredUser]},other],entries:[]})),
  {name:'rejection',chats:[owner,other],entries:[pending]},
  {name:'unknown',chats:[owner,other],entries:[pending]},
+ {name:'model-failed',chats:[owner,other],entries:[{...pending,status:'paused'}]},
+ ...['failure-before-reply','failure-after-reply','explicit-cancel'].map(name=>({name,chats:[owner,other],entries:[pending]})),
  {name:'recovered',chats:[{...owner,items:[...owner.items,restoredUser]},other],entries:[]},
  {name:'questions-race',chats:[withNext,other],entries:[]},
  {name:'queue-race',chats:[withNext,other],entries:[]},
@@ -62,6 +64,17 @@ export const sendAgentMessage=async(_e,_m,sessionId,_h,_a,options)=>{
     throw window.fixture.name==='unseen-child-ipc'?code:new window.ApiError(code,409,code);
   }
   if(window.fixture.name==='unknown')throw new Error('Transport response lost');
+  if(window.fixture.name==='failure-before-reply'&&window.sends.length===2){
+    const oldRun={sessionId,clientTurnId:options.clientTurnId,turnId:'failed-run',startedAt:new Date().toISOString()};
+    window.controller.applyFollowupReceipt(oldRun);
+    window.controller.applyRuntimeDelta({...oldRun,phase:'preparing'});
+  }
+  if(['failure-before-reply','failure-after-reply','explicit-cancel'].includes(window.fixture.name)&&window.sends.length===1){
+    const cancelled=window.fixture.name==='explicit-cancel';
+    window.fixture.entries=window.fixture.name==='failure-before-reply'?[{...window.fixture.entries[0],status:'paused'}]:[];
+    return {ok:false,sessionId,clientTurnId:options.clientTurnId,turnId:'failed-run',startedAt:new Date().toISOString(),
+      status:cancelled?'cancelled':'failed',plan:cancelled?{nextStep:'cancelled'}:{nextStep:'planner_failed',plannerFailure:{code:'timeout'}}};
+  }
   if(window.sends.length===1&&!['waiting-child','retired-loop'].includes(window.fixture.name))throw new window.ApiError('HTTP 409',409,{code:'followup_admission_rejected',message:'not admitted'});
   return {ok:true,sessionId,clientTurnId:options.clientTurnId,turnId:'successful-retry',startedAt:new Date().toISOString(),observe:{},plan:{reply:'done',summary:'done',nextStep:'done',planner:'fixture',shellNeeded:false},timeline:[]};
 };`;
@@ -136,6 +149,32 @@ try {
    }
  }
 
+ await page.goto(`http://127.0.0.1:${server.address().port}/?case=model-failed`);
+ await page.waitForFunction(()=>window.controller?.queued[0]?.queueStatus==='paused');
+ await page.evaluate(()=>window.controller.applyFollowupReceipt({
+   sessionId:'runtime-owner',clientTurnId:'input',turnId:'failed-run',startedAt:new Date().toISOString(),
+ }));
+ assert.deepEqual(await page.evaluate(()=>window.controller.queued.map(t=>[t.id,t.queueId,t.queueStatus])),
+   [['input','queued-answer','paused']], 'a previous start receipt cannot consume the failed attempt waiting for retry');
+ assert.equal(await page.evaluate(()=>window.sends.length),0);
+ for(const name of ['failure-before-reply','failure-after-reply','explicit-cancel']){
+   await page.goto(`http://127.0.0.1:${server.address().port}/?case=${name}`);
+   await page.waitForFunction(()=>window.sends.length===1&&!window.controller.isRunning('opaque-owner'));
+   const state=await page.evaluate(()=>({
+     queue:window.controller.queued.map(t=>[t.id,t.queueId,t.queueStatus]),
+     paused:window.chats[0].items.filter(i=>i.type==='user'&&i.queueStatus==='paused').map(i=>i.queueEnvelope?.queueId),
+     sends:window.sends.length,
+   }));
+   if(name==='failure-before-reply'){
+     assert.deepEqual(state,{queue:[['input','queued-answer','paused']],paused:['queued-answer'],sends:1});
+     await page.evaluate(()=>window.controller.resumeQueuedTurns(true));
+     await page.waitForFunction(()=>window.sends.length===2&&!window.controller.isRunning('opaque-owner'));
+     assert.deepEqual(await page.evaluate(()=>window.sends.map(s=>s.clientTurnId)),['input','input']);
+     assert.equal(await page.evaluate(()=>window.controller.queued.length),0);
+     assert.equal(await page.evaluate(()=>window.chats[0].items.some(i=>i.type==='agent'&&i.response.turnId==='successful-retry')),true,
+       'a previous run snapshot must not replace the current retry receipt');
+   }else assert.deepEqual(state,{queue:[],paused:[],sends:1});
+ }
  for(const name of ['unknown','recovered']) {
    await page.goto(`http://127.0.0.1:${server.address().port}/?case=${name}`);
    await page.waitForFunction(()=>window.controller?.queued[0]?.queueStatus==='delivery_unverified'&&!window.controller.isRunning());

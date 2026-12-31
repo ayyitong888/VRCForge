@@ -336,6 +336,48 @@ def test_steer_after_read_prevents_queued_write_and_respects_model_budget(tmp_pa
     assert result["plan"]["nextStep"] == ("paused" if budget == 1 else "done")
 
 
+@pytest.mark.parametrize(("mode", "boundary", "stop"), [
+    ("auto", "review", False),
+    ("auto", "review", True),
+    ("roslyn_full_auto", "checkpoint_created", False),
+    ("auto", "checkpoint_created", True),
+])
+def test_pending_user_input_supersedes_an_automatic_write_before_dispatch(tmp_path, mode, boundary, stop):
+    project = tmp_path / "UnityProject"
+    proposal = call("stale", "fixture_write", {"projectRoot": str(project), "value": "original"})
+    gateway, model, writes = _write_gateway_for_mode(tmp_path, [proposal, finish])
+    _set_mode(gateway, mode)
+    service = gateway.approval_transactions
+    message = "Use the second outfit by default instead."
+
+    def interrupt(stage, _):
+        if stage != boundary:
+            return
+        if stop:
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session", "clientTurnId": "native-turn"})
+        else:
+            assert gateway.turns.steering.submit_runtime_steer({
+                "sessionId": "native-session", "chatId": "wardrobe", "targetClientTurnId": "native-turn",
+                "clientTurnId": "correction", "message": message,
+            })["accepted"]
+
+    service.auto_approval_reviewer = lambda approval: interrupt("review", approval) or "allow_auto"
+    service.apply_lifecycle_observer = interrupt
+    result = run(gateway, project, chatId="wardrobe", message="Use the original outfit.", maxAgenticTurns=2)
+    assert not writes
+    assert not service._ports.checkpoint.active_apply_recoveries()
+    assert result["steps"][0]["status"] == "not_executed"
+    if stop:
+        assert result["plan"]["nextStep"] == "cancelled" and len(model.requests) == 1
+        approval, = service.list_approvals()
+        assert service.apply_approved({"approval_id": approval["id"]})["status"] == "not_executed"
+        assert not writes
+    else:
+        assert len(model.requests) == 2
+        assert [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "user"][-1] == message
+        assert result["consumedSteerInputIds"] == ["correction"]
+
+
 def test_stop_question_settles_remaining_proposals(tmp_path):
     from agent_runtime_native_turn import NativeRuntimeTurn
     from tests.test_native_runtime_continuations import _binding

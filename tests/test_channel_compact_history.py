@@ -35,6 +35,10 @@ EXPECTED = [{"role": "agent", "text": "latest summary"}, {"role": "user", "text"
 
 def test_runtime_history_after_reload_excludes_covered_dialogue_and_old_markers():
     items = json.loads(json.dumps(compacted_items()))
+    items.extend([
+        {"type": "user", "text": "Future work", "composerQueued": True},
+        {"type": "user", "text": "Needs confirmation", "queueStatus": "paused"},
+    ])
     before = copy.deepcopy(items)
     assert ChannelRuntimeAdapter._runtime_history(items) == EXPECTED
     assert items == before

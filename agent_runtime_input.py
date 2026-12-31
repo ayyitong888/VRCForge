@@ -87,6 +87,11 @@ def legacy_goal_input_ids(items: Sequence[object]) -> set[str]:
     }
 
 
+def undelivered_chat_input(item: Mapping[str, object]) -> bool:
+    # A completed follow-up can retain queuedFrom after its queue status is cleared.
+    return item.get("type") == "user" and bool(item.get("composerQueued") or item.get("queueStatus"))
+
+
 def chat_input_source(item: Mapping[str, object], goal_input_ids: set[str] | None = None) -> RuntimeInputSource:
     """Use stored delivery identity for both current and older chat rows."""
     if item.get("type") == "system_trigger":

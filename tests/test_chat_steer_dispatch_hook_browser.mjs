@@ -42,6 +42,7 @@ export const recordAgentRunQueued = async (endpoint, payload) => {
     await new Promise(resolve => { window.__releaseQueueAdmission = resolve; });
   }
   window.__queueRequests.push(payload);
+  if (window.__loseSteerReply) throw new Error("Transport response lost after acceptance");
   window.__queueObserved = { sessionId: payload.sessionId, clientTurnId: payload.clientTurnId, targetClientTurnId: payload.targetClientTurnId };
   const result = payload.targetClientTurnId && !window.__sendNowBecomesFollowup
     ? { ok: true, accepted: true, mode: "steer" }
@@ -191,6 +192,21 @@ window.__steerFixtureQueued = (id) => window.__controller.steerQueuedTurn(id);
   plugins: [{
     name: "steer-hook-test-stubs",
     setup(buildApi) {
+      buildApi.onResolve({ filter: /lib\/chat-local-inputs$/ }, args => args.importer.endsWith("use-chat-run-controller.ts")
+        ? { path: "local-input", namespace: "local-input" } : undefined);
+      buildApi.onLoad({ filter: /.*/, namespace: "local-input" }, () => ({
+        resolveDir: process.cwd(),
+        contents: `
+          import { recordLocalChatInput as persist } from "./src/lib/chat-local-inputs";
+          export { forgetLocalChatInputs } from "./src/lib/chat-local-inputs";
+          export async function recordLocalChatInput(...args) {
+            await persist(...args);
+            if (window.__holdInput === args[2]) await new Promise(resolve => { window.__releaseInput = resolve; });
+            if (window.__failedInput === args[2]) throw new Error("local save failed");
+            window.__savedInput = args[2];
+          }
+        `,
+      }));
       buildApi.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "react-i18next", namespace: "steer-stub" }));
       buildApi.onResolve({ filter: /^(?:\.\.\/){1,3}lib\/api$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
         ? ({ path: "app-api", namespace: "steer-stub" }) : undefined);
@@ -219,6 +235,60 @@ try {
   const page = await browser.newPage();
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  for (const mode of ["steer", "queue"]) {
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.locator("#hook-mounted").waitFor({ state: "attached" });
+    await page.evaluate(() => window.__startFixture());
+    await page.waitForFunction(() => window.__providerStarted);
+    await page.evaluate(deliveryMode => {
+      window.__post = (id, text) => window.__controller.submitTurn({
+        ...window.__provider, id, text, attachments: [], sessionId: "session-fixture",
+      }, { deliveryMode });
+      if (deliveryMode === "steer") window.__holdInput = "first";
+      else window.__holdQueueAdmission = true;
+      window.__first = window.__post("first", "Use the original outfit.");
+    }, mode);
+    await page.waitForFunction(() => !!(window.__releaseInput || window.__releaseQueueAdmission));
+    await page.evaluate(() => {
+      window.__failedInput = "second";
+      window.__second = window.__post("second", "Change the default to the second outfit.");
+      window.__third = window.__post("third", "Keep the boots.");
+    });
+    await page.waitForFunction(() => window.__savedInput === "third");
+    const requests = await page.evaluate(async () => {
+      (window.__releaseInput || window.__releaseQueueAdmission)();
+      await Promise.all([window.__first, window.__second, window.__third]);
+      return window.__queueRequests.map(({clientTurnId, targetClientTurnId}) => [clientTurnId, targetClientTurnId]);
+    });
+    assert.deepEqual(requests, ["first", "second", "third"].map(id => [id, mode === "steer" ? "active-turn-fixture" : undefined]),
+      "the submitted order survives a slow local save, a failed save and a delayed admission");
+  }
+  for (const terminalFirst of [false, true]) for (const consumed of [false, true]) {
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.waitForFunction(() => window.__controller);
+    await page.evaluate(() => window.__startFixture());
+    await page.waitForFunction(() => window.__providerStarted);
+    await page.evaluate(early => {
+      window.__holdQueueAdmission = early;
+      window.__loseSteerReply = true;
+      window.__submitFixtureSteer();
+    }, terminalFirst);
+    if (terminalFirst) await page.waitForFunction(() => window.__releaseQueueAdmission);
+    else await page.evaluate(() => window.__steerPromise);
+    await page.evaluate(accepted => window.__resolveProvider({
+      ok: true, sessionId: "session-fixture", turnId: "active-turn", plan: { nextStep: "done" },
+      ...(accepted ? { consumedSteerInputIds: ["console-steer-fixture"] }
+        : { deferredSteerFollowups: [{ inputId: "console-steer-fixture", queueId: "paused-row", sequence: 2, status: "paused" }] }),
+    }), consumed);
+    await page.waitForFunction(() => window.__chat.items.some(i => i.type === "agent"));
+    if (terminalFirst) await page.evaluate(() => window.__releaseQueueAdmission());
+    await page.evaluate(() => Promise.all([window.__activeRunPromise, window.__steerPromise]));
+    assert.deepEqual(await page.evaluate(() => ({
+      queued: window.__controller.queued.map(t => [t.queueId, t.queueStatus]), calls: window.__providerRequests.length,
+      rows: window.__chat.items.filter(i => i.clientTurnId === "console-steer-fixture" && !i.composerQueued && !i.queueStatus).length,
+    })), { queued: consumed ? [] : [["paused-row", "paused"]], calls: 1, rows: Number(consumed) },
+      "the terminal receipt supersedes a lost admission response in either order");
+  }
   for (const [agentMode, deliveryMode] of [["orchestrator", "steer"], ["orchestrator", "queue"], ["execute", "steer"]]) {
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.locator("#hook-mounted").waitFor({ state: "attached" });
@@ -582,9 +652,11 @@ try {
   assert.equal(await page.evaluate(() => window.__steerFixtureQueued("send-now-fallback")), "queued");
   const fallback = await page.evaluate(() => {
     const turn = window.__queuedTurns().find((item) => item.text === "Fix this");
-    return { id: turn.id, queueId: turn.queueId, item: window.__chat.items.find((item) => item.clientTurnId === turn.id) };
+    return { id: turn.id, queueId: turn.queueId, deferredSteer: turn.deferredSteer,
+      item: window.__chat.items.find((item) => item.clientTurnId === turn.id) };
   });
   assert.equal(fallback.item.queueStatus, "queued");
+  assert.equal(fallback.deferredSteer, true, "an automatic downgrade remains distinguishable from an explicit queue request");
   assert.equal(fallback.item.composerQueued, true, "Send now that is deferred by the runtime stays in the composer, not the timeline");
   assert.equal(await page.evaluate(() => window.__providerRequests.length), 8, "a queued fallback is not yet sent");
   await page.evaluate(() => window.__resolveProvider({

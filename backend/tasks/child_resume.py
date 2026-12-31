@@ -119,6 +119,7 @@ class ChildResume:
         steering = self._child_steering
         request = {
             "sessionId": source.child_session_id, "targetClientTurnId": source.id,
+            "chatId": source.parent_chat_id,
             "subAgentRoute": {"thinkingLevel": level},
             "clientTurnId": PARENT_STEER_PREFIX + secrets.token_hex(16), "message": message,
         }
@@ -165,7 +166,30 @@ class ChildResume:
             if task.parent_continuation_status == "pending":
                 self._record_parent_delivery_locked(task, "pending", reason="child_followup_paused", error=str(error))
             return False
+        self._settle_child_steer_locked(task, lease)
+        return True
+
+    def _settle_child_steer_locked(self, task, lease):
         if task.parent_continuation_status == "pending":
             self._record_parent_delivery_locked(task, "cancelled", reason="continued_in_child_session")
-        steering.ack_runtime_followup(*lease)
-        return True
+        self._child_steering.ack_runtime_followup(*lease)
+
+    def _recover_child_steers_locked(self):
+        """Finish a handoff interrupted between claiming the note and acknowledging its successor."""
+        steering = self._child_steering
+        if not steering:
+            return
+        for item in steering.list_runtime_followups(include_terminal=False):
+            if item["status"] != "claimed" or not item["clientTurnId"].startswith(PARENT_STEER_PREFIX):
+                continue
+            task = self._tasks.get(item.get("claimOwner"))
+            if not task or task.child_session_id != item["sessionId"]:
+                continue
+            lease = (item["queueId"], task.child_session_id, item["claimToken"])
+            # The lane claims only its head. A durable resumeOf row already
+            # owns that note, even if its first model call never started.
+            successor = self._tasks.get(self._resumed_by.get(task.id))
+            if successor is None:
+                steering.release_runtime_followup(*lease, keep_pending=True)
+            elif successor.params.get("_parentSteer") is True:
+                self._settle_child_steer_locked(task, lease)

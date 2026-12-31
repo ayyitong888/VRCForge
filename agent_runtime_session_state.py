@@ -581,6 +581,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         "_steer_mailboxes",
         "_steer_seen_ids",
         "_native_conversations",
+        "_native_steer_base",
         "_native_media",
         "_stream_context",
         "_user_adjustments",
@@ -610,6 +611,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         self._steer_mailboxes: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._steer_seen_ids: dict[tuple[str, str], set[str]] = {}
         self._native_conversations: dict[str, dict[str, Any]] = {}
+        self._native_steer_base: dict[str, tuple[dict, dict, tuple | None]] = {}
         self._native_media: dict[str, ToolMediaHistory] = {}
         self._stream_context = threading.local()
         self._user_adjustments: dict[tuple[str, str], dict[str, Any]] = {}
@@ -733,7 +735,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
 
     def _save_native(self, session_id: str, candidate: dict[str, Any], *, selections: dict | None = None) -> dict[str, Any]:
         store = self._ports.native_history_store
-        if store:
+        if store and session_id not in self._native_steer_base:
             saved = selections if selections is not None else serialize_tool_selections(self._sessions.get(session_id) or {})
             if "compactionRecovery" in candidate:
                 candidate = store.archive_recoveries(session_id, candidate)
@@ -745,6 +747,10 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         previous = self._native_conversations.get(session_id)
         media = self._native_media.get(session_id)
         if media and previous and previous.get("compactionEpoch", 0) != candidate.get("compactionEpoch", 0):
+            staged = self._native_steer_base.get(session_id)
+            if staged and staged[2] is None:
+                projection = media.rows, media.seen.copy(), media.delivered_sheets.copy()
+                self._native_steer_base[session_id] = staged[0], staged[1], projection
             media.compact()
         self._native_conversations[session_id] = candidate
         self._native_loaded.add(session_id)
@@ -820,6 +826,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
             self._steer_mailboxes.clear()
             self._steer_seen_ids.clear()
             self._native_conversations.clear()
+            self._native_steer_base.clear()
             self._native_media.clear()
             self._native_loaded.clear()
             self._native_compaction_attempts.clear()
@@ -911,6 +918,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
             self._native_compaction_attempts.pop(session_id, None)
             self._sessions.pop(session_id, None)
             self._native_conversations.pop(session_id, None)
+            self._native_steer_base.pop(session_id, None)
             self._native_media.pop(session_id, None)
             for key in [key for key in self._waiting_turns if key[0] == session_id]:
                 self._waiting_turns.pop(key)[1].set()
@@ -2835,7 +2843,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
         chat_id = str(chat_id or "").strip()[:180]
         target_client_turn_id = str(target_client_turn_id or "").strip()[:240]
         input_id = str(input_id or "").strip()[:180]
-        message = str(message or "").strip()[:4000]
+        message = str(message or "").strip()
         if not session_id or not target_client_turn_id or not input_id or not (message or attachments):
             return {"accepted": False, "mode": "followup", "reason": "invalid_request"}
         with self._ports.shared_state_lock:

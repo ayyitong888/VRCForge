@@ -55,7 +55,7 @@ def settle(gateway, kind, client, *, continues=True, change=None):
     start = dict(event="runtime_turn_started", status="running", **owner)
     public = project_runtime_turn_event(dict(**owner, plan=dict(
         nextStep="done", taskCompletion=dict(status="completed"), reply="OK")))
-    end = dict(event="runtime_turn_completed", status="completed", **owner, continuationEvent=public)
+    end = dict(event="runtime_turn_completed", status="completed", **owner, continuationEvent=public, modelReplyCount=1)
     if change:
         change(start, end, public)
     gateway.runtime_runs.append(start)
@@ -252,6 +252,21 @@ def test_new_question_can_link_an_exact_parked_parent(tmp_path):
     claim(gateway, "question", client, continues=False)
     settle(gateway, "question", client)
     assert reconcile(gateway, "question") == ("delivered", 0)
+
+
+@pytest.mark.parametrize("replies,expected", [(0, ("interrupted", 1)), (1, ("delivered", 0))])
+def test_failed_question_turn_needs_a_reply_to_confirm_the_answer(tmp_path, replies, expected):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    client = continuation_client_turn_id("root", "question", "q1")
+    claim(gateway, "question", client)
+
+    def fail(_start, end, public):
+        end.update(status="failed", modelReplyCount=replies)
+        public["plan"] = {"nextStep": "planner_failed"}
+
+    settle(gateway, "question", client, change=fail)
+    restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    assert reconcile(restarted, "question") == expected
 
 
 def test_question_ack_error_after_actual_turn_settlement(tmp_path, monkeypatch):

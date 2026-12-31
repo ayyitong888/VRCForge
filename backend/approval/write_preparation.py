@@ -18,6 +18,26 @@ def _write_rejection(tool: str, message: str, status_code: int = 400) -> AgentGa
     )
 
 
+def check_write_input(ports, target, task) -> None:
+    """An automatic action belongs to the turn that actually requested it."""
+    session_id, client_id = task.get("sessionId"), task.get("clientTurnId")
+    if not session_id or not client_id:
+        return
+    turn_id = task.get("usageParentTurnId") or task.get("turnId") or ""
+    if ports.runtime_cancel_requested and ports.runtime_cancel_requested(
+        session_id=session_id, turn_id=turn_id, client_turn_id=client_id,
+    ):
+        code = "user_stop"
+        reason = "The user stopped the turn before the write started."
+    elif ports.runtime_steer_pending(session_id=session_id, client_turn_id=client_id):
+        code = "write_instruction_changed"
+        reason = "A newer user input is waiting. Reassess this operation against it."
+    else:
+        return
+    raise AgentGatewayError(reason, cause_code=code, operation_kind="write", tool=target,
+                            tool_routing_started=False, mutation_started=False, committed=False, commit_state="not_started")
+
+
 def check_import_scope(tool, plan):
     """Check a built or validated plan, including calls before a resume offset."""
     try:

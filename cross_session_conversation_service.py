@@ -19,7 +19,7 @@ from backend.sessions.queue import (
     MAX_CROSS_SESSION_WAKE_HOPS,
     cross_session_wake_chain,
 )
-from agent_runtime_input import RuntimeInputSource, chat_input_source, legacy_goal_input_ids
+from agent_runtime_input import RuntimeInputSource, chat_input_source, legacy_goal_input_ids, undelivered_chat_input
 from background_goal_runtime import classify_runtime_plan_outcome
 from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload
 from runtime_error_schema import runtime_error
@@ -816,6 +816,7 @@ class CrossSessionConversationService:
         if active_client_turn_id:
             accepted = self._submit_steer({
                 "sessionId": session_id,
+                "chatId": chat_id,
                 "targetClientTurnId": active_client_turn_id,
                 "clientTurnId": client_turn_id,
                 "message": forwarded_text,
@@ -1029,7 +1030,7 @@ class CrossSessionConversationService:
 
     @classmethod
     def _message_source(cls, item: Any, *, goal_input_ids: set[str] | None = None) -> tuple[str, str] | None:
-        if not isinstance(item, Mapping):
+        if not isinstance(item, Mapping) or undelivered_chat_input(item):
             return None
         item_type = str(item.get("type") or "")
         if item_type in {"user", "system_trigger", "question_answer"}:

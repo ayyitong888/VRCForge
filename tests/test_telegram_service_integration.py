@@ -234,6 +234,7 @@ def test_service_busy_message_steers_and_stop_reaches_native_before_turn_finishe
         dashboard.hold = True
         try:
             await choose_and_create(transport, dashboard, project)
+            dashboard.chats[0]["planMode"] = True
             transport.push(4, "long running task")
             await until(lambda: any(kind == "message" for kind, _ in dashboard.calls), "native turn not started")
             transport.push(5, "change the plan while busy")
@@ -246,6 +247,8 @@ def test_service_busy_message_steers_and_stop_reaches_native_before_turn_finishe
             cancel = next(params for kind, params in dashboard.calls if kind == "cancel")
             assert steer["targetClientTurnId"] == start["clientTurnId"]
             assert steer["sessionId"] == start["session_id"]
+            assert steer["chatId"] == start["chatId"] == dashboard.chats[0]["id"]
+            assert steer["planMode"] is start["planMode"] is True
             assert steer["message"] == "change the plan while busy"
             assert cancel["clientTurnId"] == start["clientTurnId"]
             assert cancel["session_id"] == start["session_id"]
