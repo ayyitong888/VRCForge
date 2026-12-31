@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_accessory_switch",
   "name": "VRChat 饰品安装与开关",
   "skill_name": "vrcforge-avatar-accessory-switch",
-  "version": "1.0.13",
+  "version": "1.1.0",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "为 VRChat 头像增加饰品开关、互斥道具或可拆装挂件，诊断关不掉、跟错骨和状态串联。整套换装或只读盘点另有对应知识。",

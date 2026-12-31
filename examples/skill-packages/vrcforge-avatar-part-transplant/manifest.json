@@ -2,7 +2,7 @@
   "id": "com.vrcforge.workflows.avatar_part_transplant",
   "name": "VRChat 配件移植",
   "skill_name": "vrcforge-avatar-part-transplant",
-  "version": "1.0.9",
+  "version": "1.1.0",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "跨 VRChat 头像移植耳朵、尾巴、刚性配件或带权重部件，定位挂点、摆动与贴合异常。完整换头或只修改菜单不适用。",

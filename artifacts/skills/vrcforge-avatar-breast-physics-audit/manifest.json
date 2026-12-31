@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_breast_physics_audit",
   "name": "VRChat 胸部动态骨骼检查",
   "skill_name": "vrcforge-avatar-breast-physics-audit",
-  "version": "1.0.9",
+  "version": "1.1.0",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "只读诊断 VRChat 胸部 PhysBone、Marshmallow 预设、衣装跟随和碰撞异常。创建或修改骨骼、约束、预设及物理参数时不适用。",

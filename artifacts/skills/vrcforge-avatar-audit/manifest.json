@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_audit",
   "name": "VRChat Avatar 检查与验收",
   "skill_name": "vrcforge-avatar-audit",
-  "version": "1.0.7",
+  "version": "1.1.0",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "只读盘点 VRChat 头像、定位菜单、服装、材质或构建异常并解释证据范围。需要实际编辑、安装或发布时不适用。",

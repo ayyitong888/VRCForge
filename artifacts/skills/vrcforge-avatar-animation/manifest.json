@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_animation",
   "name": "VRChat 动画与体型补偿",
   "skill_name": "vrcforge-avatar-animation",
-  "version": "1.0.13",
+  "version": "1.1.0",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "制作或排查 VRChat FX、菜单触发动画、显隐回跳和体型补偿。仅变更菜单位置或安装整件服装时无需重建动画。",

@@ -2,7 +2,7 @@
   "id": "com.vrcforge.workflows.avatar_head_transplant",
   "name": "VRChat 换头",
   "skill_name": "vrcforge-avatar-head-transplant",
-  "version": "1.0.12",
+  "version": "1.1.0",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "把一个 VRChat 头像的头部移植到另一身体，保留手势或面捕并验证接缝与动态兼容。普通面捕安装、局部捏脸或单独挂件不适用。",

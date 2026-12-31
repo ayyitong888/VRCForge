@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_wardrobe",
   "name": "VRChat 衣柜制作",
   "skill_name": "vrcforge-avatar-wardrobe",
-  "version": "1.1.49",
+  "version": "1.2.0",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "检查、搭建或扩展 VRChat 衣柜，定位换装串衣、穿模和体型残留。单独改菜单或仅修一条曲线时用对应专门知识。",

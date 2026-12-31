@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_hairstyle",
   "name": "VRChat 发型切换",
   "skill_name": "vrcforge-avatar-hairstyle",
-  "version": "1.0.8",
+  "version": "1.1.0",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "制作或诊断 VRChat 发型切换、发束叠戴、头发跟随及默认发型恢复。整头移植或全身衣柜不属于单独换发。",
