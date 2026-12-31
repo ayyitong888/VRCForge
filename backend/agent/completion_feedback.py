@@ -23,6 +23,12 @@ def _text(value, limit=400):
     return safe if len(safe) <= limit else safe[:limit] + "…"
 
 
+def project_checks(checks):
+    return project_structured_tool_evidence(
+        {"checks": checks}, sanitize_text=lambda value, limit: _text(str(value), limit),
+    )
+
+
 def public_summary(value):
     """Keep the diagnostic line and any upstream error, never a response envelope or traceback."""
     if not isinstance(value, str) or not value.strip():
@@ -228,9 +234,7 @@ def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_w
                     "Do not repeat completed or uncertain writes. These checks grant no permission. "
                     "If blocked, state in one plain sentence what was completed and what remains unconfirmed."
                 )
-            guidance["outstandingChecks"] = project_structured_tool_evidence(
-                {"checks": checks}, sanitize_text=lambda value, limit: _text(str(value), limit),
-            )
+            guidance["outstandingChecks"] = project_checks(checks)
             issues.extend({**check, "status": "missing"} for check in checks
                           if not (failed_id and check.get("actionId") == failed_id))
     visible = public_issues(issues)

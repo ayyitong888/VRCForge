@@ -12,6 +12,24 @@ from agent_runtime_input import RuntimeInputSource
 from agent_runtime_session_state import model_handoff_payload
 
 
+def native_turn_state(snapshot, origin, blocks, *, administrative):
+    """An idle history can have a latest user message but no active input."""
+    closed = bool(snapshot.get("turnClosed"))
+    state = {"closed": closed, "currentInputIds": []}
+    if administrative:
+        state["administrative"] = True
+    if closed or administrative:
+        return state
+    # Use the very same owner IDs as USER_SOURCES, including projected legacy IDs.
+    humans = set(blocks["humanUserMessageIndices"])
+    state["currentInputIds"] = [blocks["messages"][dst]["messageId"]
+                                for src, dst in blocks["sourceIndices"].items()
+                                if src >= snapshot["activeTurnStart"] and dst in humans]
+    if origin.get("handoffTaskChecks"):
+        state["currentTaskChecks"] = origin["handoffTaskChecks"]
+    return state
+
+
 def _handoff_excludes_tool(name: object) -> bool:
     return str(name or "").removeprefix("vrcforge_").removeprefix("unity_") in {"progress_list", "progress_replace", "progress_update"}
 

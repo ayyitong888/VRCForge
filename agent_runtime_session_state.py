@@ -23,6 +23,7 @@ from agent_native_handoff_blocks import (
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from backend.sessions.tool_media import ToolMediaHistory
+from backend.compaction.reply_history import action_text, reply_attempts
 from backend.context.snapshot_projection import project_investigations
 from backend.agent.native_snapshot_ops import (
     MAX_PARALLEL_READS, validate_inventory_snapshot, set_unloaded_blocks,
@@ -216,32 +217,20 @@ def native_handoff_message_sources(snapshot: Mapping[str, Any]) -> list[dict[str
     return list(inputs.values())
 
 
-def _last_native_public_reply(messages: list[dict[str, Any]], *, include_call_text: bool = False) -> tuple[int, str] | None:
-    for index in range(len(messages) - 1, -1, -1):
+def _last_native_public_reply(messages, attempts, start=0, end=None):
+    for index in range((len(messages) if end is None else end) - 1, start - 1, -1):
         item = messages[index]
         if item.get("role") != "assistant" or model_handoff_payload(item) is not None:
             continue
+        if index in attempts and attempts[index]["status"] != "accepted_by_host":
+            return None
         if public := public_assistant_messages(item):
             return index, public[-1]["text"]
         calls = item.get("tool_calls") or []
-        if (not calls or include_call_text) and isinstance(item.get("content"), str) and item["content"].strip():
+        if (not calls or end is not None) and isinstance(item.get("content"), str) and item["content"].strip():
             return index, item["content"]
-        for call in reversed(calls):
-            function = call["function"]
-            if function["name"] != "vrcforge_runtime_action":
-                continue
-            try:
-                arguments = json.loads(function["arguments"])
-            except ValueError:
-                continue
-            if not isinstance(arguments, dict):
-                continue
-            reply = arguments.get("reply")
-            if isinstance(reply, str) and reply.strip() and (
-                arguments.get("action") in {"reply", "correct"}
-                or arguments.get("action") == "shell" and str(arguments.get("shell_command") or "").strip()
-            ):
-                return index, reply
+        if text := action_text(calls):
+            return index, text
     return None
 
 
@@ -336,6 +325,9 @@ def native_compaction_continuation(snapshot: dict[str, Any], blocks: dict[str, A
     """Retain the most recent exchange and the active turn's desktop coordinates as facts."""
     observation: dict[str, Any] = {}
     inherited_guidance = None
+    for row in blocks["taskInputs"]:
+        if "historicalReplyAttempt" in row:
+            observation["historicalReplyAttempt"] = row["historicalReplyAttempt"]
     latest = next((row for row in reversed(blocks["taskInputs"]) if row["source"] == RuntimeInputSource.USER), {})
     user_text = latest.get("verbatimText", "").strip()
     if user_text and latest.get("previousReply"):
@@ -362,6 +354,7 @@ def native_compaction_continuation(snapshot: dict[str, Any], blocks: dict[str, A
             exchange = data.get("recentUserExchange")
             if not user_seen and isinstance(exchange, dict) and exchange.get("messageId") == latest.get("id"):
                 observation["recentUserExchange"] = exchange
+                latest.setdefault("previousReply", exchange["assistant"])
                 user_seen = True
             if inherited_guidance is None and isinstance(data.get("archivedGuidanceReads"), list):
                 inherited_guidance = [dict(item) for item in data["archivedGuidanceReads"]
@@ -1820,7 +1813,9 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                 break
         task_indices.update(index for index in range(active, pending_from)
                             if messages[index].get("runtimeInputSource") == RuntimeInputSource.AGENT_RELAY)
-        last_reply = _last_native_public_reply(messages)
+        attempts, inherited = reply_attempts(messages, user_sources, NATIVE_RUNTIME_CONTEXT_PREFIX)
+        # A retained reply transaction carries its own eventual result, including when archived.
+        last_reply = None if pending_from in attempts else _last_native_public_reply(messages, attempts)
         blocks = project_handoff_blocks(snapshot, humans=humans, archive_indices=user_sources, pending_from=pending_from,
                                         transaction_end=transaction_end,
                                         task_indices=task_indices, last_reply=last_reply,
@@ -1829,14 +1824,19 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                                         character_budget=character_budget, measure=measure, preserve_user_text=preserve_user_text)
         duplicate_humans = set(blocks.get("duplicateHumanIndices") or ())
         blocks["lastReplyPrecedesLatestUser"] = bool(last_reply and humans and last_reply[0] < humans[-1])
+        blocks["lastReplyPrecedesTurn"] = bool(last_reply and last_reply[0] < active)
         inputs_by_id = {row["id"]: row for row in blocks["taskInputs"]}
+        latest_attempt = next(reversed(attempts), None)
+        attempt = attempts[latest_attempt] if latest_attempt is not None else inherited
+        if attempt and attempt.get("messageId") in inputs_by_id:
+            inputs_by_id[attempt["messageId"]]["historicalReplyAttempt"] = attempt
         previous_boundary = 0
         for index in humans:
             if index in duplicate_humans:
                 continue
-            if preceding := _last_native_public_reply(messages[previous_boundary:index], include_call_text=True):
+            if preceding := _last_native_public_reply(messages, attempts, previous_boundary, index):
                 inputs_by_id[user_sources[index]]["previousReply"] = handoff_previous_reply(
-                    blocks["messageArchive"], snapshot["turnId"], previous_boundary + preceding[0], preceding[1], measure)
+                    blocks["messageArchive"], snapshot["turnId"], preceding[0], preceding[1], measure)
             previous_boundary = index + 1
         for row in native_handoff_message_sources(snapshot):
             if row["source"] != RuntimeInputSource.USER:
@@ -1891,13 +1891,11 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
             raise ValueError("native compaction has pending calls")
         start = snapshot["activeTurnStart"]
         known_humans = set(human_indices(snapshot))
-        active = snapshot["messages"][start]
-        active_program_input = bool(active.get("runtimeInputSource"))
         active_runtime_indices = {
             index for index in range(start, len(snapshot["messages"]))
             if snapshot["messages"][index].get("runtimeInputSource") == RuntimeInputSource.AGENT_RELAY
         }
-        if active_program_input:
+        if not snapshot.get("turnClosed") and snapshot["messages"][start].get("runtimeInputSource"):
             active_runtime_indices.add(start)
         retained = []
         for index, item in enumerate(snapshot["messages"]):
@@ -1956,7 +1954,13 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                        or not str(item.get("content")).startswith(NATIVE_RUNTIME_CONTEXT_PREFIX) for item in current_context):
                     raise ValueError("native compaction context was not emitted by the current owner")
             kept_indices = self._native_handoff_indices(current, tail_from) if tail_from is not None else None
-            if handoff_blocks is None:
+            messages = (handoff_block_messages(handoff_blocks, summary=summary, current_context=current_context)
+                        if handoff_blocks is not None else [{"role": "assistant", "content": summary}]
+                        + inject_native_handoff_context(retained_messages, current_context or []))
+            if current.get("turnClosed"):
+                # A stopped turn has no input row to remap. Its boundary follows the complete handoff.
+                active_turn_start = len(messages)
+            elif handoff_blocks is None:
                 active_turn_start = (1 + kept_indices.index(current["activeTurnStart"]) if kept_indices is not None else
                     1 + sum(index < current["activeTurnStart"] and human_user_projection(current["messages"][index]) is not None for index in known_humans))
             else:
@@ -1964,9 +1968,8 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
             candidate = {
                 "binding": binding,
                 "turnId": current["turnId"],
-                "messages": handoff_block_messages(handoff_blocks, summary=summary, current_context=current_context)
-                    if handoff_blocks is not None else [{"role": "assistant", "content": summary}]
-                    + inject_native_handoff_context(retained_messages, current_context or []),
+                "messages": messages,
+                **({"turnClosed": True} if current.get("turnClosed") else {}),
                 "activeTurnStart": active_turn_start,
                 "compactionEpoch": current.get("compactionEpoch", 0) + 1,
                 "humanUserMessageIndices": ([index + 1 for index, original in enumerate(kept_indices) if original in known_humans]
@@ -1984,7 +1987,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                 if handoff_blocks["lastReplyId"]:
                     candidate["handoffLastReplyId"] = handoff_blocks["lastReplyId"]
                     candidate["handoffLastReplyIndex"] = handoff_blocks["lastReplyIndex"] + offset + 1
-                    if handoff_blocks.get("lastReplyPrecedesLatestUser"):
+                    if handoff_blocks.get("lastReplyPrecedesTurn") and handoff_blocks.get("lastReplyPrecedesLatestUser"):
                         candidate["handoffPriorReply"] = True
             for key in ("toolOrder", "toolBlockIds", "unloadedToolBlocks", "bindingToolDefinition", "toolDirectories",
                         "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId", "activeParallelReadIds"):

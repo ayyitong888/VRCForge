@@ -308,7 +308,9 @@ class LegacyBudget:
                     if prior_handoff is not None or recovery_loop_entries != loop_entries else None,
                 "_handoffArchiveIndices": handoff_archive_indices,
                 "_handoffTaskInputs": blocks["taskInputs"],
-                "_handoffTodo": values.ensure_list(observe.get("activeTodo")),
+                "_handoffTodo": observe.get("activeTodo"),
+                "_handoffTurnState": ({"currentTaskChecks": observe["handoffTaskChecks"]}
+                                      if observe.get("handoffTaskChecks") else {}),
                 "_outstandingOperations": legacy_handoff_operations(loop_state or ()),
                 "_handoffOwnerScope": {"sessionId": params.get("sessionId") or params.get("session_id") or "",
                                        "projectRoot": params.get("projectRoot") or params.get("projectPath") or ""},

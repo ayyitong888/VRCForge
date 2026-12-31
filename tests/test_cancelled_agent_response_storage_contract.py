@@ -108,6 +108,53 @@ def test_cancelled_after_model_reply_drops_dialogue_before_reconnect(tmp_path):
     assert "New request" in context and "Another instruction" in context
 
 
+@pytest.mark.parametrize("edit", [False, True])
+@pytest.mark.parametrize("prior", ["exchange", "assistant"])
+def test_withdraw_compacted_input_keeps_previous_reply_and_executed_facts(edit, prior):
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX as prefix, native_runtime_observation
+    from backend.sessions.turn_history import closed_native_turn, replace_native_input
+    from context_compaction import MODEL_HANDOFF_PREFIX
+
+    previous = "The earlier change was saved."
+    removed = "Discard this request."
+    context = native_runtime_observation(prefix + json.dumps({
+        "investigationContext": {"latestFeedback": {"clientTurnId": "discard", "text": removed}},
+        "currentTaskChecks": {"taskId": "old", "outstandingChecks": {"checks": ["withdrawn-target"]}},
+    }))
+    messages = [
+        context, {"role": "user", "messageId": "keep", "content": "Previous request"},
+        {"role": "user", "messageId": "discard", "content": removed},
+        {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + "Earlier work."},
+    ]
+    snapshot = {"messages": messages, "activeTurnStart": 2, "compactionEpoch": 1,
+                "humanUserMessageIndices": [1, 2], "handoffArchive": {
+                    "discard": {"source": "user", "id": "discard", "text": removed}}}
+    if prior == "assistant":
+        snapshot.update(handoffPriorReply=True, handoffLastReplyIndex=len(messages), handoffLastReplyId="earlier")
+        snapshot["handoffArchive"]["earlier"] = {"source": "assistant", "id": "earlier", "text": previous}
+        messages.append({"role": "assistant", "content": previous})
+    else:
+        messages.append(native_runtime_observation(prefix + json.dumps({
+            "recentUserExchange": {"messageId": "discard", "user": removed, "assistant": previous},
+        })))
+    messages.extend([
+        native_runtime_observation(prefix + json.dumps({
+            "historicalReplyAttempt": {"messageId": "keep", "status": "withheld", "reason": "earlier-failure"},
+        })),
+        call("saved", "unity_write_animation_curve", {"value": 97}),
+        {"role": "tool", "tool_call_id": "saved", "content": '{"status":"done","persisted":true}'},
+        call("proposal", "vrcforge_runtime_action", {"action": "reply", "reply": "Withdrawn reply"}),
+        {"role": "tool", "tool_call_id": "proposal", "content": '{"status":"incomplete"}'},
+    ])
+    closed = replace_native_input(snapshot, "discard", prefix) if edit else closed_native_turn(snapshot, prefix)
+    assert removed not in str(closed) and "Withdrawn reply" not in str(closed)
+    assert "withdrawn-target" not in str(closed)
+    assert "earlier-failure" in str(closed) and "withdrawn" in str(closed["messages"])
+    assert [row["content"] for row in closed["messages"] if row["role"] == "assistant"].count(previous) == 1
+    assert [row.get("tool_call_id") for row in closed["messages"] if row["role"] == "tool"] == ["saved"]
+    assert closed["messages"][-1] == messages[-3]
+
+
 def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_path, monkeypatch):
     from backend.agent.contracts import PlannerTurnMetadata
     from tests.test_native_context_compaction import Compactor

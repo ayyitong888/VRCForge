@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from backend.agent import failures as planner_failures
+from backend.agent import completion_feedback, failures as planner_failures
 from backend.common.values import ensure_dict, summarize_text
 from backend.context import knowledge
 from backend.tasks import questions as question_tasks
@@ -21,11 +21,17 @@ def add_task_context(
     task_scope = task_loop.planner_projection()
     observe["skillPolicy"] = task_scope["skillPolicy"]
     observe["skillContext"] = task_scope["skillContext"]
+    # Only the running task can supply these references. Do not recover requirements from a summary.
+    pending = task_loop.pending_obligations() if task_scope["requirements"] or task_scope["actions"] else []
+    if pending:
+        observe["handoffTaskChecks"] = {
+            "taskId": task_scope["taskId"], "outstandingChecks": completion_feedback.project_checks(pending),
+        }
     if continuation.get("source") == "question_answered":
         observe["questionTask"] = {
             "objective": str(continuation.get("previousObjective") or task_loop.objective),
             "priorAnswers": prior_question_answers,
-            "unmetActions": task_loop.pending_obligations(),
+            "unmetActions": pending,
         }
     if visual_feedback or observe.get("questionTask"):
         observe["questionTask"] = {

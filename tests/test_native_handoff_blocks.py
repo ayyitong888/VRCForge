@@ -117,7 +117,8 @@ def test_handoff_orders_verbatim_messages_and_recovers_materials_after_restart(t
     assert [entry["messageId"] for entry in again["messages"] if entry.get("handoffUser")] == ["first", "middle", "latest"]
 
 
-def test_open_transaction_archive_keeps_results_paired_and_does_not_replay(tmp_path):
+@pytest.mark.parametrize("outcome", ["accepted", "withheld", "unconfirmed"])
+def test_open_transaction_archive_keeps_results_paired_and_does_not_replay(tmp_path, outcome):
     store = NativeHistoryStore(tmp_path)
     state = _state(store)
     state.begin_native_turn("owner", binding="binding", turn_id="turn", input_id="first", message="First")
@@ -138,13 +139,29 @@ def test_open_transaction_archive_keeps_results_paired_and_does_not_replay(tmp_p
     restarted = _state(store)
     restored = restarted.restore_native_conversation("owner", binding="binding", snapshot=before)
     assert restored == compacted
-    restarted.settle_native_call("owner", binding="binding", call_id="open", content="Final result")
+    assert "Public" not in str(native_model_history(restored["messages"]))
+    result = {
+        "accepted": json.dumps({"observations": [], "terminal": {"nextStep": "done"}, "status": "done"}),
+        "withheld": json.dumps({"observations": [{"kind": "runtime_completion_feedback",
+                                 "status": "not_executed", "why": "unfinished_task_todos"}]}),
+        "unconfirmed": "Final result",
+    }[outcome]
+    restarted.settle_native_call("owner", binding="binding", call_id="open", content=result)
     after = restarted.native_conversation("owner", binding="binding")
     archive = restarted.native_handoff_archive("owner", binding="binding", message_id=pointer_id)
     assert [item["tool_call_id"] for item in json.loads(archive["text"])[1:]] == ["settled", "open"]
-    assert json.loads(archive["text"])[-1]["content"] == "Final result"
-    assert not any(row.get("tool_calls") or row["role"] == "tool" for row in native_model_history(after["messages"]))
-    assert [row["content"] for row in native_model_history(after["messages"]) if row["role"] == "assistant"][-1] == "Public"
+    assert json.loads(archive["text"])[-1]["content"] == result
+    visible = native_model_history(after["messages"])
+    assert not any(row.get("tool_calls") or row["role"] == "tool" for row in visible)
+    if outcome == "accepted":
+        assert [row["content"] for row in visible if row["role"] == "assistant"][-1] == "Public"
+    else:
+        assert "Public" not in str(visible)
+    if outcome == "withheld":
+        assert "unfinished_task_todos" in str(visible)
+    again = _compact(restarted, after)
+    assert sum(row.get("content") == "Public" for row in native_model_history(again["messages"])) == (
+        1 if outcome == "accepted" else 0)
 
 
 def test_over_budget_keeps_latest_instructions_in_order_after_restart(tmp_path):

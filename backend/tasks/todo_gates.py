@@ -128,6 +128,9 @@ def project_lean_active_todo(
     projected = []
     for item in items:
         view = {key: item[key] for key in ("progressId", "title", "status") if key in item}
+        # The quote stays with its user message and the ledger. It is not a technical receipt.
+        if source := ensure_dict(item.get("userAcceptance")).get("inputId"):
+            view["userAcceptance"] = {"inputId": source}
         status = item.get("status")
         if status in UNCHECKED_TODO_STATUSES:
             view.update(investigation_observations(item, active=status in ACTIVE_STATUSES))

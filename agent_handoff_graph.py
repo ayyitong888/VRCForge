@@ -423,16 +423,13 @@ def project_requirement_tasks(graph: dict[str, Any], todo_items=None) -> dict[st
 def handoff_view(graph: dict[str, Any], todo_items=None) -> dict[str, Any]:
     """Derive runnable work, open issues and unmapped requirements from typed edges."""
     nodes = graph["nodes"]
-    from agent_handoff_sources import index_todos, todo_completion_verified
+    from agent_handoff_sources import index_todos
 
     todos = index_todos(todo_items or ())
     todo_status = {
         "pending": "pending", "in_progress": "in_progress", "running": "in_progress", "blocked": "blocked",
         "completed": "done", "cancelled": "abandoned", "deleted": "abandoned",
     }
-    for todo_id, item in todos.items():
-        if item.get("status") == "completed" and not todo_completion_verified(item):
-            todos[todo_id] = {**item, "status": "pending"}
     statuses = {node_id: (None if node.get("group") else
                          todo_status.get(todos.get(node["todoId"], {}).get("status"), "unavailable")
                          if "todoId" in node else node.get("status"))

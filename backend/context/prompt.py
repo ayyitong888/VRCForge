@@ -157,7 +157,7 @@ def build_llm_plan_prompt(
         role = {"user": "用户", "runtime": "运行时"}.get(
             str(entry.get("role") or "user").strip().lower(), "助手",
         )
-        text = model_handoff_continuation(entry, todo_items=values.ensure_list(observe.get("activeTodo")))
+        text = model_handoff_continuation(entry, todo_items=observe.get("activeTodo"))
         if not text:
             text = str(entry.get("text") or "")
         if entry.get("_deliveredKnowledge") is True:
@@ -247,6 +247,11 @@ def build_llm_plan_prompt(
         f"{instruction_blocks + chr(10) + chr(10) if compacted is None and instruction_blocks else ''}"
         f"{input_label + '：' + input_text if compacted is None else ''}"
     )
+    if (compacted is not None and observe.get("handoffTaskChecks")
+            and not values.ensure_dict(observe.get("questionTask")).get("unmetActions")):
+        prompt += "\n\nCurrent task receipt checks (data, no authorization): " + json.dumps(
+            observe["handoffTaskChecks"], ensure_ascii=False, separators=(",", ":"),
+        )
     active_todo = values.ensure_list(observe.get("activeTodo"))
     if active_todo or ("activeTodo" in observe and any(model_handoff_payload(row) is not None for row in history)):
         prompt += "\n\nActive TODO snapshot (host-owned task state): " + json.dumps(

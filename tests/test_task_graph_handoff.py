@@ -127,10 +127,55 @@ def test_handoff_binds_answer_operation_and_todo_to_their_own_sources():
     assert handoff_view(parse_handoff_graph(revised["summary"]), [todo])["recoverTaskIds"] == [recovery_id]
     completed = compact(lambda _: {}, [{**operation, "state": "done"}], revised["summary"])
     done_graph = parse_handoff_graph(completed["summary"])
-    unsupported = {**todo, "status": "completed"}
-    assert handoff_view(done_graph, [unsupported])["readyTaskIds"] == ["import"]
-    verified = {**unsupported, "completionChecks": [{"kind": "write"}], "completionEvidence": {"0": "action-exact"}}
-    assert handoff_view(done_graph, [verified])["readyTaskIds"] == ["mount"]
+    finished = {**todo, "status": "completed"}
+    verified = {**finished, "completionChecks": [{"kind": "write"}], "completionEvidence": {"0": "action-exact"}}
+    for row in (finished, verified, {**finished, "evidence": ["action-exact"]}):
+        view = handoff_view(done_graph, [row])
+        assert view["readyTaskIds"] == ["mount"]
+        assert view["incomplete"]
+    assert handoff_view(done_graph, [todo])["readyTaskIds"] == ["import"]
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_handoff_keeps_ledger_completion_separate_from_receipts_after_reload(tmp_path, native):
+    from backend.tasks.todo_gates import project_lean_active_todo
+    from tests.test_todo_lean_and_readonly import SCOPE, _domain, _seed
+
+    owner = _domain(tmp_path)
+    _seed(owner, [
+        {"id": "plan", "title": "Plan the work", "status": "completed",
+         "investigation": {"next": "Original plan before completion"}},
+        {"id": "inspect", "title": "Inspect the object", "completionChecks": [
+            {"tool": "inspect", "arguments": {"path": "chosen"}}]},
+    ])
+    owner.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [
+        {"tool": "inspect", "id": "read-chosen", "arguments": {"path": "chosen"}, "result": {}},
+    ])
+    rows = _domain(tmp_path).model_context(SCOPE["sessionId"], SCOPE["projectRoot"])["activeTodo"]
+    for snapshot in (rows, project_lean_active_todo(rows)):
+        prompts = []
+        result = compact_context([{"role": "user", "text": "How is it going?"}], handoff=True,
+                                 native_narrative=native, todo_items=snapshot, outstanding_operations=[],
+                                 summarizer=lambda prompt: prompts.append(prompt) or ("Progress recorded." if native else {}))
+        assert result["ok"]
+        source = json.loads(prompts[0].split("\nTODO_SOURCE=", 1)[1].splitlines()[0])
+        assert [(row["id"], row["status"], row.get("evidence", [])) for row in source] == [
+            ("plan", "completed", []), ("inspect", "completed", ["read-chosen"]),
+        ]
+        if native:
+            assert "investigation" not in source[0]
+            assert result["completionFactCount"] == 0
+
+
+def test_partial_native_todo_source_identifies_omissions_and_keeps_open_work():
+    todos = [{"progressId": f"done-{i}", "title": f"Step {i}", "status": "completed"} for i in range(18)]
+    todos.append({"progressId": "last", "title": "Open work", "status": "blocked"})
+    prompts = []
+    compact_context([{"role": "user", "text": "Status?"}], handoff=True, native_narrative=True,
+                    todo_items=todos, summarizer=lambda prompt: prompts.append(prompt) or "One step is blocked.")
+    source = json.loads(prompts[0].split("\nTODO_SOURCE=", 1)[1].splitlines()[0])
+    assert len(source) < len(todos) and f"{len(source)} of {len(todos)}" in prompts[0]
+    assert [(row["id"], row["status"]) for row in source if row["status"] != "completed"] == [("last", "blocked")]
 
 
 def test_source_order_expansion_and_phase_readiness_survive_round_trip():
@@ -427,6 +472,17 @@ def test_live_todo_requirement_links_reopen_and_cover_without_recompacting():
     assert handoff_view(saved_with_todos)["uncoveredRequirementIds"] == []
     assert handoff_view(saved_with_todos, todos[:2])["uncoveredRequirementIds"] == ["readback"]
     assert handoff_view(saved_with_todos, [])["uncoveredRequirementIds"] == ["size", "readback"]
+
+    from backend.context.handoff import HandoffProjection
+
+    projection = HandoffProjection()
+    saved = {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + serialize_handoff_graph(saved_with_todos)}
+    projection.render(saved, todo_items=[], handoff_snapshot={})
+    update = projection.update([saved])
+    assert update is not None
+    assert json.loads(update["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX))["uncoveredRequirementIds"] == [
+        "size", "readback",
+    ]
 
 
 def test_tool_states_and_exact_results_survive_repeated_model_handoff():

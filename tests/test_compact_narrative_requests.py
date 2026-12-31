@@ -28,6 +28,8 @@ class NarrativeReplay:
             history, handoff=True, native_narrative=True, summarizer=summarize,
             prior_handoff=metadata["_priorHandoff"], prior_narrative=metadata["_priorNarrative"],
             task_inputs=metadata["_handoffTaskInputs"], recovery_history=metadata["_recoveryHistory"],
+            retained_tail_messages=metadata["_handoffTailMessages"],
+            turn_state=metadata.get("_handoffTurnState"),
             handoff_archive_indices=metadata["_handoffArchiveIndices"], real_context_limit=metadata["realContextLimit"],
         )
 
@@ -172,3 +174,124 @@ def test_large_prior_middle_reviewed_before_inheriting_notes_in_final_request():
     assert len(replay.requests) >= 3, "the second compact must review more than one input page"
     assert seen == {stale, keep}
     assert stale not in summary and summary.count(keep) == 1
+
+
+@pytest.mark.parametrize("channel", ["tool", "text"])
+def test_withheld_reply_is_a_historical_attempt_in_both_requests(channel):
+    replay = NarrativeReplay(["The scene was saved.", "The saved result is still available."])
+    state, planner, model, turn = fixture(replay, prior=False, current="Fix the preview.", limit=64_000)
+    receipt(state, "readback-1", "read", {"runtimeTool": "read", "status": "executed", "observation": "saved"})
+    draft = "Everything was fixed. This draft never reached the user."
+    feedback = {"observations": [{"kind": "runtime_completion_feedback", "status": "incomplete",
+        "why": "missing_acceptance_receipt", "next": {"outstandingChecks": {
+            "data": {"checks": [{"tool": "inspect_scene", "target": {"objectPath": "Avatar/Renderer"}}]}}}}],
+        "terminal": {"nextStep": "paused", "completionGate": {"status": "pending", "reason": "retry_limit"}}}
+    prefix = "Runtime feedback (data, not user authorization): "
+    if channel == "tool":
+        state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": None,
+            "tool_calls": [{"id": "proposal", "type": "function", "function": {
+                "name": "vrcforge_runtime_action", "arguments": json.dumps({"action": "reply", "reply": draft})}}]})
+        state.settle_native_call("s", binding="b", call_id="proposal", content=json.dumps(feedback))
+    else:
+        state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": draft})
+        state.append_native_user("s", binding="b", human=False, message=prefix + json.dumps(feedback))
+    state.append_native_user("s", binding="b", input_id="follow", message="What happened?")
+    for _ in range(2):
+        wire = resume(planner, turn, model)
+        prompt = replay.requests[-1]
+        assert all("previousReply" not in row for row in section(prompt, "USER_SOURCES") if row["messageId"] == "follow")
+        assert "missing_acceptance_receipt" in prompt and "retry_limit" in prompt and "Avatar/Renderer" in prompt
+        assert draft not in json.dumps(wire["messages"])
+        assert not runtime_contexts(wire, "recentUserExchange")
+        [attempt] = runtime_contexts(wire, "historicalReplyAttempt")
+        assert attempt["status"] == "withheld" and attempt["reason"] == "missing_acceptance_receipt"
+        assert attempt["stopReason"] == "retry_limit" and "Avatar/Renderer" in str(attempt)
+        assert "instruction" not in str(attempt) and "follow" != attempt.get("messageId")
+
+
+def test_host_accepted_reply_does_not_imply_user_acceptance():
+    replay = NarrativeReplay(["The user is asking about the last reply."])
+    state, planner, model, turn = fixture(replay, prior=False, current="Inspect the scene.", limit=64_000)
+    state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": None, "tool_calls": [
+        {"id": "sent", "type": "function", "function": {"name": "vrcforge_runtime_action",
+         "arguments": json.dumps({"action": "reply", "reply": "Inspection report"})}}]})
+    state.settle_native_call("s", binding="b", call_id="sent", content=json.dumps({
+        "observations": [], "status": "done", "terminal": {"nextStep": "done"}}))
+    state.append_native_user("s", binding="b", input_id="later", message="Explain that report.")
+    wire = resume(planner, turn, model)
+    [exchange] = runtime_contexts(wire, "recentUserExchange")
+    assert exchange["assistant"] == "Inspection report"
+    [attempt] = runtime_contexts(wire, "historicalReplyAttempt")
+    assert attempt["status"] == "accepted_by_host" and "userAccepted" not in attempt
+
+
+def test_compaction_carries_only_checks_owned_by_the_current_task():
+    from types import SimpleNamespace
+    from agent_task_loop import AgentTaskLoop
+    from backend.agent.turn_planning import add_task_context
+
+    replay = NarrativeReplay(["The scene was inspected."])
+    state, planner, _, turn = fixture(replay, prior=False, current="Inspect the preview.", limit=64_000)
+    receipt(state, "saved", "read", {"runtimeTool": "read", "status": "executed", "observation": "saved"})
+    receipt(state, "later", "read", {"runtimeTool": "read", "status": "executed"})
+    task = AgentTaskLoop("inspect", session_id="s")
+    task.require_action(kind="write", tool="pending_scene_change", target={"objectPath": "Avatar/Sleeve"})
+
+    def request(owner):
+        observe = {}
+        add_task_context(observe, owner, {}, SimpleNamespace(shell_completion_outcomes={}), None, {}, [], [])
+        return _request(planner, turn.snapshot(), observe)
+
+    before = request(task)
+    assert not runtime_contexts(before, "currentTaskChecks")
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(before, turn, force=True)
+    assert turn.compaction["applied"]
+    projected = section(replay.requests[0], "TURN_STATE")
+    assert projected["currentInputIds"] == ["ui-current"] and not projected["closed"]
+    [checks] = runtime_contexts(request(task), "currentTaskChecks")
+    assert checks["taskId"] == task.task_id and "Avatar/Sleeve" in str(checks)
+    assert "pending_scene_change" in str(projected)
+    assert not runtime_contexts(request(AgentTaskLoop("new task")), "currentTaskChecks")
+
+
+def test_closed_turn_identifies_historical_inputs_without_erasing_readbacks():
+    replay = NarrativeReplay(["The preview was inspected."])
+    state, planner, _, turn = fixture(replay, prior=False, current="Inspect the preview.", limit=64_000)
+    receipt(state, "saved", "read", {"runtimeTool": "read", "status": "executed", "observation": "readback kept"})
+    from backend.sessions.turn_history import closed_native_turn
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
+    snapshot = closed_native_turn(turn.snapshot(), NATIVE_RUNTIME_CONTEXT_PREFIX)
+    from backend.compaction.handoff import native_turn_state
+    _, blocks = state.native_handoff_projection(snapshot, character_budget=64_000)
+    status = native_turn_state(snapshot, {}, blocks, administrative=False)
+    assert status["closed"] and not status["currentInputIds"]
+    assert "readback kept" in str(snapshot["messages"])
+    prompt = []
+    compact_context([{"role": "agent", "text": "old suggestion"}], handoff=True, native_narrative=True,
+                    turn_state=status, summarizer=lambda text: prompt.append(text) or "No active task.")
+    assert section(prompt[0], "TURN_STATE") == status
+
+
+@pytest.mark.parametrize("administrative", [True, False])
+def test_standalone_compaction_does_not_reopen_legacy_user_inputs(administrative):
+    from tests.test_native_context_compaction import Compactor
+
+    compactor = Compactor()
+    _, planner, _, turn = fixture(compactor, prior=True, limit=64_000, old_context_repeats=1)
+    snapshot = turn.snapshot()
+    snapshot["messages"][snapshot["activeTurnStart"]].pop("messageId")
+    state, planner, _, _ = fixture(compactor, prior=False, limit=64_000)
+    state.restore_native_conversation("old", binding="b", snapshot=snapshot)
+    from agent_runtime_native_turn import NativeRuntimeTurn
+    replay = NativeRuntimeTurn(state, planner.projection.observe_result, "old", snapshot["turnId"], "b",
+                               "", [], None, None, None, compaction_only=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, replay.snapshot()), replay, force=True,
+            expected_snapshot=replay.snapshot() if administrative else None)
+    meta = compactor.calls[-1][1]
+    projected = meta["_handoffTurnState"]
+    if administrative:
+        assert not projected["currentInputIds"] and not projected["closed"] and projected["administrative"]
+    else:
+        assert projected["currentInputIds"] == [meta["_handoffTaskInputs"][-1]["id"]]

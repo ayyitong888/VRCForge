@@ -211,7 +211,7 @@ class NativeBudget:
             current_digests = values.ensure_list(origin.get("currentRuntimeContextDigests"))
             current_context = engram.opening(project_root)
             live_todo = origin.get("handoffTodoItems")
-            todo_items = values.ensure_list(live_todo)
+            todo_items = live_todo
             for digest in current_digests:
                 current = next((item for item in reversed(request["messages"])
                                 if item.get("runtimeObservation") is True and isinstance(item.get("content"), str)
@@ -342,11 +342,6 @@ class NativeBudget:
                 continuation = {k: v for k, v in continuation.items() if k == "archivedGuidanceReads"}
             if removed_history:
                 continuation["historicalRemovedChecks"] = removed_history
-            if exchange := continuation.get("recentUserExchange"):
-                for row in blocks["taskInputs"]:
-                    if row["id"] == exchange["messageId"]:
-                        row.setdefault("previousReply", exchange["assistant"])
-                        break
             retained_tail = handoff_provider_messages(blocks["messages"])
             if view := native_context.persistent_knowledge_view(related_context, retained_tail):
                 # Compaction can drop the earlier host observation that supplied the
@@ -385,6 +380,8 @@ class NativeBudget:
                 "_priorGuidance": continuation.get("archivedGuidanceReads", ()),
                 "_handoffTaskInputs": blocks["taskInputs"],
                 "_handoffTodo": todo_items,
+                "_handoffTurnState": compaction_handoff.native_turn_state(
+                    handoff_snapshot, origin, blocks, administrative=expected_snapshot is not None),
                 "_outstandingOperations": operations.native_handoff_operations(
                     handoff_snapshot, session_id=native_turn.session_id, current_updates_only=True,
                     live_call_ids=pending_call_ids, prior_graph=prior_graph, history=history),

@@ -396,6 +396,11 @@ def build_native_plan_request(
         turn_context["sessionHandoff"] = session_handoff
     if question_task := ensure_dict(observe.get("questionTask")):
         turn_context["questionTask"] = question_task
+    checks = observe.get("handoffTaskChecks")
+    if checks and not ensure_dict(observe.get("questionTask")).get("unmetActions") and any(
+        model_handoff_payload(row) is not None for row in projected_messages
+    ):
+        turn_context["currentTaskChecks"] = checks
     if facts := observe.get("trialFacts"):
         turn_context["trialFacts"] = facts
         if count := observe.get("trialFactsOmittedCount"):
@@ -457,6 +462,9 @@ def build_native_plan_request(
         projected_messages.append(native_runtime_observation(stable_context_message))
         stable_position = len(projected_messages) - 1
     prior_turn = context_instructions._merged_slot_context(projected_messages, "runtimeContextTurn")
+    if "activeTodo" not in observe and "activeTodo" in prior_turn:
+        # Only an explicit empty ledger clears a previously owned slot.
+        turn_context["activeTodo"] = prior_turn["activeTodo"]
     if "activeTodo" in observe:
         active_todo = values.ensure_list(observe["activeTodo"])
         if active_todo or "activeTodo" in prior_turn or any(
@@ -517,6 +525,7 @@ def build_native_plan_request(
         "internalToolSelections": observe.get("internalToolSelections") or {},
         # Handoff and its budget use the authoritative rows, separate from the provider slot.
         "handoffTodoItems": observe.get("activeTodo"),
+        "handoffTaskChecks": checks,
         "currentRuntimeContextDigests": [generated_message_digest(native_runtime_observation(value))
                                          for value in (stable_context_message, turn_context_message) if value],
         # Only a context message created in this projection is classified.

@@ -182,8 +182,6 @@ def apply_acceptance(entry, previous, source):
     if todo_gates.open_completion_checks(entry.get("completionChecks", ()), entry.get("completionEvidence", {})):
         if entry["status"] == "completed":
             entry["status"] = "in_progress"
-    elif entry["status"] in todo_gates.UNCHECKED_TODO_STATUSES:
-        entry["status"] = "completed"
 
 
 def bind_checks(entry, values, previous, turn, graph):

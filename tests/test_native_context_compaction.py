@@ -84,6 +84,67 @@ def plan(planner, turn, usage=None):
         return planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn, context_usage=usage)
 
 
+@pytest.mark.parametrize("projection", ["handoff", "legacy", "tail"])
+def test_compacting_closed_turn_preserves_end_boundary_on_restart(tmp_path, projection):
+    from agent_runtime_session_state import native_runtime_observation
+    from context_compaction import MODEL_HANDOFF_PREFIX
+
+    store = NativeHistoryStore(tmp_path)
+    state, _, _, _ = fixture(store=store, current="Withdraw this", limit=100_000, old_context_repeats=1)
+    state.discard_cancelled_turn("s", "current")
+    snapshot = state.native_conversation("s", binding="b")
+    options = {}
+    context = native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + '{"activeTodo":[]}')
+    if projection == "handoff":
+        _, blocks = state.native_handoff_projection(snapshot, character_budget=100_000)
+        blocks["tailObservations"] = [native_runtime_observation(
+            NATIVE_RUNTIME_CONTEXT_PREFIX + '{"archivedGuidanceReads":[]}')]
+        options["handoff_blocks"] = blocks
+    elif projection == "tail":
+        options["tail_from"] = state.native_handoff_tail(snapshot)
+    saved = state.replace_native_compacted_history(
+        "s", binding="b", expected_snapshot=snapshot, summary=MODEL_HANDOFF_PREFIX + "Earlier inspection.",
+        current_context=[context], **options,
+    )
+    restarted = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(
+        threading.RLock(), NativeHistoryStore(tmp_path), cancelled_turns=lambda _: {"ui-current": "current"},
+    ))
+    restored = restarted.native_conversation("s", binding="b")
+    assert restored["turnClosed"] and restored["activeTurnStart"] == len(restored["messages"])
+    assert restored["messages"] == saved["messages"] and "Withdraw this" not in str(restored["messages"])
+    assert "Recent user message 2" in str(restored["messages"]) and context in restored["messages"]
+    if projection == "handoff":
+        from backend.sessions.turn_history import replace_native_input
+        latest = restored["messages"][restored["humanUserMessageIndices"][-1]]
+        edited = replace_native_input(restored, latest["messageId"], NATIVE_RUNTIME_CONTEXT_PREFIX)
+        assert "Recent assistant reply 2" not in str(edited["messages"])
+    next_turn = restarted.begin_native_turn(
+        "s", binding="b", turn_id="next", message="What happened?", input_id="next-ui",
+        replaces_client_turn_id="ui-current",
+    )
+    assert not next_turn.get("turnClosed") and next_turn["activeTurnStart"] == len(restored["messages"])
+    assert next_turn["messages"][:-1] == restored["messages"]
+
+
+def test_stop_after_steer_does_not_restore_a_reply_from_the_same_turn():
+    from context_compaction import MODEL_HANDOFF_PREFIX
+
+    state, _, _, _ = fixture(current="Withdraw this", limit=100_000, old_context_repeats=1)
+    state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Withdraw my draft."})
+    state.append_native_user("s", binding="b", message="Also withdraw this steer", input_id="steer")
+    snapshot = state.native_conversation("s", binding="b")
+    _, blocks = state.native_handoff_projection(snapshot, character_budget=100_000)
+    state.replace_native_compacted_history(
+        "s", binding="b", expected_snapshot=snapshot, summary=MODEL_HANDOFF_PREFIX + "Earlier inspection.",
+        handoff_blocks=blocks,
+    )
+    state.discard_cancelled_turn("s", "current")
+    closed = state.native_conversation("s", binding="b")
+    assert "Withdraw my draft." not in str(closed)
+    assert "Withdraw this" not in str(closed) and "Also withdraw this steer" not in str(closed)
+    assert "Recent user message 2" in str(closed["messages"])
+
+
 def test_unconfirmed_steer_restores_the_previous_media_and_history_after_compaction(tmp_path, monkeypatch):
     store = NativeHistoryStore(tmp_path / "history")
     compactor = Compactor()
@@ -823,3 +884,25 @@ def test_native_base_request_prompt_overhead_stays_bounded():
         f"Empty-prior native request grew to {base_tokens} tokens "
         f"(ceiling={BASE_NATIVE_PROMPT_CEILING_TOKENS}). Check prompt/tool overhead and get explicit user approval before raising limits."
     )
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_legacy_lean_slot_survives_compaction_until_owner_clears_it(clear):
+    from agent_runtime_session_state import native_runtime_observation
+    from tests.test_native_model_handoff import _request
+
+    compactor = Compactor()
+    state, planner, _, turn = fixture(compactor, limit=64_000, old_context_repeats=10)
+    lean = [{"progressId": "existing", "status": "completed", "title": "Saved", "evidence": ["read-1"]}]
+    context = native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({
+        "runtimeContextTurn": "", "activeTodo": lean,
+    }))
+    state.append_native_context_messages("s", binding="b", new_messages=[context])
+    observe = {"activeTodo": []} if clear else {}
+    with planner.turn_scope.bind({}):
+        request = _request(planner, turn.snapshot(), observe)
+        updated, _ = planner.native_compaction.compact(request, turn, force=True)
+    assert turn.compaction["applied"]
+    expected = [] if clear else lean
+    assert compactor.calls[-1][1]["_handoffTodo"] == expected
+    assert runtime_contexts(updated, "activeTodo")[-1] == expected

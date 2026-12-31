@@ -24,7 +24,7 @@ class HandoffProjection:
         prefix, fields = original
         self.delivered.update(fields)
         current = fields
-        if todo_items or any(row.get("role") == "tool" for row in snapshot.get("messages", ())):
+        if todo_items is not None or any(row.get("role") == "tool" for row in snapshot.get("messages", ())):
             _, current = model_handoff_fields(entry, todo_items=todo_items, handoff_snapshot=snapshot)
         self.current.update(current)
         return prefix + json.dumps(fields, ensure_ascii=False, separators=(",", ":"))

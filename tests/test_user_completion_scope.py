@@ -164,3 +164,33 @@ def test_acceptance_records_the_quote_without_creating_any_technical_receipt(tmp
         result = d.update("b", {**SCOPE, "acceptanceQuote": "第二套也通过"}, ProgressEvidence())
         assert result["progress"]["status"] != "completed"
         assert not result["progress"]["completionEvidence"]
+
+
+@pytest.mark.parametrize("status", ["pending", "in_progress", "blocked"])
+def test_preference_does_not_settle_a_larger_task_without_checks(tmp_path, status):
+    domain = _domain(tmp_path)
+    _seed(domain, [{"id": "design", "title": "Build and save the layout", "status": status}])
+    with user_input(domain, "Use the first layout", "choice"):
+        domain.update("design", {**SCOPE, "acceptanceQuote": "Use the first layout"}, ProgressEvidence())
+    stored = _domain(tmp_path).find("design", SCOPE)
+    assert stored["status"] == status
+    assert stored["userAcceptance"]["inputId"] == "choice" and not stored.get("completionEvidence")
+
+
+def test_user_accepted_progress_survives_both_handoff_views_without_technical_evidence(tmp_path):
+    from agent_handoff_sources import handoff_todo_source, index_todos
+    from backend.tasks.todo_gates import project_lean_active_todo
+
+    domain = _domain(tmp_path)
+    _seed(domain, [row("appearance", [])])
+    with user_input(domain, "保留这版外观", "visual-choice"):
+        domain.update("appearance", {**SCOPE, "status": "completed", "acceptanceQuote": "保留这版外观"}, ProgressEvidence())
+    ledger = _domain(tmp_path).model_context(SCOPE["sessionId"], SCOPE["projectRoot"])["activeTodo"]
+    lean = project_lean_active_todo(ledger)
+    assert lean[0]["status"] == "completed" and not lean[0]["evidence"]
+    assert lean[0]["userAcceptance"]["inputId"] == "visual-choice"
+    for items in (ledger, lean):
+        for narrative in (False, True):
+            [item] = handoff_todo_source(index_todos(items), native_narrative=narrative)
+            assert item["userAcceptance"]["inputId"] == "visual-choice"
+            assert item["status"] == "completed" and not item["evidence"]

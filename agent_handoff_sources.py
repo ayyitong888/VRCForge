@@ -74,12 +74,29 @@ def index_todos(items):
             if isinstance(item, Mapping) and isinstance(item.get("progressId") or item.get("id"), str)}
 
 
-def todo_completion_verified(todo):
-    checks = todo.get("completionChecks")
-    evidence = todo.get("completionEvidence")
-    return (isinstance(checks, list) and bool(checks) and isinstance(evidence, Mapping)
-            and all(isinstance(receipt := evidence.get(str(index)), str) and receipt.strip()
-                    for index in range(len(checks))))
+def handoff_todo_source(todos, *, native_narrative):
+    """Keep ledger status independent of the receipt references available to the reader."""
+    from agent_investigation_context import compact_investigation
+    from backend.tasks.todo_gates import UNCHECKED_TODO_STATUSES, project_lean_active_todo
+
+    entries = todos.items()
+    if native_narrative and len(todos) > 16:
+        entries = sorted(entries, key=lambda pair: pair[1].get("status") not in UNCHECKED_TODO_STATUSES)[:16]
+    for todo_id, item in entries:
+        row = {"id": todo_id, "title": item.get("title") or item.get("text"), "status": item.get("status")}
+        if isinstance(item.get("requirementIds"), list):
+            row["requirementIds"] = item["requirementIds"]
+        if item.get("userAcceptance") or row["status"] == "completed":
+            # An older host snapshot can already contain the lean projection.
+            view = project_lean_active_todo([item])[0]
+            if "userAcceptance" in view:
+                row["userAcceptance"] = view["userAcceptance"]
+            if row["status"] == "completed":
+                row["evidence"] = item.get("evidence", view["evidence"])
+        if not native_narrative or row["status"] in UNCHECKED_TODO_STATUSES:
+            if view := compact_investigation(item.get("investigation")):
+                row["investigation"] = view
+        yield row
 
 
 def _node_id(prefix, identity):

@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from agent_runtime_input import RuntimeInputSource, classify_history
+from backend.compaction.reply_history import archived_reply_outcome
 
 
 NATIVE_MACHINE_HANDOFF_ID = "continuity:plan"
@@ -475,13 +476,16 @@ def handoff_provider_messages(messages: list[dict[str, Any]]) -> list[dict[str, 
     omitted_anchors = {row["handoffOmittedCallId"] for row in messages if "handoffOmittedCallId" in row}
     if not omitted_anchors:
         return messages
-    omitted_ids = set()
+    omitted = {}
     projected = []
     for row in messages:
         calls = row.get("tool_calls") or []
         if calls and calls[0]["id"] in omitted_anchors:
-            omitted_ids.update(call["id"] for call in calls)
-        elif row.get("tool_call_id") not in omitted_ids:
+            omitted.update((call["id"], call) for call in calls)
+        elif (call := omitted.get(row.get("tool_call_id"))) is not None:
+            if reply := archived_reply_outcome(call, row.get("content")):
+                projected.append(reply)
+        else:
             projected.append(row)
     return projected
 
