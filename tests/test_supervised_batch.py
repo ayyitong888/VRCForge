@@ -1,6 +1,7 @@
 """Exercise the registered writers, one real approval/ledger/archive and a simulated editor."""
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -171,8 +172,12 @@ def test_recheck_under_the_project_lane_before_first_write(supervised, monkeypat
 
 
 @pytest.mark.parametrize("fail", [False, True])
-@pytest.mark.parametrize("mode", ["auto", "approval"])
-def test_native_group_then_ordinary_observation(supervised, monkeypatch, fail, mode):
+@pytest.mark.parametrize("mode,project_path", [
+    ("auto", str), ("approval", str),
+    # The desktop sends forward slashes even when the host uses Windows paths.
+    ("roslyn_full_auto", Path.as_posix),
+])
+def test_native_group_then_ordinary_observation(supervised, monkeypatch, fail, mode, project_path):
     state = supervised
     steps = [{"id": row["id"], "tool": row["tool"], "arguments": deepcopy(row["arguments"])}
              for row in state["source"]]
@@ -189,7 +194,8 @@ def test_native_group_then_ordinary_observation(supervised, monkeypatch, fail, m
     state["source"] = []
     gateway, model = setup_group(state, monkeypatch, mode, propose=lambda original: original.__setitem__(slice(None), steps))
     gateway._tools["vrcforge_read_text_file"].handler = observed
-    result = run(gateway, state["project"], message="Attach the selected parts and check the result.", maxAgenticTurns=2)
+    result = run(gateway, project_path(state["project"]), message="Attach the selected parts and check the result.",
+                 maxAgenticTurns=2)
     if mode == "approval":
         approval_id = result["approval_id"]
         pending = gateway._approvals[approval_id]

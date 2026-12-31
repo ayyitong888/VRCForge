@@ -22,6 +22,8 @@ _CHILD_EFFORT = (
     "to inherit the parent's level when supported. The user's configured child level takes priority. "
 )
 
+_PROGRESS_CALL = "Session control. Use a separate top-level call_tool. Never put this tool in call_batch.steps. "
+
 
 def register_observation_tools(register_tool, *, turns, goals, audit_dir) -> None:
     engram.active = StructuralGraph(audit_dir / "engram")
@@ -138,8 +140,10 @@ def register_runtime_controls(
     register_tool(
         "vrcforge_agent_desktop_action",
         "When to use: inspect or operate desktop applications for the current task, including the selected Unity Editor and its plugin windows. "
+        "For desktop operations set action=computer_use and select the operation in params.operation. "
         "list_apps finds applications and list_windows identifies windows by windowHandle. "
-        "inspect_window reports controls and menu items. window_state captures the current window. "
+        "inspect_window reports controls and menu items. To capture a window set params.operation=window_state "
+        "and pass its handle in params.windowHandle. "
         "Use a fresh screenshotId with window-local pixels or a current accessibility element for pointer input. "
         "Use the actual target window when a popup opens. "
         "When NOT to use: planning, unattended work, arbitrary OS settings, terminal or password apps, administrator or authentication dialogs, "
@@ -171,21 +175,26 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_progress_replace",
-        "When to use: start a short user-visible TODO list before working on a new task with several meaningful stages, or when the user asks for a list. Pass items (or plan) as an array. Explicit [] clears the scoped list. When NOT to use: simple requests or single-item updates. Negative example: read a requested setting directly without creating a plan for that lookup.",
+        "When to use: start a short user-visible TODO list before working on a new task with several meaningful stages, or when the user asks for a list. "
+        "Pass items (or plan) as an array. Explicit [] clears the scoped list. " + _PROGRESS_CALL +
+        "When NOT to use: simple requests or single-item updates. Negative example: read a requested setting directly without creating a plan for that lookup.",
         "plan/preview",
         lambda params: progress_writes.replace(params or {}),
         effect="session",
     )
     register_tool(
         "vrcforge_progress_create",
-        "When to use: create one user-visible TODO item in the upper-right workspace rail without replacing the existing list; supply title (or step/content). When NOT to use: replacing the entire plan or duplicating an existing TODO item.",
+        "When to use: create one user-visible TODO item in the upper-right workspace rail with title (or step/content). " + _PROGRESS_CALL +
+        "When NOT to use: replacing the entire plan. Negative example: do not duplicate an existing TODO to change its status.",
         "plan/preview",
         lambda params: progress_writes.create(params or {}),
         effect="session",
     )
     register_tool(
         "vrcforge_progress_update",
-        "When to use: update one user-visible TODO item's title, summary, order, or status in the upper-right workspace rail as the task changes; identify it with progressId (or id). When NOT to use: creating a new item or guessing an unknown item ID.",
+        "When to use: update one user-visible TODO item's title, summary, order, or status using its progressId (or id). " + _PROGRESS_CALL +
+        "To advance an existing TODO to in_progress or completed on batch success, use the batch's top-level progressDelta. "
+        "When NOT to use: creating a new item. Negative example: do not guess an unknown item ID.",
         "plan/preview",
         lambda params: progress_writes.update(
             str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
@@ -195,7 +204,8 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_progress_delete",
-        "When to use: delete one obsolete user-visible TODO item from the upper-right workspace rail using its exact progressId (or id). When NOT to use: marking a completed item or replacing the whole plan.",
+        "When to use: delete one obsolete user-visible TODO item using its exact progressId (or id). " + _PROGRESS_CALL +
+        "When NOT to use: replacing the whole plan. Negative example: mark finished work completed instead of deleting it.",
         "plan/preview",
         lambda params: progress_writes.delete(
             str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),

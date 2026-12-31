@@ -66,17 +66,19 @@ def member_arguments(steps, project_root):
     """Host-only envelope. Never put runtime witnesses or prepared calls on the model wire."""
     members = []
     ids = set()
-    root = Path(project_root or "")
+    # Match the runtime binding's spelling. Path comparisons still enforce project identity.
+    project_path = str(project_root or "").strip()
+    root = Path(project_path)
     for item in steps:
         key, args = item["id"], item["arguments"]
         if not key.strip() or key in ids:
             raise BatchWriteError(key, "id", "Member IDs must be unique.")
         ids.add(key)
-        project = args.get("projectPath", str(root))
+        project = args.get("projectPath", project_path)
         if not root.is_absolute() or not isinstance(project, str) or Path(project) != root:
             raise BatchWriteError(key, "arguments.projectPath", "All members require the same bound project.")
-        members.append({"id": key, "tool": item["tool"], "arguments": {**args, "projectPath": str(root)}})
-    return {"projectPath": str(root), "members": members}
+        members.append({"id": key, "tool": item["tool"], "arguments": {**args, "projectPath": project_path}})
+    return {"projectPath": project_path, "members": members}
 
 
 def compile_writes(steps, project_root):

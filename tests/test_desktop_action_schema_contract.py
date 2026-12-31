@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from jsonschema import Draft202012Validator
 
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
@@ -71,6 +69,15 @@ def test_read_only_list_apps_shape_reaches_desktop_service() -> None:
 
 
 def test_desktop_description_documents_outer_action_and_read_only_example() -> None:
-    source = Path("backend/host/register_controls.py").read_text(encoding="utf-8")
-    assert "list_apps finds applications and list_windows identifies windows by windowHandle." in source
-    assert "inspect_window reports controls and menu items. window_state captures the current window." in source
+    from backend.agent.planner import RuntimePlannerService
+    from backend.host.composition import create_runtime_planner_catalog
+    from tests.test_native_resident_prefix import build
+    from tests.test_native_tool_ordering import resident_definitions
+
+    planner = RuntimePlannerService(catalog=create_runtime_planner_catalog(), desktop=None)
+    request = build(planner, layer="execution")
+    desktop = next(row for row in resident_definitions(request) if row["name"] == "agent_desktop_action")
+    guidance = desktop["description"]
+    assert "action=computer_use" in guidance and "params.operation=window_state" in guidance
+    assert "list_apps finds applications and list_windows identifies windows by windowHandle." in guidance
+    assert "inspect_window reports controls and menu items." in guidance

@@ -140,7 +140,10 @@ def test_native_catalog_contains_complete_progress_schemas(layer, project):
         assert definitions[tool.name]["parameters"] == dict(tool.input_schema)
         assert definitions[tool.name]["parameters"]["properties"]
         assert not validate_planner_tool_arguments(definitions[tool.name]["parameters"], {})["ok"]
-        assert "When NOT to use:" in definitions[tool.name]["description"]
+        guidance = definitions[tool.name]["description"]
+        assert "When NOT to use:" in guidance
+        assert "top-level call_tool" in guidance and "call_batch.steps" in guidance
+    assert "progressDelta" in definitions["progress_update"]["description"]
 
 
 def test_update_delete_aliases_preserve_scope(tmp_path):
