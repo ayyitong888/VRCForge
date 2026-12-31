@@ -212,6 +212,11 @@ class AgentWriteHandler:
     pre_write_checkpoint_required: PreWriteCheckpointPolicy = True
     closed_project_archive_check: Callable[[Path], bool] | None = None
     effect_declared: bool = True
+    # A member must describe its exact effects and verify the actual result.
+    batch_member: Callable | None = None
+    batch_verify: Callable | None = None
+    batch_rebind: Callable | None = None
+    batch_boundary: str = ""
 
 
 EXPOSURE_LAYER_PLANNING = "planning"
@@ -252,6 +257,7 @@ class PlannerTool:
     original_name: str = ""
     preview_for: str = ""
     mode_targets: tuple[PlannerTool, ...] = ()
+    batch_boundary: str = "No registered shared recovery contract. Use a separate top-level call."
 
     def __post_init__(self) -> None:
         effect = declared_tool_effect(self.effect, self.write)

@@ -3,6 +3,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from backend.approval import transaction_recovery as groups
+from backend.approval.snapshot_store import SnapshotArchive
+from backend.unity.footprint import created_asset_hashes
 from backend.approval.write_preparation import _write_rejection, check_import_scope
 from backend.common.values import ensure_dict, utc_now_iso
 from backend.diagnostics.dispatch_timing import included_cost
@@ -11,6 +13,20 @@ from backend.unity import transaction
 from backend.unity.batch_writes import write_owners
 from backend.unity.transaction_contract import CORE, NAME
 from backend.workspace.projects import extract_project_root
+
+
+def _confirmed_no_write_failure(facts: Mapping) -> bool:
+    return bool(
+        facts.get("mutationStarted") is False
+        and (
+            facts.get("status") in {"not_executed", "denied"}
+            or (
+                facts.get("committed") is False
+                and facts.get("commitState") == "not_started"
+            )
+        )
+        and facts.get("checkpointRecoveryRequired") is False
+    )
 
 
 def approved_context(tool, approval_id, checkpoint, required, arguments, task):
@@ -129,15 +145,40 @@ def prepare_operation(approval, checkpoint, execution, arguments):
     return operation
 
 
+def _supervised_operation(approval, arguments, checkpoint):
+    root = Path(arguments["projectPath"])
+    plan = arguments["_authoring"]
+    binding = groups.core_binding(NAME, root)
+    if (Path(checkpoint["projectRoot"]) != root or Path(plan["scope"]["project"]) != root
+            or checkpoint.get("strategy") != "archive" or not checkpoint.get("id")
+            or checkpoint["executionId"] != approval["executionId"] or checkpoint["approvalId"] != approval["id"]
+            or not binding.get("instanceId") or not binding.get("projectId")):
+        raise _write_rejection(NAME, "Cannot bind a durable parent checkpoint and editor to this group.", 409)
+    # Compare the actual first-touch archive, not a second pre-archive scan.
+    scope = plan["scope"]
+    with SnapshotArchive(Path(checkpoint["archivePath"])) as archive:
+        captured = {path: archive.digest(path) for path in scope["existing"]}
+    captured.update(created_asset_hashes(root, scope["readFiles"]))
+    if captured != scope["versions"]:
+        raise _write_rejection(NAME, "A reviewed source or target version drifted. Preview again.", 409)
+    return {"kind": "supervised", "executionId": approval["executionId"], "terminal": False,
+            "coreInstanceId": binding["instanceId"], "projectId": binding["projectId"],
+            "steps": arguments["members"], "scope": plan["scope"], "receipts": []}
+
+
 def register(approval, arguments, checkpoint, frozen, validate, create, start, release, *,
              start_index=0, external=False, verify=None):
     """Prepare under the project lane. Return the very plan whose ID was synced."""
     try:
         context = (external_context(NAME, approval["id"], arguments) if external else
                    approved_context(NAME, approval["id"], checkpoint, True, arguments, approval.get("taskContext") or {}))
-        execution = execution_plan(context, frozen, validate, create, start_index=start_index)
-        baseline = verify_before_write(verify, arguments) if verify is not None else {}
-        operation = prepare_operation(approval, checkpoint, execution, arguments)
+        if not external and "members" in arguments["_authoring"]:
+            execution, baseline = None, {}
+            operation = _supervised_operation(approval, arguments, checkpoint)
+        else:
+            execution = execution_plan(context, frozen, validate, create, start_index=start_index)
+            baseline = verify_before_write(verify, arguments) if verify is not None else {}
+            operation = prepare_operation(approval, checkpoint, execution, arguments)
         recovery = start(approval, arguments, checkpoint, transaction_operation=operation)
     except Exception:
         # A complete row can survive a failed fsync. Its archive remains protected by the ledger.

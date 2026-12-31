@@ -15,7 +15,9 @@ from backend.context.directory import SessionDirectory
 from backend.context.native import retained_tool_definitions
 from backend.context.selection import native_call_name
 from backend.agent.completion_feedback import public_issues
+from backend.agent.batch_resume import cancel_approved_batch_resume, continue_approved_batch
 from backend.agent.responses import classify_queued_call, is_waiting
+from backend.agent.turn_identity import preview_input_version
 from backend.approval.transaction_steps import native_write_receipt
 from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
 from agent_native_handoff_blocks import handoff_block_messages
@@ -208,12 +210,16 @@ class NativeRuntimeTurn:
         self.on_call_settled: Callable[[Mapping[str, Any], str, str], None] | None = None
         self.buffered_read_content: Callable[[str], str | None] | None = None
         self._read_proposals: dict[str, tuple[str, dict[str, Any]] | None] = {}
+        from backend.agent.preview_plans import PreviewPlans
+        self.preview_plans = PreviewPlans(session_id, preview_input_version(client_turn_id, turn_id))
         self.directory_cache = SessionDirectory(owner, session_id, binding) if binding else {}
         self.read_catalogs: dict | None = None
         self.receipt_call_id = ""
         self.receipt_has_multiple_calls = False
         self.subagent_batch_call_ids: tuple[str, ...] = ()
         self._parked_subagent_calls = False
+        self._batch_resume: dict[str, Any] | None = None
+        self._batch_resume_call: dict[str, Any] | None = None
         self._terminal_runtime_notice_written = False
         self._queued_public_content: str | None = None
         self._queued_public_messages: list[dict[str, str]] = []
@@ -317,6 +323,7 @@ class NativeRuntimeTurn:
                     item["tool_calls"] for item in restored["messages"]
                     if any(call["id"] == active_id for call in item.get("tool_calls", []))
                 )
+                active_call = next(call for call in original_calls if call["id"] == active_id)
                 self.receipt_call_id = original_calls[0]["id"]
                 self.receipt_has_multiple_calls = len(original_calls) > 1
                 self._queued_calls = copy.deepcopy([call for call in pending_calls if call["id"] != active_id])
@@ -326,10 +333,16 @@ class NativeRuntimeTurn:
                 self.admitted_tool_names = set(admitted_names)
                 if self._queued_calls and not self.admitted_tool_names:
                     raise ValueError("Native continuation tool scope is missing.")
-                state.settle_native_call(
-                    session_id, binding=saved_binding, call_id=active_id,
-                    content=result_content(continuation_context, continuation_completion, continuation_observation),
+                settled_content = result_content(
+                    continuation_context, continuation_completion, continuation_observation,
                 )
+                batch_resume = continue_approved_batch(
+                    state, session_id, saved_binding, continuation_context, active_id,
+                    active_call, loop_state, settled_content,
+                )
+                if batch_resume:
+                    self._batch_resume = batch_resume
+                    self._batch_resume_call = copy.deepcopy(dict(active_call))
             if binding != saved_binding:
                 raise ValueError("Provider settings changed. The action result was saved; send a new message to continue with the selected provider.")
             if question_answer:
@@ -598,13 +611,15 @@ class NativeRuntimeTurn:
 
     @property
     def has_queued_calls(self) -> bool:
-        return bool(self._queued_calls or (self.batch and self.batch.ready))
+        return bool(self._batch_resume or self._queued_calls or (self.batch and self.batch.ready))
 
     @property
     def queued_tool_names(self) -> set[str]:
         """Names needing fresh lookup for the remaining calls, within their admitted scope."""
         if self.batch and self.batch.ready:
             return self.batch.queued_names
+        if self._batch_resume:
+            return {"call_batch"}
         names = {native_call_name(call["function"]) for call in self._queued_calls}
         return names.intersection(self.admitted_tool_names or ())
 
@@ -622,6 +637,16 @@ class NativeRuntimeTurn:
         if self.batch and self.batch.ready:
             # Internal steps share their original admission, dispatch marker and provider result.
             return {"role": "assistant", "content": None, "tool_calls": self._native_decision["calls"]}
+        if self._batch_resume is not None:
+            if self._native_decision is None:
+                call = self._batch_resume_call
+                if not isinstance(call, dict):
+                    raise ValueError("The resumed batch call is missing its original native request.")
+                self._native_decision = {"ids": [call["id"]], "calls": [call], "cursor": len(self._loop_state)}
+                self.receipt_call_id = call["id"]
+                self.receipt_has_multiple_calls = False
+            return {"role": "assistant", "content": None,
+                    "tool_calls": copy.deepcopy(self._native_decision["calls"])}
         if self._native_decision is not None or not self._queued_calls:
             raise ValueError("Native call cannot dispatch before its predecessor settles.")
         call = self._queued_calls.pop(0)
@@ -741,6 +766,8 @@ class NativeRuntimeTurn:
             return
         if self._native_decision is not None:
             observations = self._loop_state[self._native_decision["cursor"] :]
+            from backend.agent.preview_plans import complete_observations
+            preview_refs = complete_observations(self, observations)
             if self.batch and self.batch.advance(observations, terminal):
                 return
             waiting = any(is_waiting(item) for item in observations if isinstance(item, Mapping))
@@ -769,17 +796,21 @@ class NativeRuntimeTurn:
             split("settle.definitions")
             result: dict[str, Any] = {
                 "observations": [
-                    self._observe_result(
+                    {
+                    **self._observe_result(
                         item, project_context_active=self._project_context_active,
                         retained_tool_definitions=retained_definitions,
                         **({"admitted_tool_names": self.admitted_tool_names}
                            if item.get("tool") == "vrcforge_read_installed_skill" else {}),
-                    )
-                    for item in observations
+                    ),
+                    **({"planRef": preview_refs[index]} if index in preview_refs else {}),
+                    }
+                    for index, item in enumerate(observations)
                 ]
             }
             if self.batch:
                 result["batch"] = self.batch.project(result["observations"], self.buffered_read_content)
+                result["observations"] = [*self.batch.prior_observations, *result["observations"]]
                 self.batch = None
             split("settle.observe")
             if terminal is not None:
@@ -792,6 +823,8 @@ class NativeRuntimeTurn:
                     )
                     if key in terminal
                 }
+            if terminal is not None and str(terminal.get("nextStep") or "") in {"cancelled", "interrupted"}:
+                self.preview_plans.invalidate()
             if not observations:
                 result["status"] = str((terminal or {}).get("nextStep") or "not_executed")
             split("settle.result")
@@ -921,7 +954,10 @@ class NativeRuntimeTurn:
             if item.get("message") or item.get("attachments")
         ]
         if accepted:
+            self.preview_plans.invalidate()
             human = any(classify_steer(item["inputId"]).is_human or item["authenticatedAnswer"] for item in accepted)
+            if self._batch_resume:
+                cancel_approved_batch_resume(self, "user_steer" if human else "runtime_steer")
             self._settle_unexecuted("user_steer" if human else "runtime_steer")
             self._native_steers.extend(accepted)
 
@@ -941,12 +977,19 @@ class NativeRuntimeTurn:
                     seed["_nativeCallId"] = call_id
                 if self.batch and self.batch.group:
                     seed["_batchWrites"] = self.batch.group
+                    if resume_plan := self.batch.resume_seed():
+                        seed["_batchResume"] = resume_plan
                     prior = self._loop_state[self._native_decision["cursor"]:]
-                    seed["_batchReadReceipts"] = [
+                    seed["_batchReadReceipts"] = self.batch.prior_observations + [
                         {**self._observe_result(row, project_context_active=self._project_context_active),
                          **self.batch.labels.get(i, {})} for i, row in enumerate(prior)
                     ]
         return seed
+
+    def take_batch_resume(self) -> dict[str, Any] | None:
+        resume = self._batch_resume
+        self._batch_resume = None
+        return resume
 
     def messages(self) -> list[dict[str, Any]]:
         return self.request_history()[0]

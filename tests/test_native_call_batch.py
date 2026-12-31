@@ -144,3 +144,22 @@ def test_dereferenced_data_cannot_create_a_new_transaction_reference():
     source = {"selected": {"color": {"$from": "unrelated", "pointer": "/object"}}}
     with pytest.raises(BatchError, match="field_unavailable"):
         _field(source, "/selected", "steps[2].arguments.colors", for_write=True)
+
+
+def test_rejected_resume_keeps_committed_group_and_lists_remaining_steps():
+    from backend.agent.call_batch import CallBatch
+
+    resume = {
+        "callId": "group", "nextIndex": 2, "progressDelta": None,
+        "steps": [{"id": "read"}, {"id": "write"}, {"id": "verify"}, {"id": "save"}],
+        "currentGroupStepIds": ["write"], "committedStepIds": ["prior-write"],
+        "receipt": {"observations": [{"stepId": "read"}, {"stepIds": ["write"]}]},
+    }
+    receipt = resume.pop("receipt")
+    batch = CallBatch.failed_resume({"plan": resume, "receipt": receipt})
+    observations = [{"status": "not_executed", "argumentValidation": {"code": "scope_changed"}}]
+    assert not batch.advance(observations, None)
+    projected = batch.project(observations)
+    assert projected["committedStepIds"] == ["prior-write", "write"]
+    assert projected["notExecuted"] == ["verify", "save"]
+    assert projected["failedStepIds"] == ["verify"]

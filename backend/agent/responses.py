@@ -220,8 +220,66 @@ def native_action_payload(receipt, tools, *, catalog=None, turn=None, project_ro
                       "issues": [{"path": "arguments", "code": "parallel_calls_unsupported"}]}
     if name == "call_batch" and turn is not None:
         from backend.agent.call_batch import next_action
-        return next_action(turn, calls[0], tools, catalog, project_root, classify_queued_call)
-    return tool_selection.model_tool_payload(name, raw, tools, catalog=catalog, receipt=receipt)
+        payload, rejection = next_action(turn, calls[0], tools, catalog, project_root, classify_queued_call)
+        if payload:
+            _note_preview_request(turn, payload, tools, project_root, calls[0]["id"], raw)
+        return payload, rejection
+    payload, rejection = tool_selection.model_tool_payload(name, raw, tools, catalog=catalog, receipt=receipt)
+    if payload and turn is not None and calls:
+        _note_preview_request(turn, payload, tools, project_root, calls[0]["id"], raw)
+    return payload, rejection
+
+
+def _note_preview_request(turn, payload, tools, project_root, call_id, raw_request=None):
+    """Retain only a live preview request; the complete result is bound after dispatch."""
+    plans = getattr(turn, "preview_plans", None)
+    if plans is None or payload.get("action") != "skill":
+        return
+    name = str(payload.get("skill_tool") or "")
+    args = payload.get("skill_params")
+    raw_arguments = {}
+    if isinstance(raw_request, str):
+        try:
+            raw_arguments = json.loads(raw_request)
+        except (TypeError, ValueError):
+            raw_arguments = {}
+    elif isinstance(raw_request, Mapping):
+        raw_arguments = dict(raw_request)
+    step_id = ""
+    batch = getattr(turn, "batch", None)
+    if batch is not None and batch.index < len(batch.steps):
+        step = batch.steps[batch.index]
+        target = step.target
+        name = str(target.runtime_name)
+        args = payload.get("skill_params")
+        raw_arguments = step.arguments
+        step_id = step.id
+        preview_for = str(getattr(target, "preview_for", "") or "")
+    else:
+        matches = []
+        for item in tools:
+            candidates = (*item.mode_targets, item) if item.mode_targets else (item,)
+            matches.extend(target for target in candidates
+                           if name in {str(target.name), str(target.runtime_name)})
+        if len(matches) != 1:
+            return
+        target = matches[0]
+        name = str(target.runtime_name)
+        preview_for = str(getattr(target, "preview_for", "") or "")
+    if preview_for and isinstance(args, Mapping):
+        writers = [
+            candidate
+            for item in tools
+            for candidate in (item.mode_targets if item.mode_targets else (item,))
+            if candidate.name == preview_for and candidate.write
+        ]
+        if len(writers) != 1 or writers[0].batch_boundary:
+            return
+        writer = writers[0]
+        writer_runtime = writer.runtime_name
+        plans.note_request(tool_name=name, preview_for=preview_for, writer_runtime=writer_runtime, arguments=args,
+                           project_root=str(project_root or ""), call_id=str(call_id or ""),
+                           step_id=step_id, apply_mode=True, raw_arguments=raw_arguments)
 
 
 def native_tool_calls(receipt: Mapping[str, object]) -> tuple[list[dict], list[str]]:

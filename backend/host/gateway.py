@@ -481,6 +481,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 runtime_scene_save_deferred=self.progress.scene_save_deferred,
                 runtime_turn_context=self._runtime_session_state.stream_context,
                 runtime_steer_pending=self._runtime_session_state.steer_pending,
+                owns_native_turn=self._runtime_session_state.owns_native_turn,
                 normalize_project_category_allow_rules=normalize_project_category_allow_rules,
                 signal_background_activity=self.signal_background_activity,
                 tool_params_audit=tool_params_audit,

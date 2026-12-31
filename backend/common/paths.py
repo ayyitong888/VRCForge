@@ -7,6 +7,11 @@ from pathlib import Path
 from typing import Any
 
 
+def matches_saved_path(saved: object, current: str | Path) -> bool:
+    """Compare a stored path string using host path rules, without resolving links."""
+    return isinstance(saved, str) and bool(saved and current) and Path(saved) == Path(current)
+
+
 def strip_url_query_fragment(value: str) -> str:
     return str(value or "").split("?", 1)[0].split("#", 1)[0]
 

@@ -1485,11 +1485,13 @@ def run_turn_body(
                 clock.mark("prepare.action")
                 try:
                     execution_arguments = bind_action_arguments(action_kind, planned_tool, planned_arguments)
-                    execution_argument_validation = self.runtime_planner.validate_tool_arguments(
-                        planned_tool,
-                        execution_arguments,
-                        exposure_layer=runtime_exposure_layer,
-                    )
+                    from backend.agent.batch_arguments import is_compiled_group
+                    if is_compiled_group(native_turn.batch, planned_tool, execution_arguments):
+                        execution_argument_validation = {"ok": True}
+                    else:
+                        execution_argument_validation = self.runtime_planner.validate_tool_arguments(
+                            planned_tool, execution_arguments, exposure_layer=runtime_exposure_layer,
+                        )
                 except AgentGatewayError as exc:
                     execution_argument_validation = {
                         "ok": False, "summary": str(exc),

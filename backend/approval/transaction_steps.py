@@ -6,7 +6,7 @@ from backend.approval.write_preparation import _write_policy, _write_rejection
 from backend.external.catalog import external_mcp_typed_wrapper_allowed
 from backend.skills.scope import tool_block_reason
 from backend.tools.contracts import WRAPPER_ONLY_WRITE_TARGETS
-from backend.unity.batch_writes import BatchWriteError, compile_writes, write_owners
+from backend.unity.batch_writes import BatchWriteError, compile_writes, member_arguments, supervised_group, write_owners
 from backend.unity.transaction_contract import NAME
 
 
@@ -25,9 +25,18 @@ def native_write_receipt(context, observations):
     last = observations[-1] if observations else {}
     status = (last.get("outcome") or {}).get("status") or last.get("status") or "execution_unknown"
     unstarted = status in {"denied", "rejected", "not_executed", "blocked"}
-    result = {"count": len(earlier) + len(ids), "notExecuted": ids if unstarted else []}
-    if status not in {"ok", "done", "completed", "success"}:
+    resume = context.get("_batchResume") or {}
+    tail = [row["id"] for row in resume.get("steps", [])[resume.get("nextIndex", 0):]]
+    committed = [key for row in earlier for key in row.get("stepIds", [])]
+    count = len(committed) + sum(1 for row in earlier if row.get("stepId")) + len(ids) + len(tail)
+    result = {"count": count, "notExecuted": list(ids) if unstarted else []}
+    if status in {"ok", "done", "completed", "success"}:
+        committed.extend(ids)
+    else:
         result["stopped"] = status
+        result["notExecuted"].extend(tail)
+    if committed:
+        result["committedStepIds"] = committed
     return {"batch": result, "observations": [*earlier, *({**row, "stepIds": ids} for row in observations)]}
 
 
@@ -37,12 +46,15 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
     context = context or {}
     allowed = ports.transaction_step_allowed
     original = context.get("_batchWrites")
+    composed = not external and supervised_group(original)
+    field = "members" if composed else "steps"
     if "_batchWrites" in context:
         try:
-            compiled = compile_writes(original, context.get("projectRoot"))
+            compile_group = member_arguments if composed else compile_writes
+            compiled = compile_group(original, context.get("projectRoot"))
         except BatchWriteError as exc:
             raise _write_rejection(NAME, str(exc)) from exc
-        if (compiled["steps"] != arguments.get("steps")
+        if (compiled[field] != arguments.get(field)
                 or Path(compiled["projectPath"]) != Path(arguments.get("projectPath") or "")):
             raise _write_rejection(NAME, "The write group no longer matches its bound project or steps.", 409)
         if not config.auto_checkpoints_enabled:
@@ -51,8 +63,10 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
                 or (allowed and not allowed(NAME, context.get("sessionId")))):
             raise _write_rejection(NAME, "Transaction writer outside active tool scope.", 403)
     steps = []
-    for index, (name, values) in enumerate(policies(arguments.get("steps"))):
-        step_id = arguments["steps"][index].get("id", index)
+    rows = arguments.get(field)
+    operations = ((row["tool"], row["arguments"]) for row in rows) if composed else policies(rows)
+    for index, (name, values) in enumerate(operations):
+        step_id = rows[index].get("id", index)
         if not external and (tool_block_reason(context.get("skillPolicy"), name)
                              or (allowed and not allowed(name, context.get("sessionId")))):
             raise _write_rejection(name, f"{step_id}.tool: Transaction step outside active tool scope: {name}", 403)
@@ -62,23 +76,41 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
         ):
             raise _write_rejection(name, f"{step_id}.tool: Transaction operation unavailable: {name}", 403)
         args = {**values, "projectPath": arguments.get("projectPath")}
-        steps.append((handler, args, _write_policy(handler, args, None, external=external)))
+        if composed:
+            if (handler.batch_boundary or not handler.batch_member or not handler.batch_verify
+                    or not handler.requires_approved_execution_context or not handler.approved_execution_plan_builder):
+                reason = handler.batch_boundary or "No verified shared rollback boundary. Submit separately."
+                raise _write_rejection(name, f"{step_id}.tool: {reason}", 409)
+            stored = arguments.get("_authoring", {}).get("members")
+            if stored:
+                member = stored[index]
+                args = member["arguments"]
+                steps.append((handler, args, _write_policy(handler, args, member["preview"])))
+            else:
+                steps.append((handler, args, None))  # Resolve risk from the handler's actual preview.
+        else:
+            steps.append((handler, args, _write_policy(handler, args, None, external=external)))
     return steps
+
+
+def _owners(group):
+    return {row["id"]: row["id"] for row in group} if supervised_group(group) else write_owners(group)
 
 
 def _writer(row, policy, owners):
     handler, values, (reason, base, risk) = policy
     return {"id": row["id"], "sourceStepId": owners[row["id"]], "tool": handler.name,
-            "arguments": values, "baseRisk": base,
+            "arguments": row.get("arguments", values), "baseRisk": base,
             "risk": risk, "manualApprovalReason": reason, "effectDeclared": handler.effect_declared}
 
 
 def check_current_group(approval, steps):
     if not (approval.get("taskContext") or {}).get("_batchWrites"):
         return
-    owners = write_owners(approval["taskContext"]["_batchWrites"])
+    owners = _owners(approval["taskContext"]["_batchWrites"])
     reviewed = approval["preview"]["writeGroup"]["writers"]
-    for row, policy, expected in zip(approval["arguments"]["steps"], steps, reviewed, strict=True):
+    arguments = approval["arguments"]
+    for row, policy, expected in zip(arguments.get("members") or arguments["steps"], steps, reviewed, strict=True):
         if _writer(row, policy, owners) != expected:
             raise _write_rejection(NAME, f"{row['id']}.tool: Writer or approval policy changed since review.", 409)
 
@@ -89,30 +121,38 @@ def bind_group(context, source, arguments, preview, steps):
         raise _write_rejection(NAME, "Missing task ownership for the write group.", 409)
     scope = preview["scope"] if isinstance(preview["scope"], dict) else {}
     diff = scope.get("diff")
-    plan = arguments["steps"]
+    composed = supervised_group(source["_batchWrites"])
+    plan = arguments["members" if composed else "steps"]
     if (not isinstance(scope.get("project"), str) or Path(scope["project"]) != Path(context["projectRoot"])
             or not (scope.get("existing") or scope.get("absent"))
             or not isinstance(diff, list) or len(diff) != len(plan)):
         raise _write_rejection(NAME, "Incomplete transaction preview or mismatched project.", 409)
-    owners = write_owners(source["_batchWrites"])
+    owners = _owners(source["_batchWrites"])
     writers = []
     for row, actual, policy in zip(plan, diff, steps):
+        if composed:
+            writers.append(_writer(row, policy, owners))
+            continue
         if not isinstance(actual, dict) or (
             actual.get("id"), actual.get("op"), actual.get("after")
         ) != (row["id"], row["op"], row["args"]):
             raise _write_rejection(NAME, f"{row['id']}.arguments: Transaction preview does not match.", 409)
         writers.append(_writer(row, policy, owners))
     from backend.unity.transaction import validate_baseline
-    validate_baseline(plan, scope, context["projectRoot"])
+    if not composed:
+        validate_baseline(plan, scope, context["projectRoot"])
     context["_batchWrites"] = deepcopy(source["_batchWrites"])
-    if source.get("_batchReadReceipts"):
-        context["_batchReadReceipts"] = deepcopy(source["_batchReadReceipts"])
+    for key in ("_batchReadReceipts", "_batchResume"):
+        if source.get(key):
+            context[key] = deepcopy(source[key])
     preview["writeGroup"] = {
         "writers": writers,
         "reads": [{"stepId": row["stepId"], "runtimeTool": row["runtimeTool"]}
                   for row in context.get("_batchReadReceipts", [])
                   if isinstance(row, dict) and row.get("stepId") and row.get("runtimeTool")],
         "checkpoint": "full_project" if scope.get("saveCallbacksMayAffectOtherAssets") else "exact_files",
-        "recovery": "One checkpoint for the group. Core attempts in-transaction undo on failure or Stop. "
-                    "Partial changes may remain. Restoring the checkpoint requires separate approval.",
+        "recovery": ("One parent checkpoint. Memory-only edits remain unsaved. An incomplete group freezes "
+                     "conflicting writes until recovery is verified. Restoring requires separate approval."
+                     if composed else "One checkpoint for the group. Core attempts in-transaction undo on failure or Stop. "
+                     "Partial changes may remain. Restoring the checkpoint requires separate approval."),
     }

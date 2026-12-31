@@ -16,6 +16,7 @@ from backend.unity import (
     approved_writes as unity_approved_writes,
     asset_previews as unity_asset_previews,
     backup as unity_backup,
+    batch_members, staged_writes,
     build as unity_build,
     capture as unity_capture,
     checkpoint_footprint as unity_checkpoint_footprint,
@@ -134,26 +135,11 @@ def bind_write_handler(
             if name in {"vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"}:
                 metadata["checkpoint_prepare_handler"] = None
         if name in SCENE_EXECUTION_PLAN_TARGETS:
-            metadata["approved_execution_plan_builder"] = (
-                lambda arguments, exact_target=name: build_scene_execution_plan(
-                    exact_target,
-                    arguments,
-                )
-            )
+            metadata["approved_execution_plan_builder"] = partial(build_scene_execution_plan, name)
         if name in TUNING_EXECUTION_PLAN_TARGETS:
-            metadata["approved_execution_plan_builder"] = (
-                lambda arguments, exact_target=name: build_tuning_execution_plan(
-                    exact_target,
-                    arguments,
-                )
-            )
+            metadata["approved_execution_plan_builder"] = partial(build_tuning_execution_plan, name)
         if name in WORKFLOW_EXECUTION_PLAN_TARGETS:
-            metadata["approved_execution_plan_builder"] = (
-                lambda arguments, exact_target=name: build_workflow_execution_plan(
-                    exact_target,
-                    arguments,
-                )
-            )
+            metadata["approved_execution_plan_builder"] = partial(build_workflow_execution_plan, name)
         approvals.register_write_handler(
             name,
             description,
@@ -472,6 +458,7 @@ def register_writes(
         "toggle Play Mode when one pending transition has not completed.",
         "low",
         unity_observation.set_play_mode_sync,
+        batch_boundary="Play Mode is a runtime control. Sample first, then exit via a separate top-level call.",
         request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
             args, preview, required_scope="project",
         ),
@@ -573,6 +560,7 @@ def register_writes(
         "medium",
         unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_renderer_material_slot_request,
+        batch_member=batch_members.material_slot, batch_verify=batch_members.verify_slot,
         unity_undo_tool="vrc_set_renderer_material_slot",
         requires_approved_execution_context=True,
         approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
@@ -646,6 +634,7 @@ def register_writes(
         avatar_tuning_approved_writes.execute_manual_apply,
         unity_undo_tool="vrc_apply_blendshapes",
         request_preparer=avatar_tuning_approved_writes.prepare_manual_apply,
+        batch_member=batch_members.blendshapes, batch_verify=batch_members.verify_blendshapes,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )
@@ -758,6 +747,7 @@ def register_writes(
         "when-to-use: after approval, add an installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a new skeleton. Supply verified object paths and an explicit approved value; omission allocates max+1. Generated clips and menus default to Assets/VRCForgeGenerated. Adds a clip/state/menu. Review and approve existingClipChanges to fill missing switch-back bindings in existing clips without overwriting authored curves. when-NOT-to-use: do not use to instantiate/fit a prefab or claim full runtime switching from this receipt. Negative example: do not recreate a skeleton merely because its strict scan is empty.",
         "high",
         wardrobe_outfit_approved_writes.add_wardrobe_outfit,
+        batch_member=staged_writes.wardrobe, batch_verify=staged_writes.verify_wardrobe,
         request_preparer=lambda values, caller_preview: prepare_wardrobe_request(
             values, caller_preview, operation="add_wardrobe_outfit",
             preview=lambda tool, query: wardrobe_outfit_workflows.preview_add_wardrobe_outfit(query),
@@ -852,6 +842,7 @@ def register_writes(
         "medium",
         lambda params: unity_animation.write_animation_curve_sync(params, preview=False),
         request_preparer=unity_animation.prepare_animation_curve_request,
+        batch_member=batch_members.curves, batch_verify=batch_members.verify_curves,
     )
     register_write_handler(
         "vrcforge_manage_expression_parameters",
@@ -878,6 +869,7 @@ def register_writes(
         "high",
         wardrobe_outfit_approved_writes.add_outfit,
         request_preparer=wardrobe_outfit_approved_writes.prepare_add_outfit,
+        batch_member=batch_members.outfit, batch_verify=batch_members.verify_outfit,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )
@@ -886,6 +878,7 @@ def register_writes(
         "When to use: import an approved UnityPackage or copy every file in a loose outfit folder or one authorized PNG/JPG/JPEG into Assets/. Import .unitypackage files, asset folders or images for clothing, furniture and scene assets. A single image leaves source .meta behind. Use its filename in avatarTexturePaths for avatar material use. Use the exact packagePath and plan the import before approval. For new loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, pass the same exact source-folder-relative avatarTexturePaths used in the plan. The approved import enables streaming on those textures when mipmaps are enabled and returns avatarTextureReadback before a separate material assignment. targetFolder is created for loose folders and single images; UnityPackages retain their recorded paths. Code-bearing imports require the full-project checkpoint. The loose-folder receipt names C# scripts that Unity compiles and compatible DLLs it loads. When NOT to use: do not modify existing texture importers, assign material slots, pick a primary model among multiple FBX files, or use this as a general archive extractor. Negative example: leave a UI icon out of avatarTexturePaths.",
         "medium",
         wardrobe_outfit_approved_writes.import_package,
+        batch_boundary="Package imports may reload code. Each package requires its own job, checkpoint and recovery. Submit separately.",
         risk_level_resolver=classify_prepared_outfit_import_risk,
         manual_approval_resolver=prepared_outfit_import_manual_confirmation_reason,
         request_preparer=wardrobe_outfit_approved_writes.prepare_import_package,
@@ -1016,6 +1009,8 @@ def register_writes(
         "Negative example: do not call this tool with an existing destination or use it to clone a whole package.",
         "medium",
         duplicate_project_asset_sync,
+        batch_member=staged_writes.asset_copies, batch_verify=staged_writes.verify_asset_copies,
+        batch_rebind=staged_writes.rebind_copies,
         request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
             build_project_asset_copy_wrapper_arguments(params or {}),
             caller_preview,
@@ -1051,6 +1046,7 @@ def register_writes(
         unity_import_jobs.unpack_prefab_sync,
         unity_undo_tool="vrc_unpack_prefab",
         request_preparer=unity_import_jobs.prepare_unpack_prefab_request,
+        batch_member=batch_members.unpack, batch_verify=batch_members.verify_unpack,
     )
     register_write_handler(
         "vrcforge_install_vpm_package",
@@ -1103,6 +1099,7 @@ def register_writes(
         "high",
         unity_approved_writes.unity_mcp_write_sync,
         request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, SCENE_SAVE_TOOL),
+        batch_member=batch_members.save_scene, batch_verify=batch_members.verify_scene,
         approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
         fresh_readback_required=True,
     )

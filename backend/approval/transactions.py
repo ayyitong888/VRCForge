@@ -80,7 +80,7 @@ from apply_recovery_recheck import is_scene_save_recovery, scene_save_receipt
 from backend.approval.recovery_targets import (
     _build_recovery_readback_hint, _extract_recovery_affected_targets, _extract_target_buckets_and_display, _norm_target_token,
 )
-from backend.approval import restore_authorization, transaction_dispatch, transaction_recovery as groups
+from backend.approval import group_plan, group_execution, restore_authorization, transaction_dispatch, transaction_recovery as groups
 from backend.workspace.projects import extract_project_root
 from backend.external.catalog import external_mcp_typed_wrapper_allowed
 from tool_usage_contract import tool_usage_description
@@ -92,8 +92,10 @@ from backend.approval.checkpoints import (
     PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
     UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_failure_result, import_progress_writer, is_unity_project_root,
 )
+from backend.approval.transaction_dispatch import _confirmed_no_write_failure
 from backend.approval.transaction_steps import authorize_steps, bind_group, check_current_group, native_write_receipt
-from backend.approval.write_preparation import _write_policy, _write_preparation, _write_rejection, check_import_scope
+from backend.unity.batch_writes import supervised_group
+from backend.approval.write_preparation import _prepare_write_arguments, _write_policy, _write_preparation, _write_rejection, check_import_scope
 from backend.approval.policy import (
     AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, _requires_pre_write_checkpoint,
     automatic_checkpoint, extract_approval_id, is_unity_undo_write, saves_scene, unity_undo_receipt,
@@ -255,68 +257,6 @@ def _assigned_asset_edit(task, arguments):
         if ensure_dict(outcome.get("verification")).get("state") == "passed":
             outputs.update(value for value in action_target(outcome.get("references")).values() if checkpoint_file_path(value))
     return observed and operated and assets <= outputs
-
-
-def _prepare_write_arguments(handler: AgentWriteHandler, arguments: dict[str, Any], preview: Any, *, external=False):
-    with _write_preparation(handler.name, "request_preparer", "Could not prepare the supervised write request", external=external):
-        locks = _explicit_write_preconditions(arguments)
-        prepared, preview = handler.request_preparer(dict(arguments), preview)
-        if not isinstance(prepared, dict):
-            raise AgentGatewayError(
-                f"Write request preparation returned invalid arguments for {handler.name}.",
-                status_code=500, cause_code="write_request_preparation_failed",
-            )
-        _verify_prepared_write_preconditions(locks, prepared)
-        return prepared, preview
-
-
-def _explicit_write_preconditions(arguments: Mapping[str, Any]) -> dict[str, str | Path]:
-    """Snapshot caller locks before preparers can normalize or mutate envelopes."""
-    locks: dict[str, str | Path] = {}
-    envelopes = [arguments]
-    for key in ("arguments", "params"):
-        nested = arguments.get(key)
-        if isinstance(nested, Mapping):
-            envelopes.append(nested)
-    for envelope in envelopes:
-        for key, value in envelope.items():
-            if not isinstance(key, str) or not key.startswith("expected"):
-                continue
-            encoded = (
-                Path(value) if key == "expectedProjectPath" and isinstance(value, str)
-                else json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-            )
-            if key in locks and locks[key] != encoded:
-                raise AgentGatewayError(f"Conflicting explicit write precondition: {key}.", status_code=409)
-            locks[key] = encoded
-    return locks
-
-
-def _verify_prepared_write_preconditions(locks: Mapping[str, str | Path], prepared: Mapping[str, Any]) -> None:
-    if not locks:
-        return
-    # If preparation creates an execution envelope, locks must survive in
-    # that actual payload, not merely as ignored outer wrapper metadata.
-    canonical = prepared.get("arguments")
-    if not isinstance(canonical, Mapping):
-        canonical = prepared.get("params")
-    if not isinstance(canonical, Mapping):
-        canonical = prepared
-    actual = _explicit_write_preconditions(canonical)
-    for key, value in locks.items():
-        if actual.get(key) != value:
-            raise AgentGatewayError(
-                f"Explicit write precondition {key} no longer matches the authoritative preview; inspect and approve a fresh preview.",
-                status_code=409,
-                cause_code="write_precondition_mismatch",
-                failure_layer="gateway_validation",
-                failure_phase="preview_rejected",
-                operation_kind="write",
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-                commit_state="not_started",
-            )
 
 
 def _existing_checkpoint_archive_files(project_root: Path, target_tool: str, arguments: Mapping[str, Any]) -> list[str]:
@@ -823,20 +763,6 @@ def _write_failure_facts(
     return failure
 
 
-def _confirmed_no_write_failure(facts: Mapping[str, Any]) -> bool:
-    return bool(
-        facts.get("mutationStarted") is False
-        and (
-            facts.get("status") in {"not_executed", "denied"}
-            or (
-                facts.get("committed") is False
-                and facts.get("commitState") == "not_started"
-            )
-        )
-        and facts.get("checkpointRecoveryRequired") is False
-    )
-
-
 def _extract_live_job_id(*mappings: Any) -> str:
     for item in mappings:
         if not isinstance(item, Mapping):
@@ -970,6 +896,7 @@ class ApprovalTransactionPorts:
     runtime_scene_save_deferred: Callable[[str, str], bool] = lambda _session, _project: False
     runtime_turn_context: Callable[[], dict[str, str]] = dict
     runtime_steer_pending: Callable[..., bool] = lambda **_scope: False
+    owns_native_turn: Callable[[str, str, str], bool] | None = None
     mcp_tools: McpAgentTools | None = None
 
 
@@ -1602,6 +1529,10 @@ class AgentApprovalTransactionService:
         *,
         unity_undo_tool: str = "",
         effect_declared: bool = True,
+        batch_member: Callable | None = None,
+        batch_verify: Callable | None = None,
+        batch_rebind: Callable | None = None,
+        batch_boundary: str = "",
     ) -> None:
         bounded_verification_profile = str(verification_profile or "").strip()[:80]
         if bounded_verification_profile and verification_finalize_handler is None:
@@ -1629,6 +1560,10 @@ class AgentApprovalTransactionService:
             pre_write_checkpoint_required=False if unity_undo_tool else pre_write_checkpoint_required,
             closed_project_archive_check=closed_project_archive_check,
             effect_declared=effect_declared,
+            batch_member=batch_member,
+            batch_verify=batch_verify,
+            batch_rebind=batch_rebind,
+            batch_boundary=batch_boundary,
         )
         with self._ports.state.shared_state_lock:
             self._ports.state.write_handlers[name] = registered
@@ -2032,6 +1967,7 @@ class AgentApprovalTransactionService:
         arguments.pop("_restorePrepareForRecovery", None)
         arguments.pop("_batchWrites", None)
         arguments.pop("_batchReadReceipts", None)
+        arguments.pop("_batchResume", None)
         if write_handler.requires_approved_execution_context and arguments.get("preview") is True:
             raise _write_rejection(target_tool,
                 f"{target_tool} is an execution entry that performs the requested change; "
@@ -2051,10 +1987,17 @@ class AgentApprovalTransactionService:
                 defer_transaction_check=dry_run,
             )
         steps = None
-        if target_tool == "vrcforge_execute_transaction":
+        composed = False
+        if target_tool == groups.NAME:
+            if "_batchWrites" in (task_context or {}) and not internal_runtime:
+                raise _write_rejection(target_tool, "Batch context is internal.", 403)
+            arguments.pop("_authoring", None)
             steps = self._authorize_steps(arguments, config, context=task_context)
+            composed = supervised_group((task_context or {}).get("_batchWrites"))
         preview = params.get("preview")
-        if write_handler.request_preparer is not None:
+        if composed:
+            arguments, preview, steps = group_plan.prepare(arguments, steps, task_context, build_approved_unity_execution_plan)
+        elif write_handler.request_preparer is not None:
             arguments, preview = _prepare_write_arguments(write_handler, arguments, preview)
             if isinstance(preview, PreparedWritePreview):
                 self._ports.append_audit({"event": "write_preview_completed", "targetTool": target_tool})
@@ -2094,8 +2037,6 @@ class AgentApprovalTransactionService:
         permission_context = self.permission_audit_context(config)
         normalized_task_context = approval_task_context(task_context, tool=target_tool, arguments=arguments)
         if steps and "_batchWrites" in (task_context or {}):
-            if not internal_runtime:
-                raise _write_rejection(target_tool, "Batch context is internal.", 403)
             bind_group(normalized_task_context, task_context, arguments, preview, steps)
         if internal_runtime and (task_context or {}).get("currentWriteRequest") and not normalized_task_context:
             raise _write_rejection(target_tool, "Current request ownership could not be established.", status_code=409)
@@ -2127,7 +2068,7 @@ class AgentApprovalTransactionService:
                 "userConstraintsPath": str(user_constraints.path),
             }
         approved_execution_plan: dict[str, Any] | None = None
-        if write_handler.requires_approved_execution_context:
+        if write_handler.requires_approved_execution_context and not composed:
             with _write_preparation(target_tool, "approved_execution_plan_builder", "Could not prepare the Core execution plan", 409):
                 if write_handler.approved_execution_plan_builder is None:
                     raise AgentGatewayError(
@@ -2174,12 +2115,17 @@ class AgentApprovalTransactionService:
         scoped = project_review(assignment_review, task, execution_mode, project)
         if (current_scope and full_permission_auto and not requires_explicit_for_mode
                 and project and project == Path(task.get("projectRoot") or "")):
-            prepared = action_target(arguments.get("arguments") if arguments.get("toolName") else arguments)
-            current_scope = not (
-                owned_question_choice(task) or scoped and scoped.covers(task)
-                or observed_assignment_target(task, action_target(task.get("requestedArguments")), prepared)
-                or _assigned_asset_edit(task, arguments)
-            )
+            def covered_member(tool, requested, prepared):
+                target = action_target(prepared.get("arguments") if prepared.get("toolName") else prepared)
+                return (observed_assignment_target(task, action_target(requested), target)
+                        or _assigned_asset_edit({**task, "tool": tool, "requestedArguments": requested}, prepared))
+
+            covered = owned_question_choice(task) or scoped and scoped.covers(task)
+            if not covered:
+                covered = (all(covered_member(m["tool"], m["request"], m["arguments"])
+                               for m in arguments["_authoring"]["members"]) if composed else
+                           covered_member(target_tool, task.get("requestedArguments") or {}, arguments))
+            current_scope = not covered
         directly_approved = (local_play or full_permission_auto or (owned_rollback and execution_mode != "approval")) and not (
             requires_explicit_for_mode or current_scope)
         saved_rule_scope = (
@@ -2915,6 +2861,8 @@ class AgentApprovalTransactionService:
             current_config = self._ports.ensure_config()
             if automatic_mode:
                 self._check_automatic_dispatch(target_tool, arguments, approval, automatic_mode, current_config)
+            if target_tool == groups.NAME and "members" in arguments["_authoring"]:
+                group_plan.revalidate(self._ports, approval, build_approved_unity_execution_plan)
             handler_arguments_digest = stable_hash(
                 json.dumps(
                     arguments,
@@ -3969,6 +3917,11 @@ class AgentApprovalTransactionService:
         checkpoint_required: bool = True,
         execution_plan=None,
     ) -> Any:
+        if target_tool == groups.NAME and (recovery or {}).get("transactionOperation", {}).get("kind") == "supervised":
+            return group_execution.dispatch(
+                self._ports, approval, recovery, self._call_write_handler, _domain_write_receipt,
+                build_approved_unity_execution_plan, validate_approved_unity_execution_plan, create_approved_unity_execution_plan,
+            )
         handler_arguments = dict(arguments)
         handler_arguments.pop("_vrcforge_approved_execution", None)
         if not write_handler.requires_approved_execution_context:

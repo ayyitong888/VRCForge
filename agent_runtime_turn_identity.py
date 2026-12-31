@@ -2,12 +2,11 @@
 
 from collections.abc import Mapping
 from hashlib import sha256
-import re
+
+from backend.agent.turn_identity import root_client_turn_id
 
 MAX_RUNTIME_SESSION_ID_LENGTH = 180
 MAX_RUNTIME_CLIENT_TURN_ID_LENGTH = 240
-_CONTINUATION_MARKER = re.compile(r":(?:approval|revision|shell|subagent|question):")
-_COMPACT_PARENT_TAG = re.compile(r"~c[0-9a-f]{24}$")
 
 
 def dispatch_turn_id(context: Mapping) -> str:
@@ -29,11 +28,6 @@ def continuation_identity(source: str, context: Mapping | None) -> dict[str, str
         if isinstance(client, str) and client:
             identity["parentClientTurnId"] = client[:MAX_RUNTIME_CLIENT_TURN_ID_LENGTH]
     return identity
-
-
-def root_client_turn_id(value: str) -> str:
-    """Return the part of a client turn ID retained across continuations."""
-    return _COMPACT_PARENT_TAG.sub("", _CONTINUATION_MARKER.split(value, maxsplit=1)[0])
 
 
 def continuation_client_turn_id(

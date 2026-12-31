@@ -26,20 +26,26 @@ PROGRESS_DELTA = {
 RUNTIME_DISPATCH_NAMES = frozenset(("call_tool", "call_batch", "vrcforge_runtime_action"))
 
 
-def batch_dispatcher(single):
+def batch_dispatcher(single, tools):
     fields = single.input_schema["properties"]
-    step = {"type": "object", "additionalProperties": False, "required": ["tool", "arguments"],
-            "properties": {"id": {"type": "string", "minLength": 1},
-                           "tool": fields["tool"], "arguments": fields["arguments"]}}
+    writers = ", ".join(tool.name for tool in tools if tool.write and not tool.batch_boundary)
+    availability = f"Supervised writers eligible for group preflight: {writers}. " if writers else ""
+    key = {"type": "string", "minLength": 1}
+    step = {"type": "object", "additionalProperties": False,
+            "properties": {"id": key, "atomicityGroup": key, "planRef": key,
+                           "tool": fields["tool"], "arguments": fields["arguments"]},
+            "oneOf": [{"required": ["tool", "arguments"], "not": {"required": ["planRef"]}},
+                      {"required": ["planRef"], "not": {"anyOf": [{"required": ["tool"]}, {"required": ["arguments"]}]}}]}
     return tool_contracts.PlannerTool(
         "call_batch",
-        "When to use: batch two or more decided operations. Put read-only operations first. Only explicit vrcforge_execute_transaction calls can form a final write group. "
-        "Use exact directory or availableToolNames entries. Independent reads may overlap. Each transaction step needs its own authority. "
-        "Use a unique id to pass an earlier read result field directly by JSON Pointer. Independent top-level calls in one response are dispatched serially. "
-        'Example (replace placeholders): {"steps":[{"id":"s","tool":"<A>","arguments":{}},'
-        '{"tool":"<B>","arguments":{"<input>":{"$from":"s","pointer":"/x"}}}]}. '
-        "When NOT to use: one action, a new decision, high-level composite writes, session controls, arbitrary code or nested dispatch. "
-        "Negative example: do not put vrcforge_manage_wardrobe or a session control inside the batch; make it a separate top-level call.",
+        "When to use: two or more decided operations. Independent read-only operations may overlap. "
+        "Use visible names and flat steps {id,tool,arguments} or {id,planRef} from a verified preview without overrides. "
+        "One contiguous group of supervised writes by default. For independent commits label each run with atomicityGroup. "
+        f"{availability}Each group needs current authority and a common checkpoint. "
+        "Keep explicit vrcforge_execute_transaction steps together (32 Core operations), separate from other writers. "
+        'Use {"$from":"earlier-id","pointer":"/field"} for an exact result. Optional trailing reads observe committed work. '
+        "When NOT to use: one action, a new decision, unsafely reversible high-level composite writes or nested dispatch. "
+        "Negative example: run session controls, Play and package imports in separate top-level calls.",
         "runtime/dispatch", effect=ToolEffect.SESSION,
         input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
                       "properties": {"steps": {"type": "array", "minItems": 1, "items": step},

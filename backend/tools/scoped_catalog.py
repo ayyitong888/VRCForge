@@ -157,6 +157,8 @@ def planner_write_tool(
         capabilities=tuple(projection.capabilities),
         description=str(shared_descriptor["description"]),
         category="supervised-write",
+        batch_boundary=(handler.batch_boundary or ("" if handler.batch_member and handler.batch_verify
+                         else "No bounded preview, readback and durable recovery contract. Use a separate top-level call.")),
         write=True,
         advanced=bool(handler.advanced),
         block=(canonical_tool_owner(f"unity/{shared_unity_block}", str(projection.model_name)) if shared_unity_block else internal_tool_block_for_name(

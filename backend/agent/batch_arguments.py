@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 from agent_tool_result_reader import select_result_field
 from backend.common.values import _unique_model_json_object
@@ -11,7 +12,7 @@ from backend.context.selection import model_operation, model_tool_payload
 from backend.tools.contracts import resolve_catalog_tool
 from backend.tools.modes import operation_target
 from backend.tools.schemas import validate_planner_tool_arguments
-from backend.unity.batch_writes import BatchWriteError, compile_writes
+from backend.unity.batch_writes import BatchWriteError, compile_writes, member_arguments, supervised_group
 from backend.unity.transaction_contract import NAME as TRANSACTION
 from planner_structured_tool_evidence import project_structured_tool_evidence
 from tool_effect import ToolEffect
@@ -99,6 +100,8 @@ class Step:
     arguments: dict
     target: object
     dependencies: dict[str, list[str]]
+    group: str | None = None
+    witness: dict | None = None
 
     @property
     def path(self):
@@ -130,7 +133,7 @@ class Step:
 def _target(tools, catalog, name, args, path):
     if name == "call_batch":
         raise BatchError(path + ".tool", "nested_batch",
-                         "Use call_batch only at the top level; its write group must use an explicit vrcforge_execute_transaction call.")
+                         "Use call_batch only at the top level.")
     op = model_operation(name, args, tools, catalog=catalog)
     if not op:
         _, error = model_tool_payload("call_tool", {"tool": name, "arguments": args}, tools, catalog=catalog)
@@ -149,7 +152,7 @@ def _target(tools, catalog, name, args, path):
     return target
 
 
-def parse_batch(raw, tools, catalog):
+def parse_batch(raw, tools, catalog, *, plans=None, project_root=None):
     dispatcher = next((t for t in tools if t.name == "call_batch" and t.category == "runtime/dispatch"), None)
     if dispatcher is None:
         raise BatchError("call_batch", "tool_not_visible", "This batch entry is not currently available.")
@@ -159,14 +162,31 @@ def parse_batch(raw, tools, catalog):
         raise BatchError("arguments", "invalid_json", "Expected one JSON object with unique keys.") from exc
     validation = validate_planner_tool_arguments(dispatcher.input_schema, data)
     if not validation.get("ok"):
+        rows = data.get("steps") if isinstance(data, dict) else None
+        for index, row in enumerate(rows if isinstance(rows, list) else ()):
+            if isinstance(row, dict) and "planRef" in row:
+                extra = next((k for k in row if k not in {"id", "planRef", "atomicityGroup"}), None)
+                if extra is not None:
+                    raise BatchError(f"steps[{index}].{extra}", "plan_override",
+                                     "A planRef cannot be overridden. Submit a separate full proposal.")
         _raise_invalid(validation, "")
     steps, prior = [], set()
-    writing = False
+    writing = observing = False
+    closed, group_writes = set(), set()
     for i, item in enumerate(data["steps"]):
         path = f"steps[{i}]"
         step_id = item.get("id", str(i + 1))
         if not step_id.strip() or step_id in prior:
             raise BatchError(path + ".id", "duplicate_step", "Supply a unique, nonempty step ID.")
+        witness = None
+        if "planRef" in item:
+            if plans is None:
+                raise BatchError(path + ".planRef", "invalid_plan", "Preview expired. Preview this operation again.")
+            try:
+                name, arguments, witness = plans.resolve(item["planRef"], project_root)
+            except ValueError as exc:
+                raise BatchError(path + ".planRef", "invalid_plan", str(exc)) from exc
+            item = {**item, "tool": name, "arguments": arguments}
         dependencies = {}
 
         def dependency(ref, field):
@@ -176,34 +196,86 @@ def parse_batch(raw, tools, catalog):
 
         _map_fields(item["arguments"], path + ".arguments", dependency)
         target = _target(tools, catalog, item["tool"], item["arguments"], path)
-        if writing and not target.write:
-            raise BatchError(path + ".tool", "transaction_boundary",
-                             "Place batch reads before an explicit transaction write. The transaction returns its persisted readback; a later read is a separate top-level call.")
-        writing = target.write
-        step = Step(i, step_id, item["tool"], item["arguments"], target, dependencies)
+        group = item.get("atomicityGroup")
+        if group is not None and (not group.strip() or not target.write):
+            raise BatchError(path + ".atomicityGroup", "invalid_group", "Only writes take a nonempty atomicityGroup.")
+        if target.write:
+            if observing:
+                raise BatchError(path + ".tool", "transaction_boundary",
+                                 "A write following an observation needs a new proposal after that observation.")
+            if writing and steps[-1].group != group:
+                closed.add(steps[-1].group)
+                group_writes.clear()
+                if group in closed or group is None or steps[-1].group is None:
+                    raise BatchError(path + ".atomicityGroup", "invalid_group",
+                                     "Label every independent group explicitly and keep each group's steps contiguous.")
+            if writing and steps[-1].group == group and (
+                    (steps[-1].target.runtime_name == TRANSACTION) != (target.runtime_name == TRANSACTION)):
+                raise BatchError(path + ".tool", "transaction_boundary",
+                                 "Core handles and supervised handlers need independent, explicitly labelled groups.")
+            if target.runtime_name != TRANSACTION:
+                for source, fields in dependencies.items():
+                    if source in group_writes:
+                        raise BatchError(fields[0], "unstaged_dependency",
+                                         "This output cannot be staged for one shared preview. "
+                                         "Use an explicit independent group after its verified result.")
+            group_writes.add(step_id)
+            writing = True
+        elif writing:
+            observing = True
+        if witness and not target.write:
+            raise BatchError(path + ".planRef", "invalid_plan", "The preview's writer is unavailable.")
+        step = Step(i, step_id, item["tool"], item["arguments"], target, dependencies, group, witness)
         if not dependencies:
             step.payload(tools, catalog, {})
         steps.append(step)
         prior.add(step_id)
+    writes = [step for step in steps if step.target.write]
+    for step in writes:
+        if step.target.runtime_name != TRANSACTION and step.target.batch_boundary:
+            raise BatchError(step.path + ".tool", "separate_action", step.target.batch_boundary)
+        root = step.arguments.get("projectPath")
+        if project_root and isinstance(root, str) and Path(root) != Path(project_root):
+            raise BatchError(step.path + ".arguments.projectPath", "project_changed",
+                             "All groups must use the bound project. Submit a separate request for another project.")
+    if writes:
+        _transaction_tool(tools, writes[0])
     return steps, data.get("progressDelta")
+
+
+def _transaction_tool(tools, first):
+    transaction = resolve_catalog_tool(tools, TRANSACTION)
+    if not transaction or not transaction.write or transaction.runtime_name != TRANSACTION:
+        raise BatchError(first.path + ".tool", "transaction_unavailable",
+                         "The current scope cannot authorize a protected write group.")
+    return transaction
+
+
+def is_compiled_group(batch, name, arguments):
+    """Only the exact private request that the live batch compiled uses the member schemas."""
+    return (name == TRANSACTION and batch is not None and supervised_group(batch.group)
+            and arguments == member_arguments(batch.group, batch.project_root))
 
 
 def write_group(steps, tools, catalog, results, project_root):
     group, write_ids = [], set()
     for step in steps:
         payload = step.payload(tools, catalog, results, write_ids)
-        group.append({"id": step.id, "tool": step.target.runtime_name, "arguments": payload["write_params"]})
+        group.append({"id": step.id, "tool": step.target.runtime_name, "arguments": payload["write_params"],
+                      **({"dependsOn": list(step.dependencies)} if step.dependencies else {}),
+                      **({"planWitness": step.witness} if step.witness else {}),
+                      **({"atomicityGroup": step.group} if step.group else {})})
         write_ids.add(step.id)
-    transaction = resolve_catalog_tool(tools, TRANSACTION)
-    if transaction is None:
-        raise BatchError(steps[0].path + ".tool", "transaction_unavailable",
-                         "The current scope cannot authorize an atomic transaction. Nothing was written.")
+    transaction = _transaction_tool(tools, steps[0])
     try:
+        if supervised_group(group):
+            return {"action": "write", "write_tool": transaction.name,
+                    "write_params": member_arguments(group, project_root), "reply": ""}, group
         params = compile_writes(group, project_root)
     except BatchWriteError as exc:
         failed = next((s for s in steps if s.id == exc.step_id), steps[0])
         raise BatchError(failed.path + "." + exc.field, "unsupported_transaction",
-                         f"{exc} High-level composite writes must be separate top-level calls; only explicit vrcforge_execute_transaction calls form a batch write group.") from exc
+                         str(exc)) from exc
     if transaction.mode_targets:
         params = {**params, "mode": "apply"}
     payload, error = model_tool_payload("call_tool", {"tool": transaction.name, "arguments": params}, tools, catalog=catalog)

@@ -1650,6 +1650,10 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
             snapshot = self._native_conversations.get(session_id)
             return default if snapshot is None or snapshot["binding"] != binding else reader(snapshot)
 
+    def owns_native_turn(self, session_id: str, binding: str, turn_id: str) -> bool:
+        """A superseding input replaces the original turn even after its steer mailbox drains."""
+        return self._read_native_bound(session_id, binding, False, lambda state: state["turnId"] == turn_id)
+
     def native_pending_call_ids(self, session_id: str, *, binding: str) -> set[str]:
         return self._read_native_bound(session_id, binding, set(), self._native_pending)
 

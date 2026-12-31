@@ -1,0 +1,413 @@
+"""Prepare exact facts for sequential supervised Unity write members."""
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable
+
+from backend.unity.footprint import created_asset_hashes
+from backend.unity.import_readback import import_meta_guid
+
+
+def _dict(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} is missing or malformed.")
+    return value
+
+
+def _path(value: Any, label: str) -> str:
+    if (not isinstance(value, str) or not value.startswith("Assets/") or "\\" in value
+            or value != PurePosixPath(value).as_posix()
+            or any(part in {"", ".", ".."} for part in value.split("/"))):
+        raise ValueError(f"{label} is not a canonical Assets path.")
+    return value
+
+
+def _prepare(handler: Any, arguments: dict[str, Any], prepare: Callable) -> tuple[dict[str, Any], dict[str, Any]]:
+    prepared, preview = prepare(handler, arguments, None)
+    if not isinstance(preview, dict):
+        raise ValueError("The registered preparer did not return a complete preview.")
+    return prepared, preview
+
+
+def _prior_facts(staged_members: list[dict[str, Any]]) -> tuple[set[str], set[str]]:
+    directories: set[str] = set()
+    writes: set[str] = set()
+    for member in staged_members:
+        if not isinstance(member, dict):
+            raise ValueError("A staged member is malformed.")
+        directories.update(_path(path, "Staged directory") for path in member.get("directories", []))
+        writes.update(_path(path, "Staged write") for path in member.get("writes", []))
+    return directories, writes
+
+
+def _raw_copy_rows(request: dict[str, Any]) -> list[dict[str, Any]] | None:
+    nested = request.get("arguments")
+    copies = nested.get("copies") if isinstance(nested, dict) else request.get("copies")
+    return copies if isinstance(copies, list) else None
+
+
+def _copy_request(request: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    nested = request.get("arguments")
+    if isinstance(nested, dict) and isinstance(nested.get("copies"), list):
+        result = deepcopy(request)
+        result["arguments"] = deepcopy(row)
+        return result
+    result = deepcopy(request)
+    result.pop("copies", None)
+    result.pop("sourceAssetPath", None)
+    result.pop("destinationAssetPath", None)
+    result.update(deepcopy(row))
+    return result
+
+
+def _copy_pairs(prepared: dict[str, Any], preview: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    canonical = _dict(prepared.get("arguments"), "Prepared copy arguments")
+    if isinstance(canonical.get("copies"), list):
+        rows, evidence = canonical["copies"], preview.get("copies")
+        if not isinstance(evidence, list) or len(rows) != len(evidence):
+            raise ValueError("Copy preview row count differs from the prepared batch.")
+        return [(_dict(row, "Prepared copy row"), _dict(item, "Copy preview row"))
+                for row, item in zip(rows, evidence, strict=True)]
+    return [(canonical, preview)]
+
+
+def _copy_member(handler: Any, request: dict[str, Any], prepared: dict[str, Any],
+                 preview: dict[str, Any], pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+                 staged_members: list[dict[str, Any]], *, deferred: bool = False) -> dict[str, Any]:
+    prior_directories, prior_writes = _prior_facts(staged_members)
+    reads: list[str] = []
+    writes: list[str] = []
+    directories: list[str] = []
+    facts: list[dict[str, Any]] = []
+    depends = False
+    for row, item in pairs:
+        source = _path(row.get("sourceAssetPath"), "Copy source")
+        destination = _path(row.get("destinationAssetPath"), "Copy destination")
+        source_preview = _dict(item.get("source"), "Copy source identity")
+        target = _dict(item.get("target"), "Copy target identity")
+        if (source_preview.get("assetPath") != source or not source_preview.get("guid")
+                or not source_preview.get("mainAssetType") or target.get("assetPath") != destination
+                or target.get("assetExists") is not False or target.get("metaExists") is not False
+                or target.get("createNew") is not True):
+            raise ValueError("Copy preview lacks exact source identity or create-new destination evidence.")
+        parent = _path(target.get("parentFolderPath"), "Copy destination parent")
+        creation = target.get("folderCreation")
+        missing: list[str] = []
+        if creation is not None:
+            paths = _dict(creation, "Folder creation preview").get("paths")
+            if not isinstance(paths, list) or not paths:
+                raise ValueError("Folder creation preview lacks exact paths.")
+            missing = [_path(path, "Created folder") for path in paths]
+        elif target.get("generatedRootExists") is False:
+            missing = [_path(target.get("generatedRootPath"), "Created asset root")]
+            creation = {"paths": missing}
+        earlier = prior_directories.intersection(missing)
+        if earlier and earlier != set(missing):
+            raise ValueError("A copy depends on only part of an earlier folder creation.")
+        if earlier:
+            depends = True
+        elif parent in prior_directories or deferred:
+            raise ValueError("The copy preview does not match the planned parent creation. Preview separately.")
+        else:
+            directories.extend(missing)
+        reads.append(source)
+        writes.append(destination)
+        facts.append({
+            "source": {"assetPath": source, "guid": source_preview["guid"],
+                       "mainAssetType": source_preview["mainAssetType"]},
+            "target": {"assetPath": destination, "parentFolderPath": parent,
+                       "parentFolderGuid": target.get("parentFolderGuid", ""),
+                       "folderCreation": deepcopy(creation)},
+        })
+    if len(set(writes)) != len(writes) or set(writes) & prior_writes or set(reads) & prior_writes:
+        raise ValueError("A staged copy source or destination overlaps an earlier write.")
+    return {
+        "request": request,
+        "arguments": prepared,
+        "preview": preview,
+        "reads": list(dict.fromkeys(reads)),
+        "writes": list(dict.fromkeys(writes)),
+        "sideEffects": [],
+        "directories": list(dict.fromkeys(directories)),
+        "scene": "",
+        "targets": list(dict.fromkeys(writes)),
+        "outputs": {"assetCopy": facts},
+        "deferred": depends,
+        "dependsOn": [m["id"] for m in staged_members if m.get("id") and
+                      any(row["target"]["parentFolderPath"] in m["directories"] for row in facts)],
+    }
+
+
+def asset_copies(handler: Any, arguments: dict[str, Any], prepare: Callable,
+                 staged_members: list[dict[str, Any]]) -> dict[str, Any]:
+    """Preview each copy row independently so missing shared folders can be staged."""
+    raw_rows = _raw_copy_rows(arguments)
+    prior_dirs = {path for member in staged_members for path in member["directories"]}
+    parents = {str(PurePosixPath(_path(row.get("destinationAssetPath"), "Copy destination")).parent)
+               for row in raw_rows or []}
+    if not prior_dirs.intersection(parents):
+        prepared, preview = _prepare(handler, arguments, prepare)
+        return _copy_member(handler, arguments, prepared, preview,
+                            _copy_pairs(prepared, preview), staged_members)
+    if not parents <= prior_dirs:
+        raise ValueError("A staged copy batch needs one known parent scope. Preview the other destinations separately.")
+    prepared_rows: list[dict[str, Any]] = []
+    previews: list[dict[str, Any]] = []
+    pairs = []
+    for raw_row in raw_rows:
+        row = _dict(raw_row, "Requested copy row")
+        prepared, preview = _prepare(handler, _copy_request(arguments, row), prepare)
+        row_pairs = _copy_pairs(prepared, preview)
+        if len(row_pairs) != 1:
+            raise ValueError("A row preview returned multiple copy effects.")
+        prepared_rows.append(prepared)
+        previews.append(preview)
+        pairs.extend(row_pairs)
+    return _copy_member(
+        handler, arguments, {"preparedRows": prepared_rows},
+        {"copies": previews, "deferredCopies": True}, pairs, staged_members, deferred=True,
+    )
+
+
+def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
+             staged_members: list[dict[str, Any]]) -> dict[str, Any]:
+    """Report exact wardrobe mutations, protected inputs and shared clip changes."""
+    prepared, preview = _prepare(handler, arguments, prepare)
+    plans = preview.get("plans")
+    if not isinstance(plans, list) or len(plans) != 1:
+        raise ValueError("Each member needs one exact wardrobe preview. Submit compound workflows separately.")
+    prior_directories, prior_writes = _prior_facts(staged_members)
+    writes: list[str] = []
+    checkpoint_files: list[str] = []
+    plan_facts: list[dict[str, Any]] = []
+    targets: list[str] = []
+    scene_paths: set[str] = set()
+    for plan_raw in plans:
+        plan = _dict(plan_raw, "Wardrobe Core plan")
+        protected = plan.get("checkpointAssetPaths")
+        if not isinstance(protected, list) or not protected:
+            raise ValueError("Wardrobe plan lacks exact checkpointAssetPaths.")
+        protected_paths = [_path(path, "Wardrobe checkpoint path") for path in protected]
+        scene_paths.update(path for path in protected_paths if path.endswith(".unity"))
+        actual_writes: list[str] = []
+        for key in ("clipPath", "fxControllerPath", "menuAssetPath"):
+            path = plan.get(key)
+            if isinstance(path, str) and path.startswith("Assets/"):
+                actual_writes.append(_path(path, "Wardrobe output path"))
+        changes = plan.get("existingClipChanges") or {}
+        if isinstance(changes, dict):
+            actual_writes.extend(_path(path, "Wardrobe existing clip change") for path in changes)
+        elif isinstance(changes, list):
+            for row in changes:
+                row = _dict(row, "Wardrobe clip change")
+                path = row.get("assetPath") or row.get("clipPath")
+                if path:
+                    actual_writes.append(_path(path, "Wardrobe existing clip change"))
+        else:
+            raise ValueError("Wardrobe existingClipChanges is malformed.")
+        if plan.get("addMenuToggle") is True:
+            menu_path = plan.get("menuPath")
+            if not isinstance(menu_path, str) or not menu_path.startswith("Assets/"):
+                raise ValueError("Wardrobe preview does not identify the exact menu asset to mutate. Submit it separately.")
+            actual_writes.append(_path(menu_path, "Wardrobe menu write"))
+        if not set(actual_writes) <= set(protected_paths):
+            raise ValueError("Wardrobe mutations exceed the Core checkpointAssetPaths.")
+        writes.extend(actual_writes)
+        checkpoint_files.extend(protected_paths)
+        if (set(protected_paths) - scene_paths) & prior_writes:
+            raise ValueError("The shared controller or clips lack an exact staged preview. "
+                             "Preview this member separately after the earlier write.")
+        targets.extend(item for item in plan.get("objectGlobalObjectIds", [])
+                       if isinstance(item, str) and item)
+        plan_facts.append({
+            "checkpointAssetPaths": protected_paths,
+            "writes": list(dict.fromkeys(actual_writes)),
+            "clipPath": plan.get("clipPath"),
+            "fxControllerPath": plan.get("fxControllerPath"),
+            "menuAssetPath": plan.get("menuAssetPath"),
+            "existingClipChanges": deepcopy(changes),
+            "objectGlobalObjectIds": deepcopy(plan.get("objectGlobalObjectIds") or []),
+        })
+    if len(scene_paths) > 1:
+        raise ValueError("Wardrobe preview spans multiple scenes. Submit it separately.")
+    scene = next(iter(scene_paths), "")
+    if scene and (not targets or any(not value.startswith("GlobalObjectId_V1-") for value in targets)):
+        raise ValueError("Wardrobe scene writes lack stable object identities. Submit it separately.")
+    execution_target = arguments.get("executionTarget")
+    if isinstance(execution_target, dict) and isinstance(execution_target.get("scene"), dict):
+        selected_scene = execution_target["scene"].get("assetPath")
+        if selected_scene and scene and _path(selected_scene, "Wardrobe selected scene") != scene:
+            raise ValueError("Wardrobe preview and selected scene identities differ.")
+    if scene:
+        writes.append(scene)
+    if set(writes) & prior_directories:
+        raise ValueError("Wardrobe output collides with an earlier created directory.")
+    writes = list(dict.fromkeys(writes))
+    checkpoint_files = list(dict.fromkeys(checkpoint_files))
+    side_effects = [path for path in checkpoint_files if path.endswith(".meta")]
+    reads = list(dict.fromkeys(path for path in checkpoint_files if path not in writes and not path.endswith(".meta")))
+    return {
+        "request": deepcopy(arguments),
+        "arguments": prepared,
+        "preview": deepcopy(preview),
+        "reads": reads,
+        "writes": writes,
+        "sideEffects": side_effects,
+        "directories": [],
+        "scene": scene,
+        "targets": list(dict.fromkeys(targets)),
+        "outputs": {"wardrobe": plan_facts},
+        "persistence": "memory",
+        "fullProtection": any(plan.get("saveCallbacksMayAffectOtherAssets") is True for plan in plans),
+    }
+
+
+def verify_asset_copies(member: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Verify persisted copy identities and return verified folder outputs."""
+    receipt = _copy_result_payload(_dict(result, "Asset copy receipt"))
+    rows = receipt.get("copies") if isinstance(receipt.get("copies"), list) else [receipt]
+    expected = member.get("outputs", {}).get("assetCopy", [])
+    if len(rows) != len(expected):
+        raise ValueError("Asset copy receipt lacks complete persisted readback.")
+    verified = []
+    created_directories: set[str] = set()
+    for actual, planned in zip(rows, expected, strict=True):
+        actual = _dict(actual, "Asset copy result row")
+        if not isinstance(actual.get("source"), dict) or not isinstance(actual.get("target"), dict):
+            before = actual.get("before")
+            after = actual.get("after")
+            if isinstance(before, dict) and isinstance(before.get("source"), dict) and isinstance(after, dict):
+                actual = {**actual, "source": before["source"], "target": after}
+        target = _dict(actual.get("target"), "Asset copy target readback")
+        source = _dict(actual.get("source"), "Asset copy source readback")
+        if (actual.get("verified") is not True or target.get("readbackVerified") is not True
+                or source.get("unchanged") is not True
+                or target.get("assetPath") != planned["target"]["assetPath"]
+                or source.get("assetPath") != planned["source"]["assetPath"]
+                or source.get("guid") != planned["source"]["guid"]
+                or target.get("guid") == source.get("guid")
+                or not target.get("guid") or not target.get("fileDigest") or not target.get("metaDigest")):
+            raise ValueError("Asset copy persisted identity differs from the approved member.")
+        persisted = {target["assetPath"]: target["fileDigest"],
+                     target["assetPath"] + ".meta": target["metaDigest"]}
+        created_folders = actual.get("target", {}).get("createdFolders") or []
+        planned_folders = (planned.get("target", {}).get("folderCreation") or {}).get("paths") or []
+        if created_folders != planned_folders:
+            raise ValueError("Created folder readback differs from the approved member.")
+        created_directories.update(created_folders)
+        verified.append({
+            "assetPath": target["assetPath"], "guid": target["guid"],
+            "createdFolders": list(created_folders),
+            "persistedFiles": persisted,
+        })
+    if created_directories != set(member.get("directories", [])):
+        raise ValueError("Created directory readback differs from the approved group footprint.")
+    files = {path: digest for row in verified for path, digest in row["persistedFiles"].items()}
+    if created_directories:
+        request = member.get("request")
+        project_root = Path(request.get("projectPath") or "") if isinstance(request, dict) else Path()
+        folder_meta = created_asset_hashes(project_root, [path + ".meta" for path in sorted(created_directories)])
+        if not all(folder_meta.values()):
+            raise ValueError("A newly created folder .meta file lacks a persisted readback digest.")
+        files.update(folder_meta)
+    return {"verified": True, "persistedFiles": files, "outputs": {"copies": verified}}
+
+
+def _copy_result_payload(result: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap the public write receipt and its validated Core readback data."""
+    candidates = [result]
+    readback = result.get("readback")
+    transport = result.get("result")
+    payload = transport.get("payload") if isinstance(transport, dict) else None
+    if isinstance(readback, dict):
+        candidates.append(readback)
+        if isinstance(readback.get("data"), dict):
+            candidates.append(readback["data"])
+    if isinstance(payload, dict):
+        candidates.append(payload)
+        if isinstance(payload.get("data"), dict):
+            candidates.append(payload["data"])
+    for item in candidates:
+        if (isinstance(item.get("copies"), list) or ("before" in item and "after" in item)
+                or (isinstance(item.get("source"), dict) and isinstance(item.get("target"), dict))):
+            if item.get("ok") is not True or item.get("verified") is not True or item.get("saved") is not True:
+                raise ValueError("Asset copy Core readback is not verified and persisted.")
+            return item
+    raise ValueError("Asset copy receipt has no validated Core readback payload.")
+
+
+def verify_wardrobe(member: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Require the registered handler's exact public receipt and Core readback."""
+    public = _dict(result, "Wardrobe write receipt")
+    receipt = public
+    nested = public.get("readback")
+    if isinstance(nested, dict) and isinstance(nested.get("data"), dict):
+        receipt = nested["data"]
+    readback = receipt.get("readback")
+    if (public.get("ok") is False or receipt.get("preview") is not False
+            or receipt.get("verified") is not True or receipt.get("readbackVerified") is not True
+            or receipt.get("inMemoryReadback") is not True or receipt.get("saved") is not False
+            or not isinstance(readback, dict)):
+        raise ValueError("Wardrobe write lacks its independent readback.")
+    plans = member.get("outputs", {}).get("wardrobe", [])
+    if len(plans) != 1:
+        raise ValueError("Wardrobe readback cannot be bound to one exact prepared plan.")
+    plan = plans[0]
+    clip = readback.get("clip")
+    if not isinstance(clip, dict) or clip.get("path") != plan.get("clipPath") or clip.get("verified") is not True:
+        raise ValueError("Wardrobe clip path or persisted readback differs from the approved plan.")
+    return {"verified": True, "readback": deepcopy(readback)}
+
+
+def rebind_copies(member: dict[str, Any], handler: Any, prepare: Callable,
+                  prior_receipts: list[dict[str, Any]],
+                  staged_members: list[dict[str, Any]]) -> dict[str, Any]:
+    """Rebind a copy batch once its approved parent directories exist."""
+    created = set()
+    for receipt in prior_receipts:
+        copies = (receipt.get("outputs") or {}).get("copies", [])
+        for row in copies:
+            if isinstance(row, dict):
+                created.update(_path(path, "Verified created directory") for path in row.get("createdFolders", []))
+    if not member.get("deferred") or not created:
+        raise ValueError("The copy member lacks a verified created-directory predecessor.")
+    folder_guids = _read_created_folder_guids(member, created)
+    prepared, preview = _prepare(handler, member.get("request"), prepare)
+    pairs = _copy_pairs(prepared, preview)
+    fresh = _copy_member(handler, member["request"], prepared, preview, pairs, [])
+    old_rows = member["outputs"]["assetCopy"]
+    new_rows = fresh["outputs"]["assetCopy"]
+    if len(old_rows) != len(new_rows):
+        raise ValueError("Reprepared copy count differs from the approved batch.")
+    for old, new in zip(old_rows, new_rows, strict=True):
+        if (old["source"] != new["source"]
+                or old["target"]["assetPath"] != new["target"]["assetPath"]
+                or old["target"]["parentFolderPath"] != new["target"]["parentFolderPath"]
+                or new["target"]["folderCreation"] is not None
+                or old["target"]["folderCreation"] is None
+                or not set(old["target"]["folderCreation"]["paths"]) <= created
+                or new["target"]["parentFolderPath"] not in created
+                or new["target"]["parentFolderGuid"] != folder_guids.get(new["target"]["parentFolderPath"])):
+            raise ValueError("Reprepared copy changed identity or exceeded the approved directory plan.")
+    return fresh
+
+
+def _read_created_folder_guids(member: dict[str, Any], created: set[str]) -> dict[str, str]:
+    request = member.get("request")
+    root_text = request.get("projectPath") if isinstance(request, dict) else None
+    if not isinstance(root_text, str) or not root_text.strip():
+        raise ValueError("The created-folder project root is unavailable for exact .meta readback.")
+    root = Path(root_text).resolve(strict=True)
+    found = {}
+    for path in created:
+        folder = root / path
+        meta = root / (path + ".meta")
+        if (not folder.is_dir() or not meta.is_file()
+                or not all(p.resolve().is_relative_to(root / "Assets") for p in (folder, meta))):
+            raise ValueError(f"Created folder .meta readback is unavailable: {path}")
+        guid = import_meta_guid(meta.read_bytes())
+        if not guid:
+            raise ValueError(f"Created folder .meta has no exact GUID: {path}")
+        found[path] = guid
+    return found

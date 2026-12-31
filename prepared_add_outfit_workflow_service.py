@@ -267,15 +267,10 @@ class PreparedAddOutfitStateBuilder:
         project_identity = self._ports.capture_project_identity(project_root)
         project_params = {"projectPath": project_identity["projectPath"]}
         asset_ref = self._resolve_asset(normalized, project_params)
-        asset = canonical_add_outfit_asset(
-            self._ports.get_asset_info(
-                {
-                    **project_params,
-                    "assetPath": asset_ref.get("assetPath"),
-                    "guid": asset_ref.get("guid"),
-                }
-            )
-        )
+        asset_info = self._ports.get_asset_info({
+            **project_params, "assetPath": asset_ref.get("assetPath"), "guid": asset_ref.get("guid"),
+        })
+        asset = canonical_add_outfit_asset(asset_info)
         avatar_requested = str(
             normalized.get("avatar_path") or normalized.get("avatarPath") or ""
         ).strip()
@@ -475,6 +470,10 @@ class PreparedAddOutfitStateBuilder:
         preview = {
             "ok": True,
             "preview": True,
+            "resourceIdentity": {
+                "scenePath": parent["scenePath"], "parentGlobalObjectId": parent["globalObjectId"],
+                "avatarGlobalObjectId": avatar["globalObjectId"], "dependencyHash": asset_info.get("dependencyHash"),
+            },
             "plan": {
                 "action": "add_outfit_workflow",
                 "projectPath": project_identity["projectPath"],

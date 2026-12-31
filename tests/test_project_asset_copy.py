@@ -12,7 +12,7 @@ from backend.common import values as backend_values
 from backend.tools import contracts as tool_contracts
 from backend.host import composition
 from authoritative_unity_writes import prepare_authoritative_unity_write
-from backend.approval.transactions import _explicit_write_preconditions, _verify_prepared_write_preconditions
+from backend.approval.write_preparation import _explicit_write_preconditions, _verify_prepared_write_preconditions
 from external_tool_result_contract import build_external_tool_error
 from test_unity_mcp_core_policy import _declared_core_commands
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES

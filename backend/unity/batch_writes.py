@@ -1,4 +1,4 @@
-"""Compile explicit transactions into one Core plan without changing reference ownership."""
+"""Keep Core handles within their transaction and typed host members within one project."""
 from pathlib import Path
 
 from backend.unity.transaction_contract import NAME, OPERATIONS, SCHEMA
@@ -58,6 +58,27 @@ def _explicit(key, args, prior):
         local.add(row["id"])
 
 
+def supervised_group(steps):
+    return bool(steps) and all(item.get("tool") != NAME for item in steps)
+
+
+def member_arguments(steps, project_root):
+    """Host-only envelope. Never put runtime witnesses or prepared calls on the model wire."""
+    members = []
+    ids = set()
+    root = Path(project_root or "")
+    for item in steps:
+        key, args = item["id"], item["arguments"]
+        if not key.strip() or key in ids:
+            raise BatchWriteError(key, "id", "Member IDs must be unique.")
+        ids.add(key)
+        project = args.get("projectPath", str(root))
+        if not root.is_absolute() or not isinstance(project, str) or Path(project) != root:
+            raise BatchWriteError(key, "arguments.projectPath", "All members require the same bound project.")
+        members.append({"id": key, "tool": item["tool"], "arguments": {**args, "projectPath": str(root)}})
+    return {"projectPath": str(root), "members": members}
+
+
 def compile_writes(steps, project_root):
     """Return one apply payload or reject before any request, preview or write."""
     if not isinstance(steps, list) or not steps:
@@ -78,7 +99,7 @@ def compile_writes(steps, project_root):
             raise BatchWriteError(key, "arguments.projectPath", "All writes require the same bound project.")
         tool = step.get("tool")
         if tool != NAME:
-            raise BatchWriteError(key, "tool", "Only explicit vrcforge_execute_transaction calls can join a transactional write group. High-level composite writes need a separate top-level call.")
+            raise BatchWriteError(key, "tool", "A Core transaction cannot share its typed handles with a host writer. Declare independent atomicityGroup segments.")
         rows = _explicit(key, args, prior)
         for row, field in rows:
             name = row["id"]

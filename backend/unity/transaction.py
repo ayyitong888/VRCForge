@@ -42,6 +42,9 @@ def checkpoint(root, params):
     footprint = {"schema": "vrcforge.asset_checkpoint_footprint.v1", "archiveFiles": scope["existing"],
                  "archiveAbsentFiles": scope["absent"], "archiveAbsentDirectories": scope["directories"]}
     validate_asset_footprint(root, {**footprint, "assetFootprint": footprint}, preparing=True)
+    if "members" in params["_authoring"]:
+        from backend.unity import batch_scope
+        return batch_scope.checkpoint(root, scope, footprint)
     if scope.get("saveCallbacksMayAffectOtherAssets"):
         result = checkpoint_io.prepare_unity_checkpoint_sync(root)
         result["archiveScopeReason"] = "full_project_transaction_scene_callbacks"

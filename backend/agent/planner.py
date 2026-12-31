@@ -1040,10 +1040,10 @@ class RuntimePlannerService:
             elif action == "write" and exposure_layer == EXPOSURE_LAYER_EXECUTION:
                 known_write_tool = tool_contracts.resolve_catalog_tool(catalog.visible_tools, write_tool)
                 if known_write_tool is not None and known_write_tool.write:
-                    argument_validation = planner_schemas.validate_planner_tool_arguments(
-                        known_write_tool.input_schema,
-                        write_params,
-                    )
+                    batch = native_turn.batch if native_turn else None
+                    argument_validation = (batch.validate_group(known_write_tool, write_params) if batch and batch.group
+                                           else planner_schemas.validate_planner_tool_arguments(
+                                               known_write_tool.input_schema, write_params))
                     if argument_validation.get("ok") is not True:
                         return planner_failures.planner_argument_error_plan(
                             base=base,

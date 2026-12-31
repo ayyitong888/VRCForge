@@ -1,5 +1,8 @@
 """Shared pre-dispatch checks for individual and composed supervised writes."""
+import json
+from collections.abc import Mapping
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from agent_approval_policy import resolve_write_risk
@@ -41,6 +44,68 @@ def _write_preparation(tool: str, phase: str, message: str, status_code: int = 5
         if error is exc:
             raise
         raise error from exc
+
+
+def _prepare_write_arguments(handler: AgentWriteHandler, arguments: dict[str, Any], preview: Any, *, external=False):
+    with _write_preparation(handler.name, "request_preparer", "Could not prepare the supervised write request", external=external):
+        locks = _explicit_write_preconditions(arguments)
+        prepared, preview = handler.request_preparer(dict(arguments), preview)
+        if not isinstance(prepared, dict):
+            raise AgentGatewayError(
+                f"Write request preparation returned invalid arguments for {handler.name}.",
+                status_code=500, cause_code="write_request_preparation_failed",
+            )
+        _verify_prepared_write_preconditions(locks, prepared)
+        return prepared, preview
+
+
+def _explicit_write_preconditions(arguments: Mapping[str, Any]) -> dict[str, str | Path]:
+    """Snapshot caller locks before preparers can normalize or mutate envelopes."""
+    locks: dict[str, str | Path] = {}
+    envelopes = [arguments]
+    for key in ("arguments", "params"):
+        nested = arguments.get(key)
+        if isinstance(nested, Mapping):
+            envelopes.append(nested)
+    for envelope in envelopes:
+        for key, value in envelope.items():
+            if not isinstance(key, str) or not key.startswith("expected"):
+                continue
+            encoded = (
+                Path(value) if key == "expectedProjectPath" and isinstance(value, str)
+                else json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+            )
+            if key in locks and locks[key] != encoded:
+                raise AgentGatewayError(f"Conflicting explicit write precondition: {key}.", status_code=409)
+            locks[key] = encoded
+    return locks
+
+
+def _verify_prepared_write_preconditions(locks: Mapping[str, str | Path], prepared: Mapping[str, Any]) -> None:
+    if not locks:
+        return
+    # If preparation creates an execution envelope, locks must survive in
+    # that actual payload, not merely as ignored outer wrapper metadata.
+    canonical = prepared.get("arguments")
+    if not isinstance(canonical, Mapping):
+        canonical = prepared.get("params")
+    if not isinstance(canonical, Mapping):
+        canonical = prepared
+    actual = _explicit_write_preconditions(canonical)
+    for key, value in locks.items():
+        if actual.get(key) != value:
+            raise AgentGatewayError(
+                f"Explicit write precondition {key} no longer matches the authoritative preview; inspect and approve a fresh preview.",
+                status_code=409,
+                cause_code="write_precondition_mismatch",
+                failure_layer="gateway_validation",
+                failure_phase="preview_rejected",
+                operation_kind="write",
+                tool_routing_started=False,
+                mutation_started=False,
+                committed=False,
+                commit_state="not_started",
+            )
 
 
 def _write_policy(handler: AgentWriteHandler, arguments: dict[str, Any], preview: Any, *, external=False):

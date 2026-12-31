@@ -66,7 +66,8 @@ def _approved_reopen(recovery, payload, current):
     scene = scope.get("scene")
     if not scene:
         return None
-    exact_assets = scene not in scope["files"]
+    supervised = recovery["transactionOperation"].get("kind") == "supervised"
+    exact_assets = scene not in scope["existing"] if supervised else scene not in scope["files"]
     for key, phase, loaded in (("unityRestorePrepare", "prepare_restore", False), ("unityReload", "reload", True)):
         stage = payload.get(key) or {}
         if not (stage.get("ok") is True and stage.get("phase") == phase
@@ -105,7 +106,7 @@ def _approved_reopen(recovery, payload, current):
                 and current.get("sceneHandle") is not None and {**current, "sceneHandle": scope["sceneHandle"]} == scope):
             return approval["id"]
         return None
-    return approval["id"] if _same_reopened_scope(scope, current) else None
+    return approval["id"] if supervised or _same_reopened_scope(scope, current) else None
 
 
 def _same_reopened_scope(scope, current):
@@ -221,11 +222,27 @@ def _disk(recovery):
                                      if (root / path).exists()]}
 
 
-def _commit(ports, recovery, result):
-    """Publish only the very bytes witnessed by Core. Reuse the normal checkpoint scan."""
+def commit_supervised(ports, recovery, witnessed):
+    """Combine verified member readbacks with one scan of the protected post-state."""
+    scope = recovery["transactionOperation"]["scope"]
+    allowed = set(scope["existing"] + scope["absent"])
+    if not witnessed.keys() <= allowed:
+        raise ValueError("A member wrote outside its declared footprint.")
+    scene = scope.get("scene")
+    saved = any(row["readback"].get("sceneSaved") is True for row in recovery["transactionOperation"]["receipts"])
+    # Backing up existing identity files or an unsaved scene does not authorize changing them.
+    for name in scope["existing"]:
+        if name.endswith(".meta") or (name == scene and not saved):
+            witnessed[name] = scope["versions"][name]
+    return _commit(ports, recovery, {"persistedFiles": witnessed}, allowed=allowed)
+
+
+def _commit(ports, recovery, result, *, allowed=None):
+    """Publish only the files witnessed by the operation. Reuse the normal checkpoint scan."""
     checkpoint = recovery["checkpoint"]
     project = Path(recovery["projectRoot"])
     expected = result["persistedFiles"]
+    paths = expected.keys() if allowed is None else allowed
     with ports.project_storage_scope(project):
         if checkpoint.get("assetFootprint"):
             captured = capture_created_asset_post_state(project, checkpoint)
@@ -233,11 +250,11 @@ def _commit(ports, recovery, result):
         else:
             captured = _capture(checkpoint)
             changes = captured["fileChanges"]
-            if captured.get("afterStateSkippedFiles") or not changes.keys() <= expected.keys():
+            if captured.get("afterStateSkippedFiles") or not changes.keys() <= paths:
                 raise ValueError("Unverified or unrelated file changes in the transaction archive.")
             with SnapshotArchive(Path(checkpoint["archivePath"])) as archive:
-                actual = {path: changes[path]["after"] if path in changes else archive.digest(path) for path in expected}
-        if not all(actual.values()) or actual != expected:
+                actual = {path: changes[path]["after"] if path in changes else archive.digest(path) for path in paths}
+        if actual.keys() != paths or not all(actual.values()) or any(actual.get(p) != d for p, d in expected.items()):
             mismatch = [name for name in actual.keys() | expected.keys() if not actual.get(name) or actual.get(name) != expected.get(name)]
             raise ValueError("Persisted transaction files do not match: " + ", ".join(sorted(mismatch)))
         captured["transactionOperation"] = {**recovery["transactionOperation"], "terminal": True,
@@ -301,8 +318,10 @@ def _terminal_receipt(recovery, operation, facts, manual):
     try:
         client = UnityMcpCoreClient(root, timeout_seconds=5)
         current = _current_core(client, operation, root) if operation.get("projectId") else None
+        child = operation.get("current") if operation.get("kind") == "supervised" else None
         envelope = client.recover_write_operation(
-            CORE, execution_context={"executionId": operation["executionId"]},
+            child["unityToolName"] if child else CORE,
+            execution_context={"executionId": (child or operation)["executionId"]},
             **({"observation": observation} if manual else {}),
         )
     except (UnityMcpCoreConnectionError, OSError):
@@ -360,6 +379,17 @@ def readback(recovery, *, restoring=False, ports=None, restore_payload=None, man
         scope_project = scope.get("project", root if checkpoint_only else "")
         if not restore_readback.bound_checkpoint(recovery, checkpoint) or root != Path(scope_project):
             return prior if interrupted else {**unknown, "reason": "The checkpoint or project does not match this transaction."}
+        supervised = operation.get("kind") == "supervised"
+        if supervised and not restoring:
+            # Never query a fictitious Core transaction or promote one late child to a group commit.
+            child = operation.get("current")
+            if not terminal(recovery) and child and not child.get("returned"):
+                result = _terminal_receipt(recovery, operation, facts, manual)
+                if not result and not facts.get("interruption"):
+                    return {**unknown, "reason": "The submitted member has no terminal receipt."}
+            facts.update(terminal=True, verifiedSteps=[row["id"] for row in operation["receipts"]])
+            return {"status": "interrupted_unknown", "recoveryRequired": True, "readback": facts,
+                    "reason": "The group did not complete. Its common checkpoint requires independent recovery."}
         if missing:
             facts["missingCoreExecutionId"] = True
             if not restoring:
@@ -385,7 +415,7 @@ def readback(recovery, *, restoring=False, ports=None, restore_payload=None, man
             if current_id == operation.get("coreInstanceId"):
                 return {**unknown, "reason": "Unity has not reopened the project in a new instance."}
             facts.update(restoreApprovalId=witness["approvalId"], currentInstanceId=current_id, editorRestartVerified=True)
-        elif restoring and checkpoint_only:
+        elif restoring and (checkpoint_only or supervised):
             payload = ensure_dict(restore_payload)
             if not (payload.get("ok") is True and payload.get("checkpointId") == recovery["checkpointId"]
                     and restore_readback.approved_restore(recovery, ensure_dict(payload.get("checkpoint")))):
@@ -419,6 +449,15 @@ def readback(recovery, *, restoring=False, ports=None, restore_payload=None, man
                               or result.get("failedStep") not in {row["id"] for row in steps}
                               or not isinstance(created, list) or not set(created) <= set(scope["absent"])):
             return {**unknown, "reason": "Unity did not confirm its in-transaction cleanup."}
+        if supervised:
+            if scope["scene"] and not offline:
+                if not _approved_reopen(recovery, restore_payload, None):
+                    return {**unknown, "reason": "No matching close and reopen receipt for the restored scene."}
+                facts["sceneReloadVerified"] = True
+            from backend.unity.batch_scope import editor_baseline
+            report = editor_baseline(root, scope["existing"] + scope["absent"], scope["scene"])
+            facts.update(scopeMatched=True, activeScenePath=report.get("activeScenePath"), recoveryVerified=True)
+            return {"status": "rolled_back", "readback": facts}
         if checkpoint_only:
             return {"status": "rolled_back", "readback": {**facts, "scopeVerified": False, "recoveryVerified": True}}
         transaction.validate_baseline(steps, scope, root)

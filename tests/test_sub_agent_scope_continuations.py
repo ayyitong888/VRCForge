@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.agent.turn_identity import root_client_turn_id
 from backend.approval.transactions import AgentApprovalTransactionService
 from agent_runtime_turn_identity import (
-    MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id, continuation_identity, root_client_turn_id,
+    MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id, continuation_identity,
 )
 from agent_task_loop import AgentTaskLoop, canonical_task_id, prepare_sub_agent_task_continuation
 from general_agent_tools import read_text_file

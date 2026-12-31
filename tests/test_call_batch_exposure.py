@@ -86,8 +86,8 @@ def test_skill_restrictions_exclude_even_resident_operations_from_dispatch():
         assert decode(tools, name, {"key": "x"}, live)[0] is None
 
 
-def test_batch_write_group_requires_explicit_transaction_and_names_separate_write_boundary():
-    from backend.agent.batch_arguments import BatchError, parse_batch, write_group
+def test_batch_rejects_an_unregistered_writer_before_scheduling_reads():
+    from backend.agent.batch_arguments import BatchError, parse_batch
     from backend.unity.transaction_contract import NAME, SCHEMA
 
     transaction = PlannerTool("unity_execute_transaction", "Execute an explicit transaction.", "write", NAME,
@@ -96,23 +96,32 @@ def test_batch_write_group_requires_explicit_transaction_and_names_separate_writ
     _, tools = project(catalog)
     raw = json.dumps({"steps": [{"id": "write", "tool": WRITE.name,
                                   "arguments": {"mode": "apply"}}]})
-    steps, _ = parse_batch(raw, tools, catalog)
-    with pytest.raises(BatchError, match="only explicit vrcforge_execute_transaction calls") as error:
-        write_group(steps, tools, catalog, {}, "C:/fixture")
-    assert error.value.issues[0]["path"] == "steps[0].tool"
-    assert "High-level composite writes must be separate top-level calls" in str(error.value)
+    with pytest.raises(BatchError, match="shared recovery contract") as error:
+        parse_batch(raw, tools, catalog)
+    assert error.value.issues[0] == {"path": "steps[0].tool", "code": "separate_action"}
 
 
-def test_batch_rejects_a_read_after_the_explicit_write_lane_with_readback_guidance():
+def test_batch_accepts_observation_after_write_but_no_later_implicit_write():
     from backend.agent.batch_arguments import BatchError, parse_batch
 
-    _, tools = project()
+    from backend.unity.transaction_contract import NAME, SCHEMA
+
+    transaction = PlannerTool("unity_execute_transaction", "Execute an explicit transaction.", "write", NAME,
+                              write=True, input_schema=SCHEMA)
+    catalog = replace(LIVE, visible_tools=(READ, PREVIEW, replace(WRITE, batch_boundary=""), transaction))
+    _, tools = project(catalog)
     raw = json.dumps({"steps": [
         {"id": "write", "tool": WRITE.name, "arguments": {"mode": "apply"}},
         {"id": "read", "tool": READ.name, "arguments": {"key": "after"}},
     ]})
-    with pytest.raises(BatchError, match="Place batch reads before an explicit transaction write") as error:
-        parse_batch(raw, tools, LIVE)
+    with pytest.raises(BatchError, match="transaction_unavailable"):
+        parse_batch(raw, [t for t in tools if t.runtime_name != NAME], catalog)
+    steps, _ = parse_batch(raw, tools, catalog)
+    assert [step.target.write for step in steps] == [True, False]
+    data = json.loads(raw)
+    data["steps"].append({**data["steps"][0], "id": "other"})
+    with pytest.raises(BatchError, match="following an observation") as error:
+        parse_batch(json.dumps(data), tools, catalog)
     assert error.value.issues[0]["code"] == "transaction_boundary"
 
 
@@ -125,3 +134,18 @@ def test_batch_reports_session_control_as_a_separate_top_level_action():
     with pytest.raises(BatchError, match="Session and control operations are top-level calls") as error:
         parse_batch(raw, tools, catalog)
     assert error.value.issues[0]["code"] == "separate_action"
+
+
+def test_unstageable_dependency_is_explained_before_the_first_read():
+    from backend.agent.batch_arguments import BatchError, parse_batch
+
+    catalog = replace(LIVE, visible_tools=(READ, PREVIEW, replace(WRITE, batch_boundary="")))
+    _, tools = project(catalog)
+    raw = json.dumps({"steps": [
+        {"tool": READ.name, "arguments": {"key": "before"}},
+        {"id": "edit", "tool": WRITE.name, "arguments": {"mode": "apply"}},
+        {"tool": WRITE.name, "arguments": {"mode": "apply", "key": {"$from": "edit", "pointer": "/id"}}},
+    ]})
+    with pytest.raises(BatchError, match="steps\\[2\\].arguments.key .*staged") as failure:
+        parse_batch(raw, tools, catalog)
+    assert failure.value.issues[0]["code"] == "unstaged_dependency"

@@ -59,6 +59,8 @@ def test_mixed_batch_reaches_one_protected_group(group, monkeypatch, mode):
 @pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
 def test_one_manual_group_preserves_the_read_and_never_writes_an_unselected_option(group, monkeypatch, mode):
     from tests.test_native_runtime_continuations import _binding
+    from backend.agent import call_batch
+    from backend.agent.batch_arguments import BatchError
 
     group["decision"] = "manual"
     gateway, model = setup_group(group, monkeypatch, mode)
@@ -80,6 +82,7 @@ def test_one_manual_group_preserves_the_read_and_never_writes_an_unselected_opti
     )
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(group["project"]))
     receipt = json.loads(next(m["content"] for m in snapshot["messages"] if m.get("tool_call_id") == "group"))
+    assert "batch" in receipt, receipt
     assert receipt["observations"][0]["stepId"] == "source"
     assert receipt["observations"][-1]["stepIds"] == ["x", "y"]
     assert receipt["batch"]["notExecuted"] == ["x", "y"]
@@ -113,10 +116,66 @@ def test_group_progress_only_after_manual_apply_and_verified_resume(group, monke
     receipt = batch_result(model)
     assert receipt["observations"][0]["stepId"] == "source"
     assert receipt["observations"][-1]["stepIds"] == ["x", "y"]
-    assert receipt["batch"] == {"count": 3, "notExecuted": []}
+    assert receipt["batch"] == {"count": 3, "notExecuted": [], "committedStepIds": ["x", "y"]}
     saved = gateway.goal.project_goals()[goal["goalId"]]
     assert saved["acceptanceReceipts"] == {"0": "group"}
     assert saved["acceptanceReceiptSteps"] == {"0": {"stepIds": ["x", "y"]}}
+
+
+def test_manual_batch_resume_runs_post_write_observation_once(group, monkeypatch):
+    from tests.test_native_runtime_continuations import _binding
+
+    def append_observation(steps):
+        steps.append({"id": "verify", "tool": "vrcforge_read_text_file",
+                      "arguments": {"path": {"$from": "source", "pointer": "/path"}}})
+
+    gateway, model = setup_group(group, monkeypatch, "approval", propose=append_observation)
+    result = run(gateway, group["project"], message="Create both materials and inspect the result.")
+    approval_id = result["approval_id"]
+    pending = gateway._approvals[approval_id]
+    assert pending["taskContext"].get("_batchResume"), pending["taskContext"].keys()
+    assert len(pending["taskContext"]["_batchResume"]["steps"]) == 4, pending["taskContext"]["_batchResume"]
+    group["owner"].approve(approval_id)
+    applied = group["owner"].apply_approved({"approval_id": approval_id})
+    resumed = gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+
+    assert len(group["apply"]) == 1
+    snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(group["project"]))
+    receipt = json.loads(next(m["content"] for m in snapshot["messages"] if m.get("tool_call_id") == "group"))
+    assert [row.get("stepId") for row in receipt["observations"] if row.get("stepId")] == ["source", "verify"], (
+        receipt, {key: resumed.get(key) for key in ("status", "steps", "continuation", "result")}, len(model.requests))
+    assert "Assets/x.mat" in json.dumps(receipt["observations"][-1])
+    assert receipt["batch"] == {"count": 4, "notExecuted": [], "committedStepIds": ["x", "y"]}
+
+
+def test_steer_cancels_remaining_batch_with_committed_receipt():
+    from types import SimpleNamespace
+    from backend.agent.batch_resume import cancel_approved_batch_resume
+
+    class State:
+        result = None
+
+        def settle_native_call(self, session, *, binding, call_id, content):
+            self.result = (session, binding, call_id, json.loads(content))
+
+    plan = {"schema": "vrcforge.call_batch.resume.v1", "callId": "group", "nextIndex": 2,
+            "steps": [{"id": "source"}, {"id": "write"}, {"id": "verify"}],
+            "committedStepIds": [], "currentGroupStepIds": ["write"]}
+    receipt = {"observations": [{"stepId": "source"}, {"stepIds": ["write"]}],
+               "batch": {"count": 2, "notExecuted": []}}
+    state = State()
+    turn = SimpleNamespace(
+        _batch_resume={"plan": plan, "receipt": receipt},
+        _batch_resume_call={"id": "group"}, _state=state, _session_id="session", _binding="binding",
+    )
+
+    assert cancel_approved_batch_resume(turn, "user_steer")
+    session, binding, call_id, settled = state.result
+    assert (session, binding, call_id) == ("session", "binding", "group")
+    assert settled["observations"] == receipt["observations"]
+    assert settled["batch"] == {"count": 3, "notExecuted": ["verify"], "committedStepIds": ["write"],
+                                 "stopped": "user_steer", "failureKind": "interrupted"}
+    assert turn._batch_resume is None and turn._batch_resume_call is None
 
 
 def test_no_prefix_commit_when_last_writer_cannot_round_trip(group, monkeypatch):
