@@ -7,13 +7,14 @@ import {
   normalizeMemoryReviewMode,
   runMemoryReview,
   updateMemoryReviewConfig,
+  type CrossProjectExperience,
   type MemoryReviewCandidateAction,
   type MemoryReviewConfigMutation,
   type MemoryReviewScope,
   type MemoryReviewSnapshot,
 } from "../lib/api/memory-review";
 
-export type MemoryReviewUiError = "stale_revision" | "request_failed" | null;
+export type MemoryReviewUiError = "stale_revision" | "experience_changed" | "request_failed" | null;
 export type MemoryReviewConfigDraft = Omit<MemoryReviewConfigMutation, "expectedRevision">;
 
 function finiteRevision(value: unknown): number {
@@ -78,12 +79,14 @@ export function useMemoryReview({
   if (previousContextKey.current !== contextKey) {
     previousContextKey.current = contextKey;
     contextEpoch.current += 1;
+    setSnapshot(null);
   }
 
   const applyAuthoritativeSnapshot = useCallback((
     incoming: MemoryReviewSnapshot,
     requestId: number,
     expectedEpoch: number,
+    source: "query" | "mutation",
   ): boolean => {
     if (expectedEpoch !== contextEpoch.current) {
       return false;
@@ -95,6 +98,10 @@ export function useMemoryReview({
     }
     if (next.revision === currentRevision && requestId < lastAppliedRequest.current) {
       return false;
+    }
+    // Only the project GET owns the list. Review actions (including cancel) omit it.
+    if (source === "mutation" && next.crossSessionEnabled) {
+      next.crossProjectExperiences ??= snapshotRef.current?.crossProjectExperiences;
     }
     lastAppliedRequest.current = requestId;
     snapshotRef.current = next;
@@ -119,7 +126,7 @@ export function useMemoryReview({
       const next = await fetchMemoryReviewSnapshot(endpoint, {
         projectRoot: selectedProjectPath || undefined,
       });
-      applyAuthoritativeSnapshot(next, requestId, expectedEpoch);
+      applyAuthoritativeSnapshot(next, requestId, expectedEpoch, "query");
     } catch {
       if (expectedEpoch === contextEpoch.current && requestId >= lastAppliedRequest.current) {
         setError("request_failed");
@@ -146,10 +153,17 @@ export function useMemoryReview({
     setError(null);
     try {
       const next = await mutation(current);
-      return applyAuthoritativeSnapshot(next, requestId, expectedEpoch);
+      const applied = applyAuthoritativeSnapshot(next, requestId, expectedEpoch, "mutation");
+      if (applied && !current.crossSessionEnabled && next.crossSessionEnabled && selectedProjectPath) {
+        void refresh(false);
+      }
+      return applied;
     } catch (cause) {
       if (expectedEpoch === contextEpoch.current && requestId >= lastAppliedRequest.current) {
-        if (isRevisionConflict(cause)) {
+        if (key.startsWith("share:") && cause instanceof ApiError && [404, 409].includes(cause.status)) {
+          await refresh(false);
+          if (expectedEpoch === contextEpoch.current) setError("experience_changed");
+        } else if (isRevisionConflict(cause)) {
           setError("stale_revision");
           void refresh(false);
         } else {
@@ -163,7 +177,7 @@ export function useMemoryReview({
         setBusyKey("");
       }
     }
-  }, [applyAuthoritativeSnapshot, refresh, runtimeConnected]);
+  }, [applyAuthoritativeSnapshot, refresh, runtimeConnected, selectedProjectPath]);
 
   const saveConfig = useCallback((draft: MemoryReviewConfigDraft) => performMutation(
     "config",
@@ -197,7 +211,7 @@ export function useMemoryReview({
     setCancelling(true);
     try {
       const next = await cancelMemoryReviewRun(endpoint, { runId });
-      return applyAuthoritativeSnapshot(next, requestId, expectedEpoch);
+      return applyAuthoritativeSnapshot(next, requestId, expectedEpoch, "mutation");
     } catch {
       if (expectedEpoch === contextEpoch.current && requestId >= lastAppliedRequest.current) {
         setError("request_failed");
@@ -209,6 +223,22 @@ export function useMemoryReview({
       }
     }
   }, [applyAuthoritativeSnapshot, cancelling, endpoint, runtimeConnected]);
+
+  const confirmExperience = useCallback((experience: CrossProjectExperience) => performMutation(
+    `share:${experience.candidateId}`,
+    async (current) => {
+      await mutateMemoryReviewCandidate(endpoint, experience.candidateId, "confirm_global", {
+        projectRoot: selectedProjectPath,
+        editedText: experience.proposedText,
+      });
+      // Confirmation returns a durable copy receipt, not a replacement review snapshot.
+      return {
+        ...current,
+        crossProjectExperiences: current.crossProjectExperiences?.map((item) =>
+          item.candidateId === experience.candidateId ? { ...item, shared: true } : item),
+      };
+    },
+  ), [endpoint, performMutation, selectedProjectPath]);
 
   const decideCandidate = useCallback((
     candidateId: string,
@@ -263,6 +293,7 @@ export function useMemoryReview({
     saveConfig,
     startReview,
     cancelRun,
+    confirmExperience,
     decideCandidate,
   };
 }

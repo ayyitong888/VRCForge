@@ -148,6 +148,15 @@ export type MemoryReviewJournalEntry = {
   policyVersion?: string;
 };
 
+export type CrossProjectExperience = {
+  candidateId: string;
+  memoryId: string;
+  proposedText: string;
+  shared: boolean;
+  action: "confirm_global";
+  targetScope: "user";
+};
+
 export type MemoryReviewSnapshot = {
   ok?: boolean;
   schema: string;
@@ -173,6 +182,7 @@ export type MemoryReviewSnapshot = {
   runStatus: MemoryReviewRunStatus;
   unreadCount: number;
   candidates: MemoryReviewCandidate[];
+  crossProjectExperiences?: CrossProjectExperience[];
   providerDisclosure: MemoryReviewProviderDisclosure;
   usage?: MemoryReviewUsage;
   nextRunAt?: string;
@@ -326,16 +336,20 @@ export async function cancelMemoryReviewRun(
   });
 }
 
-export async function mutateMemoryReviewCandidate(
+type CandidateResult<A> = A extends "confirm_global"
+  ? { ok: true; memoryId: string; scope: "user"; derivedFrom: { memoryId: string; updatedAt: string } }
+  : MemoryReviewSnapshot;
+
+export async function mutateMemoryReviewCandidate<A extends MemoryReviewCandidateAction | "confirm_global">(
   endpoint: string,
   candidateId: string,
-  action: MemoryReviewCandidateAction,
-  payload: MemoryReviewCandidateMutation,
+  action: A,
+  payload: A extends "confirm_global" ? { projectRoot: string; editedText: string } : MemoryReviewCandidateMutation,
   signal?: AbortSignal,
-): Promise<MemoryReviewSnapshot> {
+): Promise<CandidateResult<A>> {
   const encodedId = encodeURIComponent(candidateId);
   if (hasTauriInternals()) {
-    return invokeTauriWithAbort<MemoryReviewSnapshot>("mutate_agent_memory_review_candidate", {
+    return invokeTauriWithAbort<CandidateResult<A>>("mutate_agent_memory_review_candidate", {
       request: {
         id: candidateId,
         action,
@@ -344,7 +358,7 @@ export async function mutateMemoryReviewCandidate(
       },
     }, signal);
   }
-  return requestJson<MemoryReviewSnapshot>(
+  return requestJson<CandidateResult<A>>(
     `${endpoint}/api/app/agent/memory/review/candidates/${encodedId}/${action}`,
     {
       method: "POST",

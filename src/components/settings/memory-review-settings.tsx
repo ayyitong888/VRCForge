@@ -1,4 +1,4 @@
-import { Brain, Check, Loader2, Play, ShieldX, X } from "lucide-react";
+import { Brain, Check, FolderOpen, Loader2, Play, ShieldX, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { MemoryReviewSnapshot } from "../../lib/api/memory-review";
 import {
@@ -6,6 +6,7 @@ import {
   type MemoryReviewConfigDraft,
 } from "../../hooks/use-memory-review";
 import { MemoryReviewInbox } from "./memory-review-inbox";
+import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import type { MemoryDreamingProposal } from "../../lib/api/memory-review";
 
@@ -140,6 +141,7 @@ export function MemoryReviewSettings({
   const reviewBusy = controller.busyKey === "run";
   const runActive = Boolean(snapshot?.lastRun?.runId) && !["idle", "completed", "failed", "cancelled"].includes(snapshot?.runStatus.state || "idle");
   const approvalEnabled = memoryEnabled && crossSessionEnabled;
+  const experiences = ready && approvalEnabled && selectedProjectPath ? snapshot?.crossProjectExperiences : undefined;
 
   const updatePreferences = (nextMemoryEnabled: boolean, nextCrossSessionEnabled: boolean) => {
     if (!snapshot) return;
@@ -181,6 +183,46 @@ export function MemoryReviewSettings({
         />
       </div>
 
+      {experiences?.length ? (
+        <section aria-label={t("settings.memoryShareTitle")} className="rounded-xl border border-border bg-card px-5">
+          <div className="py-4">
+            <h3 className="font-medium text-foreground">{t("settings.memoryShareTitle")}</h3>
+            <p className="mt-1 text-sm leading-6 text-muted-foreground">{t("settings.memoryShareDesc")}</p>
+            <p className="mt-2 flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
+              <FolderOpen aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="[overflow-wrap:anywhere]">{selectedProjectPath}</span>
+            </p>
+          </div>
+          {experiences.map((item) => (
+            <div key={item.candidateId} className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border py-3">
+              <p id={item.candidateId} className="min-w-0 flex-[1_1_18rem] whitespace-pre-wrap text-sm leading-6 [overflow-wrap:anywhere]">
+                {item.proposedText}
+              </p>
+              {item.shared ? (
+                <span role="status" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                  <Check aria-hidden className="h-4 w-4 text-primary" />{t("settings.memoryShareEnabled")}
+                </span>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-describedby={item.candidateId}
+                  disabled={Boolean(controller.busyKey)}
+                  onClick={() => void controller.confirmExperience(item)}
+                >
+                  {controller.busyKey === `share:${item.candidateId}` ? <Loader2 className="h-4 w-4 motion-safe:animate-spin" /> : null}
+                  {t("settings.memoryShareConfirm")}
+                </Button>
+              )}
+            </div>
+          ))}
+        </section>
+      ) : null}
+      {controller.error === "experience_changed" ? (
+        <p role="alert" className="text-sm text-destructive">{t("settings.memoryShareChanged")}</p>
+      ) : null}
+
       <div className="rounded-xl border border-border bg-card px-5 py-4" data-memory-review-controls>
         <div className="font-medium text-foreground">{t("settings.memoryReviewTitle")}</div>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">{t("settings.memoryReviewDesc")}</p>
@@ -215,7 +257,7 @@ export function MemoryReviewSettings({
 
       {snapshot ? <MemoryReviewInbox candidates={snapshot.candidates} busyKey={controller.busyKey} runtimeConnected={runtimeConnected} onDecision={controller.decideCandidate} /> : null}
 
-      {controller.error ? (
+      {controller.error && controller.error !== "experience_changed" ? (
         <div className="text-sm text-destructive">
           {t(controller.error === "stale_revision"
             ? "settings.memoryReviewStaleRevision"

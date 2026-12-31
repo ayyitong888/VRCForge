@@ -60,11 +60,11 @@ def read_review(review: MemoryReviewComposition, scope: str = "", project_root: 
     _resolved, canonical = review.resolve_scope(scope, project_root)
     snapshot = review.host.snapshot(requested_project_root=canonical)
     if canonical and review.service.memory_preferences()["crossSessionEnabled"]:
-        rows = review.service.accepted_store.list(scope="project", project_root=canonical)
         eligible = [
             {"candidateId": f"experience:{row['memoryId']}:{row['updatedAt']}", "memoryId": row["memoryId"],
+             "proposedText": row["text"], "shared": row["shared"],
              "action": "confirm_global", "targetScope": "user"}
-            for row in rows if row.get("source") == "stated" and row.get("kind") == "experience"
+            for row in review.service.accepted_store.project_experiences(canonical)
         ]
         if eligible:
             snapshot["crossProjectExperiences"] = eligible

@@ -544,6 +544,28 @@ class AgentMemoryStore:
                 raise OSError("Memory create event was not durable.")
             return dict(created)
 
+    def project_experiences(self, project_root: str) -> list[dict[str, Any]]:
+        """Read the source text and the matching user copy from one ledger projection."""
+        project = self._normalized_project(project_root)
+        with self._lock:
+            rows = self._project(include_deleted=True).values()
+        copies = {
+            (row["derivedFrom"]["memoryId"], row["derivedFrom"]["updatedAt"]): row["status"]
+            for row in rows if _promoted_experience(row)
+        }
+        experiences = []
+        for row in rows:
+            if (row.get("scope") != "project" or row.get("status") != "active"
+                    or row.get("source") != "stated" or row.get("kind") != "experience"
+                    or not self.in_scope(row, project) or not _visible_memory(row)):
+                continue
+            copy_status = copies.get((row["memoryId"], row["updatedAt"]))
+            # A removed user copy cannot be recreated from this same source revision.
+            if copy_status is None or copy_status == "active":
+                experiences.append({**row, "shared": copy_status == "active"})
+        experiences.sort(key=lambda row: row["updatedAt"], reverse=True)
+        return experiences[:50]
+
     def promote_stated_memory(
         self,
         memory_id: str,

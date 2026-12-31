@@ -2713,7 +2713,7 @@ pub(crate) fn memory_review_candidate_path(id: &str, action: &str) -> Result<Str
     let action = action.trim().to_ascii_lowercase();
     if !matches!(
         action.as_str(),
-        "accept" | "reject" | "defer" | "erase" | "undo" | "read"
+        "accept" | "reject" | "defer" | "erase" | "undo" | "read" | "confirm_global"
     ) {
         return Err("Unsupported Memory Review candidate action.".to_string());
     }
@@ -4006,6 +4006,11 @@ mod memory_review_transport_tests {
         assert!(memory_review_candidate_path("..", "accept").is_err());
         assert!(memory_review_candidate_path("candidate", "accept/undo").is_err());
         assert!(memory_review_candidate_path("candidate", "publish").is_err());
+        assert_eq!(
+            memory_review_candidate_path("experience:mem_1:12:34+00", "confirm_global")
+                .expect("project experience confirmation should use the candidate command"),
+            "/api/app/agent/memory/review/candidates/experience%3Amem_1%3A12%3A34%2B00/confirm_global"
+        );
     }
 
     #[test]

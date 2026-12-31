@@ -2535,6 +2535,8 @@ def test_project_experience_requires_exact_desktop_confirmation_before_global_us
     assert response.status_code == 200, response.text
     candidate, = response.json()["crossProjectExperiences"]
     assert candidate["memoryId"] == source["memoryId"] and candidate["targetScope"] == "user"
+    assert candidate["proposedText"] == source["text"] and candidate["shared"] is False
+    assert response.json()["requestedProjectRoot"] == project
     assert "crossProjectExperiences" not in env.client.get(
         path, params={"scope": "project", "projectRoot": str(env.other_project)},
     ).json()
@@ -2552,6 +2554,12 @@ def test_project_experience_requires_exact_desktop_confirmation_before_global_us
     assert saved.json()["memoryId"] == copied["memoryId"]
     assert copied["derivedFrom"]["memoryId"] == source["memoryId"] and copied["text"] == source["text"]
     assert store.get(source["memoryId"]) == source
+    shared, = env.client.get(path, params={"projectRoot": project}).json()["crossProjectExperiences"]
+    assert shared == {**candidate, "shared": True}
+    store.delete(copied["memoryId"])
+    assert "crossProjectExperiences" not in env.client.get(path, params={"projectRoot": project}).json()
+    assert env.client.post(commit, json=data).status_code == 409
+    assert store.list(scope="user") == []
 
 
 @pytest.mark.parametrize("action", ["accept", "reject"])
