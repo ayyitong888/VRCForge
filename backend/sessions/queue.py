@@ -9,7 +9,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 AGENT_RELAY_INPUT_PREFIX = "agent-forward-"
 AGENT_RELAY_REPLAY_INPUT_PREFIX = AGENT_RELAY_INPUT_PREFIX + "replay-"
@@ -242,7 +242,30 @@ class AgentRuntimeFollowupQueue:
             return {row["clientTurnId"] for row in self._entries
                     if row.get("sessionId") == lane and row.get("status") == "cancelled" and row.get("clientTurnId")}
 
-    def claim(self, *, session_id: str, owner_id: str, limit: int = 8, queue_id: str = "") -> list[dict[str, Any]]:
+    @staticmethod
+    def _matches_dispatch(row: dict[str, Any], request: Mapping[str, Any]) -> bool:
+        if any(row.get(key) and row[key] != request.get(key)
+               for key in ("runtimeSessionId", "chatId", "clientTurnId")):
+            return False
+        if row["clientTurnId"].startswith(AGENT_RELAY_INPUT_PREFIX):
+            return True  # Relay bodies are bound to the original transcript separately.
+        refs = row.get("attachments") or []
+        supplied = request.get("attachments") or []
+        if refs and (len(refs) != len(supplied) or any(
+            not isinstance(actual, dict) or any(actual.get(key) != value for key, value in ref.items())
+            or (ref.get("payloadKind") == "text" and not isinstance(actual.get("text"), str))
+            or (ref.get("payloadKind") == "data_url" and not actual.get("dataUrl"))
+            for ref, actual in zip(refs, supplied)
+        )):
+            return False
+        # Desktop appends a display summary to requests with attachments, including
+        # historical references. Never accept a replacement for the queued text.
+        original = row["message"]
+        message = str(request.get("message") or "").strip()
+        return message == original or bool(supplied and (not original or message.startswith(original + "\n\n")))
+
+    def claim(self, *, session_id: str, owner_id: str, limit: int = 8, queue_id: str = "",
+              expected_input: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         _ = limit  # retained for wire compatibility; a session lane claims one item at a time
         now = self._ports.now()
         with self._ports.lock:
@@ -252,9 +275,11 @@ class AgentRuntimeFollowupQueue:
             head = lane[0]
             if head.get("status") in self.LIVE_STEER_STATES:
                 return []
-            if head.get("steerNeedsConfirmation") and not queue_id:
+            if head.get("status") == "paused" and not queue_id:
                 return []
             if queue_id and head.get("queueId") != queue_id:
+                return []
+            if expected_input is not None and not self._matches_dispatch(head, expected_input):
                 return []
             if head.get("status") == "claimed" and float(head.get("leaseUntil", 0)) > now:
                 return []
@@ -262,6 +287,8 @@ class AgentRuntimeFollowupQueue:
             # worker concurrency exists across sessions, never within one.
             chosen = [head]
             previous = copy.deepcopy(head)
+            if expected_input and expected_input.get("runtimeSessionId"):
+                head.setdefault("runtimeSessionId", expected_input["runtimeSessionId"])
             for x in chosen:
                 x.update(status="claimed", claimToken=secrets.token_urlsafe(18), claimOwner=str(owner_id)[:180], leaseUntil=now + self.LEASE_SECONDS)
             try:

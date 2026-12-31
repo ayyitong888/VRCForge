@@ -30,6 +30,7 @@ class RuntimeQueuePort(Protocol):
         owner_id: str = "",
         limit: int = 8,
         queue_id: str = "",
+        expected_input: Mapping[str, Any] | None = None,
     ) -> list[Mapping[str, Any]]: ...
 
     def release_runtime_followup(
@@ -118,6 +119,7 @@ class CallbackRuntimeQueueAdapter:
         owner_id: str = "",
         limit: int = 8,
         queue_id: str = "",
+        expected_input: Mapping[str, Any] | None = None,
     ) -> list[Mapping[str, Any]]:
         return self._list_snapshot(
             self._callbacks.claim_runtime_followups(
@@ -125,6 +127,7 @@ class CallbackRuntimeQueueAdapter:
                 owner_id=owner_id,
                 limit=limit,
                 queue_id=queue_id,
+                **({"expected_input": expected_input} if expected_input is not None else {}),
             )
         )
 

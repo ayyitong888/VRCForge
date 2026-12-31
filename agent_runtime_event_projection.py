@@ -307,6 +307,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
         "sessionId": session_id,
         "turnId": turn_id,
         "clientTurnId": _text(payload.get("clientTurnId"), 240),
+        **({"modelReplyCount": payload["modelReplyCount"]} if type(payload.get("modelReplyCount")) is int else {}),
         **{key: bounded for key, limit in (("parentTurnId", 180), ("parentClientTurnId", 240))
            if isinstance(payload.get(key), str) and (bounded := _text(payload[key], limit))},
         **{key: payload[key] for key in ("dispatchStopped", "unityWriteMayHaveExecuted")

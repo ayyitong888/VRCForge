@@ -91,6 +91,8 @@ def build_question_continuation_dispatch(
     continuation["source"] = "question_answered"
     authenticated_answer = str(seed.pop("_authenticatedUserAnswer", "") or "")
     continuation["questionId"] = question_id
+    if not new_turn and seed.get("_pendingQuestionAnswerIds"):
+        continuation["pendingQuestionAnswerIds"] = seed["_pendingQuestionAnswerIds"]
     if authenticated_answer:
         continuation["authenticatedQuestionAnswer"] = {
             "questionId": question_id,

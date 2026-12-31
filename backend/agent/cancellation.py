@@ -130,10 +130,10 @@ def mark_runtime_stop(
 
 
 def cancel_turn_questions_at_pause(questions, sessions, session_id: str, turn_id: str, client_turn_id: str) -> None:
-    """Budget pause is terminal for this turn; settle its waiting questions."""
+    """Close unanswered cards at the budget limit. Saved answers keep their own handoff."""
     try:
         cancelled = questions.cancel_runtime_questions(
-            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, pending_only=True,
         )
     except Exception:
         return

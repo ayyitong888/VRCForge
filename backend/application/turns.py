@@ -198,6 +198,11 @@ class AppTurns:
                 session_id=followup_lane_id,
                 owner_id=f"app:{runtime_request.client_turn_id}",
                 queue_id=runtime_request.followup_queue_id,
+                expected_input={
+                    "runtimeSessionId": runtime_request.session_id, "chatId": runtime_request.chat_id,
+                    "clientTurnId": runtime_request.client_turn_id, "message": runtime_request.message,
+                    "attachments": runtime_request.attachments,
+                },
                 limit=1,
             )
             if not claimed:
@@ -208,12 +213,9 @@ class AppTurns:
             wake_chain = cross_session_wake_chain(queued.get("crossSessionWakeChain"), queued_session_id)
             request_root = str(runtime_request.project_root or runtime_request.project_path or "").strip()
             queued_root = str(queued.get("projectRoot") or "").strip()
-            if (queued.get("clientTurnId") != runtime_request.client_turn_id
-                    or (queued_session_id and queued_session_id != str(runtime_request.session_id or "").strip())
-                    or (queued.get("chatId") and queued["chatId"] != runtime_request.chat_id)
-                    or (wake_chain and (not agent_relay or queued.get("chatId") != runtime_request.chat_id
-                        or queued.get("sessionId") != followup_lane_id
-                        or project_index.normalize_chat_project_key(queued_root) != project_index.normalize_chat_project_key(request_root)))):
+            if wake_chain and (not agent_relay or queued.get("chatId") != runtime_request.chat_id
+                    or queued.get("sessionId") != followup_lane_id
+                    or project_index.normalize_chat_project_key(queued_root) != project_index.normalize_chat_project_key(request_root)):
                 await asyncio.to_thread(
                     self.queue.release_runtime_followup, runtime_request.followup_queue_id,
                     followup_lane_id, followup_claim_token, keep_pending=True,

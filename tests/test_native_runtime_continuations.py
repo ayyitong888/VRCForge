@@ -464,6 +464,56 @@ def test_native_question_answer_continuation_keeps_pending_call_and_matches_answ
     assert results
 
 
+@pytest.mark.parametrize("second_tool,first_text,restart", [
+    ("vrcforge_ask_user", "FIRST_ANSWER", False),
+    ("vrcforge_call_user", "FIRST_ANSWER", True),
+    ("vrcforge_ask_user", "", False),
+])
+def test_native_question_answer_keeps_prior_attachment_across_queued_questions(tmp_path, second_tool, first_text, restart):
+    completed = threading.Event()
+    final = {"role": "assistant", "content": "done"}
+
+    def open_gateway(replies):
+        gateway, model = _write_gateway(tmp_path, replies, [])
+        for name in {"vrcforge_ask_user", second_tool}:
+            gateway.register_tool(name, "When to use: ask. When NOT to use: otherwise.",
+                                  "plan/preview", gateway.continuations.create_runtime_question, effect="session")
+        gateway.turns._runtime_turn_completed = lambda _: completed.set()
+        return gateway, model
+
+    first_call = call("question-1", "vrcforge_ask_user", {"question": "Choose fit?", "blocking": True})
+    first_call["tool_calls"].extend(call("question-2", second_tool, {"question": "Choose color?", "blocking": True})["tool_calls"])
+    gateway, model = open_gateway([first_call, final])
+    _run(gateway, tmp_path)
+    image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII="
+    first = gateway.questions.list(session_id="native-continuation-session")["questions"][0]
+    gateway.questions.answer(first["questionId"], {
+        "sessionId": first["sessionId"], "answer": first_text,
+        "attachments": [{"id": "att", "name": "sleeve.png", "type": "image/png", "payloadKind": "data_url", "dataUrl": image}],
+    })
+    assert completed.wait(5)
+    assert len(model.requests) == 1
+    assert gateway.questions.get_public(first["questionId"])["runtimeContinuationStatus"] == "settled_without_dispatch"
+    if restart:
+        gateway.continuations.shutdown_runtime_continuations(5)
+        gateway, model = open_gateway([final])
+        gateway.questions.reconcile_runtime_continuations()
+    completed.clear()
+    second = gateway.questions.list(session_id=first["sessionId"])["questions"][0]
+    gateway.questions.answer(second["questionId"], {"sessionId": first["sessionId"], "answer": "SECOND_ANSWER"})
+    assert completed.wait(5)
+    gateway.continuations.shutdown_runtime_continuations(5)
+    assert len(model.requests) == (1 if restart else 2)
+    request = json.dumps(model.requests[-1])
+    if first_text:
+        assert request.count(first_text) == 1
+    assert request.count(image) == 1
+    users = [m["content"] for m in model.requests[-1]["messages"] if m.get("role") == "user"]
+    assert image in str(users[-2]) and "SECOND_ANSWER" in str(users[-1])
+    assert all(gateway.questions.get_public(q["questionId"])["runtimeContinuationStatus"] == "delivered"
+               for q in (first, second))
+
+
 def test_old_question_history_drops_unsourced_answers_in_model_projection_only():
     task = {"objective": "fixture", "priorAnswers": [{"answer": "prior answer"}]}
     stored = {"role": "system", "content": NATIVE_RUNTIME_STATE_PREFIX + json.dumps({

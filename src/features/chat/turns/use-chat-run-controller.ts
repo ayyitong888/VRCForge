@@ -302,13 +302,14 @@ export function useChatRunController({
           queueId: turn.queueId,
           sequence: turn.queueSequence,
         };
-        if (savedItem && (savedItem.composerQueued !== true || savedItem.queueStatus !== status
+        if (savedItem && (savedItem.composerQueued !== true || savedItem.queueStatus !== status || savedItem.text !== turn.text
           || savedItem.queueEnvelope?.queueId !== entry.queueId || savedItem.agentMode !== agentMode
           || !sameSubAgentRoute(savedItem.subAgentRoute, subAgentRoute))) {
           updateChat(chat.id, (current) => !followsChatSession(current, runtimeSessionId) ? current : ({
             ...touchChat(current),
             items: current.items.map((item) => item.type === "user" && item.clientTurnId === turn.id
-              ? { ...item, agentMode, subAgentRoute, planMode: turn.planMode, queuedFrom: true, composerQueued: true, queueStatus: status, queueEnvelope }
+              ? { ...item, text: turn.text, attachments, agentMode, subAgentRoute, planMode: turn.planMode,
+                  queuedFrom: true, composerQueued: true, queueStatus: status, queueEnvelope }
               : item),
           }));
         } else if (!savedItem) {
@@ -579,6 +580,15 @@ export function useChatRunController({
         if (result.status === "claimed") return;
         head.queueId = result.queueId;
         head.queueSequence = result.sequence;
+        if (result.status === "paused") {
+          // Recovered an abandoned claim. Keep the receipt so the next explicit
+          // retry dispatches this row instead of repeating queue admission.
+          const saved = owner.items.find(item => item.type === "user" && item.clientTurnId === head.id);
+          markQueuedTurnStatus(head, "paused", {
+            ...(saved?.type === "user" && saved.queueEnvelope), queueId: result.queueId, sequence: result.sequence,
+          });
+          return;
+        }
       }
       dequeueTurn(head);
       markQueuedTurnStatus(head, "queued");
@@ -1482,6 +1492,13 @@ export function useChatRunController({
         updateChat(chatId, (current) => {
           const attachmentPayloads = { ...(current.attachmentPayloads || {}) };
           const storedInputItem = storeInputItem(attachmentPayloads);
+          const items = stripTransientConversationItems(prefix && markBranchWrite ? current.items.filter(item => prefix.has(item.id))
+            : options?.baseItems ?? current.items).filter(
+            (item) => item.id !== inputItem.id && item.id !== turn.goalDelivery?.agentItemId,
+          );
+          // A failed admission must leave the head ahead of later local inputs,
+          // even when none of them has received a server sequence yet.
+          const pending = presentingFollowup ? items.filter(item => item.type === "user" && item.composerQueued) : [];
           return {
             ...touchChat(current),
             sessionId: chatSessionId,
@@ -1489,12 +1506,10 @@ export function useChatRunController({
             titleSource: current.title ? current.titleSource : "auto",
             attachmentPayloads: Object.keys(attachmentPayloads).length ? attachmentPayloads : undefined,
             items: [
-              ...stripTransientConversationItems(prefix && markBranchWrite ? current.items.filter(item => prefix.has(item.id))
-                : options?.baseItems ?? current.items).filter(
-                (item) => item.id !== inputItem.id && item.id !== turn.goalDelivery?.agentItemId,
-              ),
+              ...(pending.length ? items.filter(item => item.type !== "user" || !item.composerQueued) : items),
               storedInputItem,
               streamingItem,
+              ...pending,
             ],
           };
         });

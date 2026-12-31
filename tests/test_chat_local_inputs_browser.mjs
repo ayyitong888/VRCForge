@@ -57,6 +57,7 @@ const bundle = await build({
       const cancelled=${JSON.stringify(cancelled)};
       await recordLocalChatInput(endpoint,{...owner,items:[original,user],attachmentPayloads},user.clientTurnId);
       await stage(owner,queued,original);
+      await stage(owner,{...queued,id:"user-correction",clientTurnId:"correction",text:"A later correction"},original,queued);
       await stage(owner,{...cancelled,queueStatus:"cancelled"},original);
       await stage(${JSON.stringify(wrongOwner)},{...${JSON.stringify(user)},id:"wrong",clientTurnId:"wrong",text:"Do not merge across sessions"},original);
       await stage(${JSON.stringify(newOwner)},{...${JSON.stringify(user)},id:"new-input",clientTurnId:"new-input"});
@@ -149,9 +150,12 @@ try {
   await page.goto(origin);
   await page.waitForFunction(() => window.sessions?.chatStorageReady);
   const restored = await page.evaluate(() => window.sessions.chats);
-  assert.deepEqual(restored[0].items.map(({ id }) => id), ["old", "user-direct", "reply-direct", "user-cancelled", "user-queued"]);
+  assert.deepEqual(restored[0].items.map(({ id }) => id),
+    ["old", "user-direct", "reply-direct", "user-cancelled", "user-queued", "user-correction"],
+    "same-millisecond submissions must retain their chat order across restart");
   assert.equal(restored[0].items.find(({ id }) => id === "user-queued").queueStatus, "delivery_unverified");
-  assert.equal(restored[0].items.find(({ id }) => id === "user-queued").composerQueued, undefined);
+  assert.equal(restored[0].items.find(({ id }) => id === "user-queued").composerQueued, true,
+    "the journal must retain explicit queue ownership before the server issues a queue ID");
   assert.equal(restored[0].items.find(({ id }) => id === "user-cancelled").queueStatus, "cancelled");
   assert.equal(restored[0].items.find(({ id }) => id === "user-cancelled").attachments[0].id, "external-note");
   const localAttachment = restored[0].items.find(({ id }) => id === "user-direct").attachments[0];

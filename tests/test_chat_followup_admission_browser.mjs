@@ -9,6 +9,7 @@ const other={id:'active-other',sessionId:'runtime-other',title:'Other visible ch
 const entry={queueId:'queued-answer',sequence:1,sessionId:'runtime-owner',runtimeSessionId:'runtime-owner',targetClientTurnId:'parent',clientTurnId:'opaque-input',message:'Original full task prompt',status:'claimed'};
 const pending={...entry,sessionId:'opaque-owner',clientTurnId:'input',status:'pending'};
 const restoredUser={...user('input'),queuedFrom:true,composerQueued:true,queueStatus:'delivery_unverified',queueEnvelope:{queueId:pending.queueId,sessionId:owner.sessionId,laneId:owner.id}};
+const restoredAfterReload={...restoredUser,queueEnvelope:{...restoredUser.queueEnvelope,queueId:undefined,sequence:undefined}};
 const nextUser={...user('next'),queuedFrom:true,composerQueued:true,queueStatus:'paused',queueEnvelope:{...restoredUser.queueEnvelope,queueId:'next-queue'}};
 const withNext={...owner,items:[...owner.items,restoredUser,nextUser]};
 const legacyReplay=process.env.VRCFORGE_OLD_LOOP_QUESTION_REPLAY;
@@ -19,10 +20,14 @@ const retired={...oldLoop,sessionId:owner.sessionId,status:'cancelled',blocking:
 const scenarios=[
  ...['timeout','denied','busy'].map(name=>({name,chats:[{...owner,items:[...owner.items,restoredUser]},other],entries:[]})),
  {name:'rejection',chats:[owner,other],entries:[pending]},
+ {name:'paused-reclassification',chats:[{...owner,items:[...owner.items,restoredAfterReload]},other],entries:[{...pending,status:'claimed'}]},
  {name:'unknown',chats:[owner,other],entries:[pending]},
  {name:'model-failed',chats:[owner,other],entries:[{...pending,status:'paused'}]},
  ...['failure-before-reply','failure-after-reply','explicit-cancel'].map(name=>({name,chats:[owner,other],entries:[pending]})),
  {name:'recovered',chats:[{...owner,items:[...owner.items,restoredUser]},other],entries:[]},
+ {name:'local-recovered',chats:[{...owner,items:[...owner.items,
+   {...restoredAfterReload,createdAt:'2026-01-01T00:00:01.000Z'},
+   {...restoredAfterReload,...user('later'),createdAt:'2026-01-01T00:00:02.000Z'}]},other],entries:[]},
  {name:'questions-race',chats:[withNext,other],entries:[]},
  {name:'queue-race',chats:[withNext,other],entries:[]},
  {name:'waiting-child',chats:[owner,other],entries:[pending],questions:[
@@ -53,6 +58,7 @@ export const recordAgentRunQueued=async(_endpoint,payload)=>{
   if(window.fixture.name==='timeout')throw new window.ApiError('Timeout',0,undefined,'runtime_transport_timeout');
   if(window.fixture.name==='denied')return {ok:false,accepted:false,reason:'invalid_attachment'};
   if(window.fixture.name==='busy')return {ok:true,accepted:false,status:'backpressure',reason:'durable_store_unavailable'};
+  if(window.fixture.name==='paused-reclassification')return {ok:true,accepted:true,mode:'followup',queueId:'queued-answer',sequence:1,status:'paused'};
   await holdBoundary('queue-race');
   return {ok:true,accepted:true,mode:'followup',queueId:'queued-answer'};
 };
@@ -128,6 +134,12 @@ try {
  await page.waitForFunction(()=>window.sends.length===2&&window.chats.some(c=>c.items.some(i=>i.type==='agent')));
  assert.equal(await page.evaluate(()=>window.controller.queued.length),0);
  assert.equal(await page.evaluate(()=>window.sends[1].clientTurnId),'input');
+ await page.goto(`http://127.0.0.1:${server.address().port}/?case=paused-reclassification`);
+ await page.waitForFunction(()=>window.controller?.queued[0]?.queueStatus==='delivery_unverified');
+ await page.evaluate(()=>window.controller.resumeQueuedTurns(true));
+ await page.waitForFunction(()=>window.controller?.queued[0]?.queueStatus==='paused');
+ assert.equal(await page.evaluate(()=>window.sends.length),0,'a reclassified claim must not be replayed');
+ assert.equal(await page.evaluate(()=>window.controller.queued[0].text),'Original full task prompt','the queue record remains authoritative over stale chat text');
  await page.goto(`http://127.0.0.1:${server.address().port}/?case=waiting-child`);
  await page.waitForFunction(()=>window.controller?.queued.length===1);
  await page.evaluate(()=>window.controller.resumeQueuedTurns());
@@ -193,6 +205,15 @@ try {
    await page.waitForFunction(()=>window.controller.queued.length===0);
    assert.deepEqual(await presentation(),{queued:0,sent:1,sends});
  }
+ await page.goto(`http://127.0.0.1:${server.address().port}/?case=local-recovered`);
+ await page.waitForFunction(()=>window.controller?.queued[0]?.queueStatus==='delivery_unverified');
+ assert.deepEqual(await page.evaluate(()=>({id:window.controller.queued[0].id,queueId:window.controller.queued[0].queueId,text:window.controller.queued[0].text})),
+   {id:'input',queueId:undefined,text:'input'},'a local journal row keeps its retry identity after reload');
+ await page.evaluate(()=>window.controller.resumeQueuedTurns(true));
+ await page.waitForFunction(()=>window.controller.queued[0]?.queueStatus==='paused');
+ assert.deepEqual(await page.evaluate(()=>window.chats[0].items.filter(i=>i.composerQueued).map(i=>[i.clientTurnId,i.createdAt])),
+   [['input','2026-01-01T00:00:01.000Z'],['later','2026-01-01T00:00:02.000Z']],
+   'rejected admission must not move the head behind a later correction on reload');
  for(const [name,status,failure] of [['timeout','delivery_unverified','timed_out'],['denied','paused','failed'],['busy','waiting_for_resources',null]]) {
    await page.goto(`http://127.0.0.1:${server.address().port}/?case=${name}`);
    await page.waitForFunction(()=>window.controller?.queued[0]?.queueStatus==='delivery_unverified');

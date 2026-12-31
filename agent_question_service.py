@@ -946,6 +946,11 @@ class AgentQuestionService:
             **{str(key): value for key, value in fields.items()},
         })
 
+    @staticmethod
+    def _same_answer_task(row, owner) -> bool:
+        return all(row.get(key) == owner.get(key) for key in (
+            "sessionId", "projectRoot", "originTurnId", "originClientTurnId", "runtimeTaskId"))
+
     def claim_runtime_continuation(self, question_id: str, *, client_turn_id: str = "", continues_parent: bool = False) -> bool:
         """Only an unanswered dispatch claim can cross into the runtime."""
         with _locked(self._persistence.shared_state_lock):
@@ -959,13 +964,17 @@ class AgentQuestionService:
     def settle_answer_dispatch(self, question_id: str, client_turn_id: str, *, handled: bool) -> None:
         """Do not overwrite a newer answer submitted while the previous turn was closing."""
         with _locked(self._persistence.shared_state_lock):
-            current = self._project(include_answered=True).get(question_id, {})
+            rows = self._project(include_answered=True)
+            current = rows.get(question_id, {})
             if (current.get("runtimeContinuationStatus") != "claimed"
                     or current.get("runtimeContinuationClientTurnId") != client_turn_id):
                 return
             if handled:
                 self.record_runtime_continuation(question_id, "delivered",
                     **({} if current.get("runtimeContinuesParent") else {"runtimeQuestionFeedbackPending": False}))
+            elif any(question_id in (q.get("runtimeTaskSeed") or {}).get("_pendingQuestionAnswerIds", ())
+                     for q in rows.values()):
+                self.record_runtime_continuation(question_id, "settled_without_dispatch")
             else:
                 self.record_runtime_continuation(question_id, "interrupted",
                     error="Your answer was saved, but no model response confirmed delivery.")
@@ -987,8 +996,7 @@ class AgentQuestionService:
                         or not row.get("runtimeContinuationClientTurnId") or row.get("runtimeContinuationTurnId")
                         or row.get("kind") != "decision" or row.get("status") != "answered"
                         or (not question_id and row.get("blocking") is not False)
-                        or any(row.get(key) != owner.get(key) for key in (
-                            "sessionId", "projectRoot", "originTurnId", "originClientTurnId", "runtimeTaskId"))
+                        or not self._same_answer_task(row, owner)
                         or (row.get("runtimeTaskSeed") or {}).get("requestedTool") not in {"vrcforge_ask_user", "vrcforge_call_user"}):
                     continue
                 self.record_runtime_continuation(sibling_id, "claimed", runtimeContinuationClientTurnId=client_turn_id,
@@ -1013,7 +1021,8 @@ class AgentQuestionService:
                     return True
         return False
 
-    def cancel_runtime_questions(self, *, session_id: str = "", turn_id: str = "", client_turn_id: str = "") -> list[dict[str, object]]:
+    def cancel_runtime_questions(self, *, session_id: str = "", turn_id: str = "", client_turn_id: str = "",
+                                 pending_only: bool = False) -> list[dict[str, object]]:
         """Persist cancellation and return trusted seeds for the stopped turn."""
         cancelled_seeds: list[dict[str, object]] = []
         with _locked(self._persistence.shared_state_lock):
@@ -1027,7 +1036,7 @@ class AgentQuestionService:
                     continue
                 if client_turn_id and seed.get("clientTurnId") != client_turn_id:
                     continue
-                if question.get("status") == "pending" or question.get("runtimeContinuationStatus") == "queued":
+                if question.get("status") == "pending" or (not pending_only and question.get("runtimeContinuationStatus") == "queued"):
                     self._persistence.append({"event": "question_cancelled", "questionId": question_id, "status": "cancelled", "runtimeContinuationStatus": "interrupted"})
                     cancelled_seeds.append(deepcopy(dict(seed)))
         return cancelled_seeds

@@ -525,6 +525,7 @@ def run_turn_body(
     owned_question_reference = partial(question_reference, task_id=task_loop.task_id)
 
     native_question_answer = None
+    prior_native_answer_inputs = []
     if continuation_source == "question_answered" and (question_id := continuation.get("questionId")):
         answer_record = ensure_dict(continuation.get("authenticatedQuestionAnswer"))
         if input_source.is_human:
@@ -532,9 +533,16 @@ def run_turn_body(
         elif (answer_record.get("sessionId") == session_id and answer_record.get("projectRoot") == project_root
                 and answer_record.get("questionId") == question_id and answer_record.get("answer")):
             native_question_answer = {"id": str(question_id), "text": str(answer_record["answer"])}
+        elif continuation.get("authenticatedQuestionAttachments"):
+            native_question_answer = {"id": str(question_id), "text": "See attached materials."}
         if native_question_answer and not native_binding and not input_source.is_human:
             history.append({"role": "user", "messageId": "question-answer:" + str(question_id),
                             "text": native_question_answer["text"]})
+        if native_binding and native_question_answer:
+            prior_native_answer_inputs = question_tasks.pending_batch_answers(
+                self.questions, continuation.get("pendingQuestionAnswerIds", ()),
+                session_id=session_id, project_root=project_root, task_id=task_loop.task_id,
+            )
     try:
         native_turn = timed_preparation(turn_id, "native_restore", NativeRuntimeTurn,
             self._runtime_session_state,
@@ -548,6 +556,7 @@ def run_turn_body(
                          else str(params.get("message") or "")),
             attachments=attachments,
             question_reference=question_reference, question_answer=native_question_answer,
+            prior_native_answer_inputs=prior_native_answer_inputs,
             input_source=input_source,
             project_context_active=project_context_active,
             late_approval_id=str(continuation.get("approvalId") or "") if approval_continuation else "",
@@ -558,10 +567,10 @@ def run_turn_body(
         raise AgentGatewayError(str(exc), status_code=409) from exc
 
     prior_question_answers = (
-        self.questions.prior_answer_context(
+        [row for row in self.questions.prior_answer_context(
             session_id=session_id, project_root=project_root,
             current_question_id=str(continuation.get("questionId") or ""),
-        )
+        ) if not any(item["id"] == row["questionId"] for item in prior_native_answer_inputs)]
         if continuation.get("source") == "question_answered" else []
     )
 
@@ -983,7 +992,11 @@ def run_turn_body(
             )
         except OSError:
             pass  # Terminal settlement retries using the same confirmed IDs.
-        self._settle_async_question_steers(ids, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id)
+        unrecorded = self._settle_async_question_steers(
+            ids, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
+        )
+        if unrecorded:
+            params["_runtimeFailureProgress"].setdefault("unrecordedAnswers", []).extend(unrecorded)
         try:
             self._runtime_status_changed({
                 **identity, "sessionId": session_id, "turnId": turn_id,
@@ -996,6 +1009,7 @@ def run_turn_body(
         nonlocal reply_received_ms
         reply_received_ms = clock.offset(time.perf_counter())
         task_loop.model_turns_used += 1
+        params["_runtimeFailureProgress"]["modelReplyCount"] = task_loop.model_turns_used
         # A blocking answer may have waited behind an admitted read even
         # without live steers. Commit every sampled native batch. A history
         # failure still surfaces, but cannot turn the input into a new task.

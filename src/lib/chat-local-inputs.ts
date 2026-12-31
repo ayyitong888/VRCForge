@@ -10,6 +10,7 @@ type LocalInput = {
   endpoint: string;
   owner: ChatOwner;
   item: UserItem;
+  itemIndex?: number;
   attachmentPayloads?: ChatThread["attachmentPayloads"];
   newChat: boolean;
 };
@@ -54,8 +55,9 @@ function inputTransaction<T>(
 
 /** Only explicit submissions enter recovery. There is no model dispatch on read. */
 export function recordLocalChatInput(endpoint: string, chat: ChatThread, clientTurnId: string, alreadyStored = false): Promise<void> {
-  const item = chat.items.find((candidate): candidate is UserItem => candidate.type === "user" && candidate.clientTurnId === clientTurnId);
-  if (!item || !chat.sessionId) return Promise.resolve();
+  const itemIndex = chat.items.findIndex(candidate => candidate.type === "user" && candidate.clientTurnId === clientTurnId);
+  const item = chat.items[itemIndex];
+  if (item?.type !== "user" || !chat.sessionId) return Promise.resolve();
   const { id, sessionId, title, titleSource, projectPath, projectType, planMode, agentName, createdAt, updatedAt } = chat;
   const owner: ChatOwner = { id, sessionId, title, titleSource, projectPath, projectType, planMode, agentName, createdAt, updatedAt };
   const attachmentPayloads = Object.fromEntries((item.attachments || []).flatMap(({ payloadHash }) => {
@@ -63,7 +65,7 @@ export function recordLocalChatInput(endpoint: string, chat: ChatThread, clientT
     return payload ? [[payload.payloadHash, payload]] : [];
   }));
   const input: LocalInput = {
-    key: [endpoint, id, sessionId, clientTurnId], endpoint, owner, item,
+    key: [endpoint, id, sessionId, clientTurnId], endpoint, owner, item, itemIndex,
     newChat: !alreadyStored && chat.items.every((candidate) => candidate.id === item.id || candidate.type === "streaming"),
     attachmentPayloads: Object.keys(attachmentPayloads).length ? attachmentPayloads : undefined,
   };
@@ -73,7 +75,7 @@ export function recordLocalChatInput(endpoint: string, chat: ChatThread, clientT
       // A second observation of the same submission can carry a cancellation.
       // Preserve the initial birth marker when its conversation was never saved.
       const original = previous.result as LocalInput | undefined;
-      store.put({ ...input, newChat: original?.newChat || input.newChat });
+      store.put({ ...input, itemIndex: original?.itemIndex ?? itemIndex, newChat: original?.newChat || input.newChat });
     };
   });
 }
@@ -135,7 +137,9 @@ export function restoreLocalChatInputs(
   if (!inputs.length) return chats;
   const byId = new Map(chats.map((chat) => [chat.id, chat]));
   const sessions = new Set(chats.map((chat) => chat.sessionId));
-  const ordered = [...inputs].sort((a, b) => (a.item.createdAt || "").localeCompare(b.item.createdAt || ""));
+  // IndexedDB returns equal-time submissions in key order, not chat order.
+  const ordered = [...inputs].sort((a, b) => (a.item.createdAt || "").localeCompare(b.item.createdAt || "")
+    || (a.itemIndex ?? 0) - (b.itemIndex ?? 0));
   for (const input of ordered) {
     const { owner, item, attachmentPayloads } = input;
     if (deletedChatIds.has(owner.id)) continue;
@@ -154,8 +158,10 @@ export function restoreLocalChatInputs(
       }
       continue;
     }
+    // A local save can precede queue admission. Keep the user's original
+    // queue intent, but only the backend can confirm its receipt and sequence.
     const restored: UserItem = item.queueEnvelope && item.queueStatus !== "cancelled"
-      ? { ...item, composerQueued: undefined, queueStatus: "delivery_unverified",
+      ? { ...item, queueStatus: "delivery_unverified",
           queueEnvelope: { ...item.queueEnvelope, queueId: undefined, sequence: undefined } }
       : item;
     const items = [...chat.items];

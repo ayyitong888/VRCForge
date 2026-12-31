@@ -639,6 +639,7 @@ class SettledTurn:
                 "turnId": self.turn_id,
                 "clientTurnId": self.client_turn_id,
                 "consumedSteerInputIds": consumed_steer_input_ids,
+                "modelReplyCount": task_loop.model_turns_used,
                 "plan": self.top_plan,
                 "timeline": self.timeline,
                 "contextUsage": self.context_usage,

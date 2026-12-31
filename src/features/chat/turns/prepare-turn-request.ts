@@ -58,7 +58,9 @@ export function prepareTurnRequest({
     (item): item is Extract<ConversationItem, { type: "user" }> =>
       item.type === "user" && item.clientTurnId === turn.id,
   ) : undefined;
-  const createdAt = new Date(startedAt).toISOString();
+  // Retrying admission is still the same submission. The run receipt will
+  // supply the actual start time once this input has been admitted.
+  const createdAt = savedFollowupInput?.createdAt || new Date(startedAt).toISOString();
   const inputItem: Extract<ConversationItem, { type: "user" | "system_trigger" }> = turn.goalDelivery
     ? goalRunTrigger({ ...turn.goalDelivery, clientTurnId: turn.id, createdAt }, turn.text)
     : {

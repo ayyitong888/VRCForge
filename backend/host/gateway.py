@@ -745,6 +745,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             ),
             steering=RuntimeSteering(
                 _lock=self._lock, _runtime_followup_queue=self._runtime_followup_queue,
+                _runtime_run_ledger=self._runtime_run_ledger,
                 _runtime_session_state=self._runtime_session_state,
             ),
             cancellation=TurnCancellation(

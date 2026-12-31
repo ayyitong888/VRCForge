@@ -176,6 +176,7 @@ class NativeRuntimeTurn:
         attachments: list[dict[str, Any]] | None = None,
         question_reference: Callable[[str], dict[str, str] | None] | None = None,
         question_answer: dict[str, str] | None = None,
+        prior_native_answer_inputs: list[dict[str, Any]] | None = None,
         replaces_client_turn_id: str = "",
     ) -> None:
         self._state = owner
@@ -343,14 +344,15 @@ class NativeRuntimeTurn:
             if binding != saved_binding:
                 raise ValueError("Provider settings changed. The action result was saved; send a new message to continue with the selected provider.")
             if question_answer:
-                question_id, answer = question_answer["id"], question_answer["text"]
-                if self._queued_calls:
-                    self._native_steers.insert(0, {
-                        "inputId": "question-answer:" + question_id, "message": "",
-                        "authenticatedAnswer": answer, "attachments": attachments or [],
-                    })
+                if self._queued_calls or prior_native_answer_inputs:
+                    for item in [*(prior_native_answer_inputs or []), {**question_answer, "attachments": attachments}]:
+                        self._native_steers.append({
+                            "inputId": "question-answer:" + item["id"], "questionId": item["id"], "message": "",
+                            "authenticatedAnswer": item["text"] or "See attached materials.",
+                            "attachments": item.get("attachments") or [],
+                        })
                 else:
-                    self._append_question_answer(question_id, answer, attachments)
+                    self._append_question_answer(question_answer["id"], question_answer["text"], attachments)
         else:
             started = state.begin_native_turn(
                 session_id,
@@ -949,6 +951,10 @@ class NativeRuntimeTurn:
         """Attach the current validated native snapshot to an approval seed."""
         from dataclasses import asdict
         seed["_outputTruncation"] = asdict(self.output_truncation)
+        # An intervening blocking call can park the batch before the next sample.
+        # The question journal already owns the answers and their attachments.
+        if pending := [item["questionId"] for item in self._native_steers if item.get("questionId")]:
+            seed["_pendingQuestionAnswerIds"] = pending
         if self._binding:
             snapshot = self._state.native_conversation(
                 self._session_id,

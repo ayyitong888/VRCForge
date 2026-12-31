@@ -10,6 +10,33 @@ from backend.common.values import ensure_dict
 from credential_redaction import redact_credential_text
 
 
+def answer_dispatch_ready(questions: AgentQuestionService, question_id: str, inflight: set[str]) -> bool:
+    """The earliest journaled answer owns the next request, regardless of worker wake order."""
+    rows = questions._project(include_answered=True)
+    owner = rows.get(question_id, {})
+    for earlier_id, row in rows.items():
+        if earlier_id == question_id:
+            break
+        if (row.get("runtimeContinuationStatus") in {"queued", "claimed"}
+                and (earlier_id in inflight or not row.get("runtimeContinuationClientTurnId"))
+                and questions._same_answer_task(row, owner)):
+            return False
+    return True
+
+
+def pending_batch_answers(questions: AgentQuestionService, ids, *, session_id, project_root, task_id):
+    """Restore only answers explicitly carried by the next call in this native batch."""
+    inputs = []
+    for question_id in ids:
+        row = questions._find_question(question_id)
+        if (not row or row.get("sessionId") != session_id or row.get("projectRoot") != project_root
+                or row.get("runtimeTaskId") != task_id or row.get("status") != "answered"):
+            raise AgentQuestionServiceError("The saved answer does not belong to this task.", status_code=409)
+        inputs.append({"id": question_id, "text": questions._sanitize_answer_for_model(str(row.get("answer") or "")),
+                       "attachments": row.get("attachments") or []})
+    return inputs
+
+
 def pending_question_context(questions: AgentQuestionService, session_id: str, project_root: str) -> dict:
     if not session_id:
         return {}

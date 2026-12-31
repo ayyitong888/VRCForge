@@ -1,4 +1,5 @@
 import type { AgentRuntimeFollowup } from "../../../lib/api/agent-runtime";
+import { resolveAttachmentPayloadReferences } from "../../../lib/attachment-payloads";
 import { steerConsumptionOwner, type ChatAttachment, type ChatThread, type ConversationItem } from "../../../lib/chat-types";
 import { normalizeSubAgentRoute, resolveAgentMode } from "../../../lib/agent-mode";
 import { isAgentRelayInput, isRelayReplay, relayAttribution } from "../../../lib/chat-relay-presentation";
@@ -34,10 +35,17 @@ export function restoreRuntimeFollowup(entry: AgentRuntimeFollowup, chat: ChatTh
   // Wait for its attributed row before restoring it into the local UI.
   if (isAgentRelayInput(entry.clientTurnId) && !(savedItem && (savedItem.deliveryMode === "trigger_turn"
     || isRelayReplay(entry.clientTurnId)))) return;
-  const attachments = savedItem?.attachments || (entry.attachments || []) as ChatAttachment[];
-  const unresolvedAttachment = attachments.some((attachment) => (
-    !savedItem && attachment.payloadKind !== "vault_file"
-  ));
+  // Queue metadata owns the selection and order. Inline bodies only live in
+  // the chat vault, which can assign a reference after the original enqueue.
+  const attachments = (entry.attachments as ChatAttachment[] | undefined)?.map(ref => {
+    const local = savedItem?.attachments?.find(item => item.id === ref.id);
+    return local && (!ref.payloadHash || ref.payloadHash === local.payloadHash)
+      ? { ...local, ...ref } : ref;
+  }) ?? savedItem?.attachments ?? [];
+  const unresolvedAttachment = resolveAttachmentPayloadReferences(attachments, chat.attachmentPayloads)
+    .some((resolved, index) => (attachments[index].payloadKind === "data_url" && !resolved.dataUrl)
+      || (attachments[index].payloadKind === "text" && typeof resolved.text !== "string")
+      || (!savedItem && attachments[index].payloadKind !== "vault_file"));
   const pending = entry.status === "pending";
   // A server-side pending row cannot undo a local Stop with an unconfirmed cancellation.
   const status: QueuedTurn["queueStatus"] = staleBranch || (pending && existingTurn?.queueStatus === "paused") ? "paused" : pending
@@ -56,7 +64,7 @@ export function restoreRuntimeFollowup(entry: AgentRuntimeFollowup, chat: ChatTh
     planMode: agentMode === "plan",
     unityCaptureRequested: savedItem?.unityCaptureRequested,
     id: entry.clientTurnId,
-    text: savedItem?.text || entry.message || "",
+    text: entry.message ?? savedItem?.text ?? "",
     relayAttribution: savedItem && relayAttribution(savedItem),
     attachments,
     provider: entry.provider || "",

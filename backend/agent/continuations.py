@@ -14,6 +14,7 @@ from backend.tools.contracts import AgentGatewayError
 from agent_subagent_runtime import child_report_sources
 from agent_shell_service import summarize_shell_result as summarize_owned_shell_result
 from backend.tasks.goals import AgentGoalService
+from backend.tasks.questions import answer_dispatch_ready
 from agent_question_service import AgentQuestionService
 from backend.tasks.progress import AgentProgressDomain
 from desktop_computer_use_service import DesktopComputerUseService
@@ -237,7 +238,8 @@ class RuntimeContinuations:
                 with self._runtime_continuation_condition:
                     self._runtime_continuation_condition.wait_for(lambda: (
                         not self.turns._runtime_continuation_accepting
-                        or self.turns.question_slot_available(session_id)
+                        or (self.turns.question_slot_available(session_id)
+                            and answer_dispatch_ready(self.questions, stable_id, self._question_continuations_inflight))
                         or (self.questions.get_public(stable_id) or {}).get("runtimeContinuationStatus") in {"cancelled", "delivered", "interrupted"}
                     ))
                     if not self.turns._runtime_continuation_accepting:
@@ -266,6 +268,9 @@ class RuntimeContinuations:
                     raise AgentGatewayError("The Question has no resumable task context.", status_code=409)
                 handled, result = question_dispatch_result(result, task_seed, new_turn=new_turn, local_pause=bool(pause))
                 self.questions.settle_answer_dispatch(stable_id, client_turn_id, handled=handled)
+                if handled and not new_turn and not pause:
+                    for earlier in task_seed.get("_pendingQuestionAnswerIds", ()):
+                        self.turns.confirm_question_delivery(earlier)
                 self.turns.publish_question_update(stable_id)
                 try:
                     self.turns._runtime_turn_completed(result)
@@ -409,11 +414,14 @@ class RuntimeContinuations:
                 if existing.get("status") in {"pending", "paused"}:
                     self._runtime_followup_queue.cancel(queue_id=existing["queueId"], session_id=lane)
                 return self._settle_saved_question_answer(question_id)
-            if not self._question_origin_active(seed):
-                return None
-            if self._runtime_run_ledger.read_terminal_continuation(
-                session_id=session_id, client_turn_id=origin, turn_id=turn_id,
-            ):
+            receipt = self._runtime_run_ledger.read_terminal_continuation(
+                session_id=session_id, client_turn_id=origin, turn_id=turn_id, include_parked=True,
+            ) if turn_id and origin else None
+            if receipt and input_id in receipt.get("consumedSteerInputIds", ()):
+                # The exact receiving turn can outlive a failed question-journal append.
+                self.turns.confirm_question_delivery(question_id)
+                return {"ok": True, "status": "delivered", "questionId": question_id}
+            if receipt or not self._question_origin_active(seed):
                 return None
             result = self._runtime_session_state.submit_steer(
                 session_id=session_id, chat_id=str(seed.get("parentChatId") or ""), target_client_turn_id=origin,

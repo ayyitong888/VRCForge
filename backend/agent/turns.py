@@ -363,6 +363,7 @@ class TurnEngine:
                     "turn_id": failed_turn["id"],
                     "turnId": failed_turn["id"],
                     "clientTurnId": failed_turn["clientTurnId"],
+                    "modelReplyCount": progress.get("modelReplyCount", 0),
                     "status": "failed",
                     "observe": {},
                     "plan": failed_turn["plan"],
@@ -385,6 +386,8 @@ class TurnEngine:
                     response_payload["consumedSteerInputIds"] = continuation_event["consumedSteerInputIds"]
                 try:
                     self._runtime_session_state.append_turn(session_id, now=now, updated_at=now, turn=failed_turn)
+                    if owned_params.get("_followupQueueId") and settlement.unconfirmed_followup(response_payload):
+                        self._runtime_session_state.discard_cancelled_turn(session_id, failed_turn["id"])
                 except Exception:  # Recording failure must preserve the original HTTP error.
                     pass
                 try:
@@ -393,6 +396,7 @@ class TurnEngine:
                         "event": "runtime_turn_completed", "status": "failed", "agent": agent_name,
                         "sessionId": session_id, "turnId": failed_turn["id"],
                         "clientTurnId": failed_turn["clientTurnId"], "error": failure,
+                        "modelReplyCount": response_payload["modelReplyCount"],
                         "messageSummary": summarize_text(str(owned_params.get("message") or "")),
                         "steps": failed_turn["steps"], "timeline": failed_turn["timeline"],
                         **({"continuationEvent": continuation_event} if continuation_event else {}),
@@ -443,6 +447,11 @@ class TurnEngine:
             ):
                 self._desktop.release_browser_turn()
             resolved_turn_id = str(owned_params.get("_resolvedRuntimeTurnId") or "")
+            if unrecorded := progress.get("unrecordedAnswers"):
+                # The terminal run also carries these confirmed IDs for restart recovery.
+                self._settle_async_question_steers(
+                    unrecorded, session_id=resolved_session_id, client_turn_id=resolved_client_turn_id, turn_id=resolved_turn_id,
+                )
             persisted_steers: list[dict[str, Any]] = []
 
             def finalize_steers() -> None:
@@ -532,6 +541,7 @@ class TurnEngine:
                 }
                 failed_response = {
                     "ok": False,
+                    "modelReplyCount": progress.get("modelReplyCount", 0),
                     "session_id": resolved_session_id,
                     "sessionId": resolved_session_id,
                     "turn_id": str(owned_params.get("_resolvedRuntimeTurnId") or ""),
@@ -810,17 +820,23 @@ class TurnEngine:
             self._restored_frames[key] = (question, images)
         return images
 
+    def confirm_question_delivery(self, question_id: str, **fields: Any) -> None:
+        self.questions.record_runtime_continuation(question_id, "delivered", answerDeliveryConfirmed=True, **fields)
+        self.publish_question_update(question_id)
+
     def _settle_async_question_steers(
         self, input_ids: list[str], *, session_id: str, client_turn_id: str, turn_id: str = "", **fields: Any,
-    ) -> None:
-        """Mark a live answer delivered only when the original turn consumes it."""
+    ) -> list[str]:
+        """Return only confirmed answers whose question receipt could not be written."""
+        unrecorded = []
         for input_id in input_ids:
             question = steering.question_input_owner(
                 input_id, self.questions._project, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
             )
             if question:
                 question_id = str(question["questionId"])
-                self.questions.record_runtime_continuation(
-                    question_id, "delivered", answerDeliveryConfirmed=True, **fields,
-                )
-                self.publish_question_update(question_id)
+                try:
+                    self.confirm_question_delivery(question_id, **fields)
+                except OSError:
+                    unrecorded.append(input_id)
+        return unrecorded

@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from backend.context import attachments as runtime_attachments
+from backend.agent.settlement import unconfirmed_followup
+from backend.sessions.runs import AgentRuntimeRunLedger
 from backend.common.values import ensure_list
 from agent_runtime_session_state import AgentRuntimeSessionState
 from backend.sessions.queue import (
@@ -57,6 +59,37 @@ class RuntimeSteering:
     _lock: threading.RLock
     _runtime_followup_queue: AgentRuntimeFollowupQueue
     _runtime_session_state: AgentRuntimeSessionState
+    _runtime_run_ledger: AgentRuntimeRunLedger
+
+    def __post_init__(self) -> None:
+        # No desktop request survives a process restart. Resolve its lease from
+        # the exact saved receipt before the UI can restore the lane.
+        for row in self._runtime_followup_queue.list(include_terminal=False):
+            if self._desktop_claim(row):
+                self._settle_claim(row, restarting=True)
+
+    @staticmethod
+    def _desktop_claim(row: Mapping[str, Any]) -> bool:
+        return (row["status"] == "claimed" and row.get("claimOwner") == ("app:" + row["clientTurnId"])[:180]
+                and not row["clientTurnId"].startswith(AGENT_RELAY_INPUT_PREFIX))
+
+    def _settle_claim(self, row: Mapping[str, Any], *, restarting: bool = False) -> bool:
+        key = {"session_id": row.get("runtimeSessionId") or row["sessionId"], "client_turn_id": row["clientTurnId"]}
+        try:
+            receipt = self._runtime_session_state.final_response(**key)
+            if receipt["status"] == "running":
+                return False
+            response = receipt.get("response") or self._runtime_run_ledger.read_terminal_continuation(
+                **key, include_parked=True,
+            )
+            retryable = not response or unconfirmed_followup(response)
+            if retryable and not restarting:
+                return False  # A prior failed attempt does not release an in-process retry.
+            settle = self.release_runtime_followup if retryable else self.ack_runtime_followup
+            return settle(row["queueId"], row["sessionId"], row["claimToken"])
+        except OSError:
+            # Keep the claim intact. A failed receipt read/write cannot authorize replay.
+            return False
 
     @contextmanager
     def child_input_boundary(self):
@@ -156,11 +189,16 @@ class RuntimeSteering:
                 envelope=self._runtime_followup_envelope(params),
             )
 
-    def claim_runtime_followups(self, *, session_id: str = "", owner_id: str = "", limit: int = 8, queue_id: str = "") -> list[dict[str, Any]]:
+    def claim_runtime_followups(self, *, session_id: str = "", owner_id: str = "", limit: int = 8,
+                                queue_id: str = "", expected_input: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         if not session_id:
             return []
         with self._lock:
             for item in self._runtime_followup_queue.list(session_id=session_id, include_terminal=False):
+                if self._desktop_claim(item) and not self._is_question_followup(item):
+                    if not self._settle_claim(item):
+                        return []
+                    continue
                 if not self._is_question_followup(item):
                     continue
                 if item["status"] == "claimed":
@@ -174,7 +212,9 @@ class RuntimeSteering:
                 self._runtime_followup_queue.cancel(
                     queue_id=item["queueId"], session_id=session_id, claim_token=str(item.get("claimToken") or ""),
                 )
-            return self._runtime_followup_queue.claim(session_id=session_id, owner_id=owner_id, limit=limit, queue_id=queue_id)
+            return self._runtime_followup_queue.claim(
+                session_id=session_id, owner_id=owner_id, limit=limit, queue_id=queue_id, expected_input=expected_input,
+            )
 
     @staticmethod
     def _is_question_followup(item: Mapping[str, Any]) -> bool:
