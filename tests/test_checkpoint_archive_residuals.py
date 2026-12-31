@@ -44,10 +44,9 @@ def _chat(owner, base):
 def _prepare(base):
     owner = _open(base)
     owner.stop_archive_maintenance()
-    config = owner._ports.ensure_config()
-    config.checkpoint_archive_dir = str(base / "custom")
-    config.checkpoint_archive_max_size_mb = 1
-    owner._ports.save_config(config)
+    with owner._ports.edit_config() as config:
+        config.checkpoint_archive_dir = str(base / "custom")
+        config.checkpoint_archive_max_size_mb = 1
     source = base / "project" / NAME
     source.parent.mkdir(parents=True)
     source.write_bytes(Random(11).randbytes(1_200_000))
@@ -208,9 +207,8 @@ def test_preserve_external_and_unknown_files_in_usage_delete_and_prune(tmp_path,
 @pytest.mark.parametrize("limit", [0, 4096])
 def test_startup_without_quota_pressure(tmp_path, limit):
     owner = _prepare(tmp_path)
-    config = owner._ports.ensure_config()
-    config.checkpoint_archive_max_size_mb = limit
-    owner._ports.save_config(config)
+    with owner._ports.edit_config() as config:
+        config.checkpoint_archive_max_size_mb = limit
     keep = Path(_capture(owner, tmp_path, "ckpt_keep")["archivePath"])
     foreign = keep.parent.parent / "other" / keep.name
     foreign.parent.mkdir()

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import secrets
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,14 @@ class ExternalConfigStore:
             if changed:
                 self.save_config(config)
             return config
+
+    @contextmanager
+    def edit_config(self) -> Iterator[AgentGatewayConfig]:
+        """Keep a settings edit from overwriting a concurrent permission change."""
+        with self._lock:
+            config = self.ensure_config()
+            yield config
+            self.save_config(config)
 
     def save_config(self, config: AgentGatewayConfig) -> None:
         with self._lock:

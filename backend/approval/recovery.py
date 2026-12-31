@@ -182,7 +182,7 @@ class CheckpointRecoveryPorts:
     user_constraints_path: Callable[[], Path]
     skills: CheckpointSkillsPort
     ensure_config: Callable[[], AgentGatewayConfig]
-    save_config: Callable[[AgentGatewayConfig], None]
+    edit_config: Callable[[], AbstractContextManager[AgentGatewayConfig]]
     append_audit: Callable[[dict[str, Any]], None]
     recent_audit_logs: Callable[..., list[dict[str, Any]]]
     ensure_jsonl_append_boundary_locked: Callable[[Path], None]

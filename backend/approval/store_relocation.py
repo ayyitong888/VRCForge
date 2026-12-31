@@ -128,7 +128,7 @@ def _retire(owner, root, path, identity, digest, *, reservation=False):
 
 
 def reconcile(owner, verified=None):
-    """Use the persisted directory even if save_config raised after its atomic replace."""
+    """Use the persisted directory even if the config write raised after its atomic replace."""
     marker = intent_path(owner)
     if not marker.exists():
         return 0
@@ -194,6 +194,8 @@ def reconcile(owner, verified=None):
 
 def relocate(owner, target_directory):
     ports = owner._ports
+    # Load the current store override before resolving the source. Only edit
+    # the latest settings after copying, so an intervening permission change survives.
     config = ports.ensure_config()
     raw = normalize_checkpoint_archive_dir(target_directory)
     if not raw:
@@ -204,8 +206,8 @@ def relocate(owner, target_directory):
     result = dict(ok=True, schema="vrcforge.checkpoint_archive_relocate.v1", directory=str(new),
                   copiedCount=0, rewrittenCount=0, removedOldCount=0)
     if new == old:
-        config.checkpoint_archive_dir = str(new)
-        ports.save_config(config)
+        with ports.edit_config() as config:
+            config.checkpoint_archive_dir = str(new)
         result["unchanged"] = True
     else:
         if old in new.parents or new in old.parents:
@@ -233,9 +235,9 @@ def relocate(owner, target_directory):
             atomic_write_durable_json(intent_path(owner), intent)
             verified = _copy(owner, intent)
             rewritten = owner._rewrite_checkpoint_archive_paths({p: new / p.relative_to(old) for p in archives})
-            config.checkpoint_archive_dir = str(new)
             _stop(owner)
-            ports.save_config(config)
+            with ports.edit_config() as config:
+                config.checkpoint_archive_dir = str(new)
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
             ports.append_audit(dict(event="checkpoint_archive_relocate_copy_failed", path=str(new), error=str(exc)))
             removed = reconcile(owner)

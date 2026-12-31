@@ -1,11 +1,54 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
+from backend.application.external_agent import ExternalAgentConnections
+from backend.external.connectors import ExternalConnectors
 from backend.tools.contracts import AgentGatewayError
 from backend.host.gateway import AgentGateway
 from backend.approval.review import review_auto_approval
 from tests.external_mcp_approval_support import review_external_proposal
+
+
+@pytest.mark.parametrize(("initial", "selected"), [("auto", "roslyn_full_auto"), ("roslyn_full_auto", "approval")])
+def test_gateway_settings_do_not_undo_a_concurrent_permission_choice(tmp_path, monkeypatch, initial, selected):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    permissions = gateway.approval_transactions
+    permissions.update_permission_state(initial)
+    store = gateway.external_config
+    connections = ExternalAgentConnections(
+        ExternalConnectors(store, gateway.skills), None, gateway.checkpoint_recovery, gateway.audit, None,
+    )
+    monkeypatch.setattr(connections, "external_agent_status_sync", lambda: {})
+    read, resume = Event(), Event()
+    load = store.ensure_config
+
+    def pause_after_read():
+        config = load()
+        read.set()
+        assert resume.wait(5)
+        return config
+
+    monkeypatch.setattr(store, "ensure_config", pause_after_read)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        update = worker.submit(connections.update_external_agent_gateway_sync, {"autoCheckpointsEnabled": False})
+        try:
+            assert read.wait(5)
+            # Complete the permission change in the gap, if the gateway left one.
+            if gateway._lock.acquire(blocking=False):
+                gateway._lock.release()
+            else:
+                resume.set()
+            saved = permissions.update_permission_state(selected)["permission"]
+        finally:
+            resume.set()
+        update.result(timeout=5)
+
+    persisted = load()
+    assert persisted.execution_mode == saved["executionMode"] == selected
+    assert persisted.auto_checkpoints_enabled is False
 
 
 @pytest.mark.parametrize(("mode", "risk"), [

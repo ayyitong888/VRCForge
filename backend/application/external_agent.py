@@ -438,23 +438,22 @@ class ExternalAgentConnections:
         }
 
     def update_external_agent_gateway_sync(self, params: dict[str, Any]) -> dict[str, Any]:
-        config = self.connectors.config.ensure_config()
-        if params.get("enabled") is not None:
-            config.enabled = bool(params.get("enabled"))
         checkpoint_limit = params.get("checkpointArchiveMaxSizeMb", params.get("checkpoint_archive_max_size_mb"))
         auto_checkpoints_enabled = params.get("autoCheckpointsEnabled")
-        if type(auto_checkpoints_enabled) is bool:
-            config.auto_checkpoints_enabled = auto_checkpoints_enabled
+        with self.connectors.config.edit_config() as config:
+            if params.get("enabled") is not None:
+                config.enabled = bool(params.get("enabled"))
+            if type(auto_checkpoints_enabled) is bool:
+                config.auto_checkpoints_enabled = auto_checkpoints_enabled
+            if checkpoint_limit is not None:
+                config.checkpoint_archive_max_size_mb = normalize_checkpoint_archive_max_size_mb(checkpoint_limit)
+            if params.get("revokeToken") is True or params.get("revoke_token") is True:
+                config.token = secrets.token_urlsafe(32)
+                config.approval_token = secrets.token_urlsafe(32)
+                rotated_at = datetime.now(timezone.utc).isoformat()
+                config.token_created_at = config.token_created_at or rotated_at
+                config.token_rotated_at = rotated_at
         prune_summary: dict[str, Any] | None = None
-        if checkpoint_limit is not None:
-            config.checkpoint_archive_max_size_mb = normalize_checkpoint_archive_max_size_mb(checkpoint_limit)
-        if params.get("revokeToken") is True or params.get("revoke_token") is True:
-            config.token = secrets.token_urlsafe(32)
-            config.approval_token = secrets.token_urlsafe(32)
-            rotated_at = datetime.now(timezone.utc).isoformat()
-            config.token_created_at = config.token_created_at or rotated_at
-            config.token_rotated_at = rotated_at
-        self.connectors.config.save_config(config)
         if checkpoint_limit is not None:
             prune_summary = self.checkpoint_recovery.prune_checkpoint_archives(config.checkpoint_archive_max_size_mb)
 

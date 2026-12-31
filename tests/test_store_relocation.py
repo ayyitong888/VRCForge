@@ -28,10 +28,9 @@ def _open(base):
 
 def _prepare(base, limit=4096):
     owner = _open(base)
-    settings = owner._ports.ensure_config()
-    settings.checkpoint_archive_dir = str(base / "custom")
-    settings.checkpoint_archive_max_size_mb = limit
-    owner._ports.save_config(settings)
+    with owner._ports.edit_config() as settings:
+        settings.checkpoint_archive_dir = str(base / "custom")
+        settings.checkpoint_archive_max_size_mb = limit
     owner.stop_archive_maintenance()
     project = base / "project"
     (project / "Assets").mkdir(parents=True)
@@ -166,6 +165,24 @@ def test_restart_uses_committed_directory_before_prune_and_can_retry(tmp_path, c
     assert owner._restore_archive_checkpoint(source)["ok"]
     assert target.read_bytes() == ORIGINAL
     print(cut, "listed twice, previewed, restored and read back", len(ORIGINAL), "bytes")
+
+
+def test_archive_move_preserves_permission_revoked_during_copy(tmp_path, monkeypatch):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    gateway.approval_transactions.update_permission_state("roslyn_full_auto")
+    copy = store_relocation._copy
+
+    def copy_and_revoke(owner, intent):
+        result = copy(owner, intent)
+        gateway.approval_transactions.update_permission_state("approval")
+        return result
+
+    monkeypatch.setattr(store_relocation, "_copy", copy_and_revoke)
+    target = tmp_path / "dest"
+    assert gateway.checkpoint_recovery.relocate_checkpoint_archives(str(target))["ok"]
+    persisted = gateway.external_config.ensure_config()
+    assert Path(persisted.checkpoint_archive_dir) == target
+    assert persisted.execution_mode == "approval"
 
 
 @pytest.mark.parametrize("committed", [False, True])

@@ -412,7 +412,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                     user_skills_dir=lambda: self.skills.user_skills_dir,
                 ),
                 ensure_config=self.external_config.ensure_config,
-                save_config=self.external_config.save_config,
+                edit_config=self.external_config.edit_config,
                 append_audit=self.audit.append,
                 recent_audit_logs=self.audit.recent_audit_logs,
                 ensure_jsonl_append_boundary_locked=self.journal.ensure_append_boundary,
