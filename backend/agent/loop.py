@@ -786,6 +786,7 @@ def run_turn_body(
             polling=polling,
             diagnostic_fields=diagnostic_fields,
         )
+        knowledge_cursor.signal = tool_loop_progress.signal
         if action == "remind":
             loop_reminder_pending = "tool_loop_repeated"
             return None
@@ -916,6 +917,9 @@ def run_turn_body(
         if items:
             tool_loop_progress.reset()
             loop_reminder_pending = ""
+            knowledge_cursor.settle_guidance(steps, interrupted=True)
+            knowledge_cursor.signal = ""
+            knowledge_cursor.level = 0
             human = any(classify_steer(str(item.get("inputId") or "")).is_human
                         or item.get("authenticatedAnswer") for item in items)
             if human:
@@ -2079,6 +2083,7 @@ def run_turn_body(
             visual_validation_failed = decision.visual_failure is not None
             if visual_validation_failed:
                 progress = visual_correction_progress.record(step_payload.get("result"))
+                knowledge_cursor.signal = "settled"
                 if progress == "invalid":
                     last_plan = completion_gate_plan(plan, decision.visual_failure) or plan
                     break
@@ -2230,7 +2235,7 @@ def run_turn_body(
         resumed_approval_id=resumed_approval_id if continuation_context else "",
     )
     todos = self.progress.scoped_todos(session_id, project_root) if project_context_active and not is_child else ()
-    return result.record(
+    payload = result.record(
         assignment_objective=assignment_objective if todo_gate_hooks.assignment_work(task_loop.task_id, todos) else "",
         state=self._runtime_session_state, runs=self._runtime_run_ledger, audit=self.audit,
         memory_access=self.memory_access, params=params, task_loop=task_loop,
@@ -2239,3 +2244,7 @@ def run_turn_body(
         child_read_only=child_read_only, usage_reconciliation=usage_reconciliation,
         cancellation_reason=stop.reason,
     )
+    if knowledge_cursor.exposures and self.review_guidance:
+        knowledge_cursor.settle_guidance(steps, interrupted=bool(stop.reason))
+        self.review_guidance(session_id, turn_id, project_root, knowledge_cursor.exposures)
+    return payload

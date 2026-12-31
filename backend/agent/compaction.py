@@ -51,21 +51,15 @@ def retain_handoff_job_receipt(step, observation, arguments, session_id, find_wr
 
 
 class TurnCompactor:
-    def __init__(self, turn, prepare_model, *, goal, memory_access, checkpoint_recovery,
+    def __init__(self, turn, prepare_model, *, goal, checkpoint_recovery,
                  approval_transactions, runtime_runs):
         self._goal = goal
-        self._memory_access = memory_access
         self._checkpoint_recovery = checkpoint_recovery
         self._approval_transactions = approval_transactions
         self._runtime_runs = runtime_runs
         self._turn = turn
         self._prepare_model = prepare_model
         self.summary = RuntimePlannerCompactor()
-
-    def admit_project_memory(self, project_root: str, result: Mapping[str, Any]) -> None:
-        self._memory_access.admit_verified_project_memory(
-            project_root, result.get("memoryCandidates", ()), result.get("_memoryEvidence", ()),
-        )
 
     def compact(self, history, metadata):
         config = self._turn.current_config()
@@ -99,8 +93,7 @@ class TurnCompactor:
                 and ensure_dict(row.get("taskContext")).get("sessionId") == session_id)
         return self.summary.compact(
             history, metadata, config=config, model=self._prepare_model(), deadline=deadline,
-            capture_project_memory=bool(session_id and project_root and metadata.get("_projectMemoryAllowed")
-                                        and self._memory_access.preferences()["crossSessionEnabled"]),
+            capture_project_memory=False,
             project_root=project_root if native_narrative and session_id else "",
             pending_writes=pending_writes, recovery_warning=recovery_warning,
             live_handles=live_handles if "_liveCallIds" in metadata else None,
@@ -136,8 +129,6 @@ def _complete(proposal, compactor, native_turn=None):
                         # Refit locally against the latest scope within the same compaction budget.
                         if not replacement.refreshable or native_turn.cancelled() or time.monotonic() >= deadline:
                             raise
-                if result.get("memoryCandidates") and callable(admit := getattr(compactor, "admit_project_memory", None)):
-                    admit(replacement.project_root, result)
             except Exception as exc:
                 proposal.throw(exc)
             else:

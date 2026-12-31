@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from backend.common import atomic_io
-from agent_memory_store import AgentMemoryStore, MAX_MEMORY_JSONL_LINE_BYTES
+from agent_memory_store import AgentMemoryStore, MemorySourceConflictError, MAX_MEMORY_JSONL_LINE_BYTES
 
 
 def _store(tmp_path: Path, log_path: Path | None = None) -> AgentMemoryStore:
@@ -28,6 +28,59 @@ def _event(memory_id: str, **values: object) -> bytes:
         **values,
     }
     return json.dumps(payload, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def test_stated_project_experience_promotion_checks_exact_version_and_preserves_lineage(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    project = str(tmp_path / "project")
+    source = store.create({"scope": "project", "projectRoot": project, "kind": "experience",
+                           "text": "After the import, inspect the saved clip's final key."})
+    copied = store.promote_stated_memory(source["memoryId"], source["updatedAt"], source["text"], project_root=project)
+    assert copied["scope"] == "user" and copied["kind"] == "experience" and copied["source"] == "stated"
+    assert copied["text"] == source["text"]
+    assert copied["derivedFrom"] == {"memoryId": source["memoryId"], "updatedAt": source["updatedAt"]}
+    assert store.promote_stated_memory(source["memoryId"], source["updatedAt"], source["text"], project_root=project)["memoryId"] == copied["memoryId"]
+    with pytest.raises(MemorySourceConflictError, match="changed"):
+        store.promote_stated_memory(source["memoryId"], "stale-version", source["text"], project_root=project)
+    workflow = store.create({"scope": "project", "projectRoot": project, "kind": "workflow", "text": "Check the scene."})
+    with pytest.raises(PermissionError, match="explicitly stated project experience"):
+        store.promote_stated_memory(workflow["memoryId"], workflow["updatedAt"], workflow["text"], project_root=project)
+    with pytest.raises(ValueError, match="preferences, wording, or explicit experience"):
+        store.create({"scope": "project", "projectRoot": project, "kind": "fact", "text": "Avatar prefab path."})
+
+
+def test_default_indexes_isolate_project_user_and_promoted_experience_scopes(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    project = str(tmp_path / "project")
+    other = str(tmp_path / "other")
+    stated = store.create({"scope": "project", "projectRoot": project, "kind": "preference", "text": "Use this project's naming."})
+    global_preference = store.create({"scope": "user", "kind": "preference", "text": "Prefer short replies."})
+    experience = store.create({"scope": "project", "projectRoot": project, "kind": "experience", "text": "The old rig requires a rest-pose check."})
+    promoted = store.promote_stated_memory(experience["memoryId"], experience["updatedAt"], experience["text"], project_root=project)
+
+    project_rows = store.list(project_root=project, default_context_only=True)
+    assert {row["memoryId"] for row in project_rows} == {stated["memoryId"], experience["memoryId"], promoted["memoryId"]}
+    assert {row["memoryId"] for row in store.list(project_root=other, default_context_only=True)} == {promoted["memoryId"]}
+    assert {row["memoryId"] for row in store.list(default_context_only=True)} == {global_preference["memoryId"], promoted["memoryId"]}
+
+
+@pytest.mark.parametrize("source", ["assistant", "dreaming", "scan"])
+def test_untrusted_sources_cannot_enter_stated_memory(tmp_path: Path, source: str) -> None:
+    store = _store(tmp_path)
+    with pytest.raises(ValueError, match="trusted user-stated"):
+        store.create({"scope": "user", "kind": "preference", "text": "Use compact replies.", "source": source})
+    with pytest.raises(ValueError, match="preferences, wording, or explicit experience"):
+        store.create({"scope": "user", "kind": "fact", "text": "A user profile fact."})
+
+
+def test_stated_wording_keeps_its_lines_and_never_saves_a_truncated_rule(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    wording = "默认用中文。\n例外时，保留英文原句。"
+    saved = store.create({"scope": "user", "text": wording})
+    assert store.get(saved["memoryId"])["text"] == wording
+    with pytest.raises(ValueError, match="size limit"):
+        store.create({"scope": "user", "text": "A" * 2000 + "除非用户明确要求。"})
+    assert store.list_active() == [saved]
 
 
 def test_projection_streams_large_log_and_preserves_early_active_fields(tmp_path: Path) -> None:

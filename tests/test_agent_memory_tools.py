@@ -27,6 +27,7 @@ def test_internal_memory_catalog_has_read_and_execution_only_writes():
         planning = {tool.runtime_name: tool for tool in catalog.read("planning", project_context_active=project).visible_tools}
         execution = {tool.runtime_name: tool for tool in catalog.read("execution", project_context_active=project).visible_tools}
         assert "vrcforge_list_memory" in planning
+        assert "vrcforge_read_memory" in planning
         for name in ("vrcforge_remember_memory", "vrcforge_delete_memory"):
             assert name not in planning
             assert execution[name].write is True
@@ -54,12 +55,17 @@ def test_explicit_remember_is_durable_idempotent_and_delete_reconciles(memory_to
         saved = tools.remember({"text": "请用中文回复"})
         repeated = tools.remember({"text": "请用中文回复"})
         assert tools.list({})["count"] == 1
+        assert tools.list({})["memories"][0] == {"memoryId": saved["memoryId"], "scope": "user",
+                                                   "kind": "preference", "source": "stated",
+                                                   "preview": "请用中文回复", "truncated": False}
+        assert tools.read({"memoryId": saved["memoryId"]})["memory"]["text"] == "请用中文回复"
     assert repeated["memoryId"] == saved["memoryId"]
     assert repeated["alreadyExisted"] is True
     assert saved["verification"]["state"] == "passed"
     assert saved["readback"] == {"memoryId": saved["memoryId"], "present": True, "scope": "user"}
     assert repeated["changed"] is False and repeated["readback"] == saved["readback"]
     assert gateway.memory.store.get(saved["memoryId"])["text"] == "请用中文回复"
+    assert gateway.memory.store.get(saved["memoryId"])["source"] == "stated"
     with bind_memory_tool_context("", "忘记这条记忆", ("忘记这条记忆",)):
         deleted = tools.delete({"memoryId": saved["memoryId"]})
     assert deleted["memoryId"] == saved["memoryId"]
@@ -67,6 +73,63 @@ def test_explicit_remember_is_durable_idempotent_and_delete_reconciles(memory_to
     assert deleted["readback"] == {"memoryId": saved["memoryId"], "present": False, "scope": "user"}
     assert gateway.memory.store.get(saved["memoryId"]) is None
     reconciled.assert_called_once_with([saved["memoryId"]])
+
+
+def test_project_memory_tools_read_only_same_project_and_promoted_experiences(memory_tools, tmp_path):
+    gateway, tools, _ = memory_tools
+    source_project = str(tmp_path / "source")
+    active_project = str(tmp_path / "active")
+    project_entry = gateway.memory_access.create({"scope": "project", "projectRoot": source_project,
+                                                  "kind": "preference", "text": "Only in source."})["memory"]
+    experience = gateway.memory_access.create({"scope": "project", "projectRoot": source_project,
+                                                "kind": "experience", "text": "Reuse this explicit lesson."})["memory"]
+    promoted = gateway.memory.store.promote_stated_memory(experience["memoryId"], experience["updatedAt"],
+                                                          experience["text"], project_root=source_project)
+    gateway.memory_access.create({"scope": "user", "kind": "preference", "text": "Global preference."})
+
+    with bind_memory_tool_context(active_project, "忘掉这条记忆", ("忘掉这条记忆",)):
+        listed = tools.list({})["memories"]
+        assert {row["memoryId"] for row in listed} == {promoted["memoryId"]}
+        assert tools.read({"memoryId": promoted["memoryId"]})["memory"]["text"] == promoted["text"]
+        with pytest.raises(ValueError):
+            tools.read({"memoryId": project_entry["memoryId"]})
+        with pytest.raises(PermissionError):
+            tools.delete({"memoryId": promoted["memoryId"]})
+
+
+@pytest.mark.parametrize("source,kind", [("assistant", "preference"), ("verified_project_receipt", "project_fact")])
+def test_memory_read_by_known_id_cannot_bypass_index_admission(memory_tools, tmp_path, source, kind):
+    from agent_memory_store import AGENT_MEMORY_SCHEMA
+
+    gateway, tools, _ = memory_tools
+    store = gateway.memory.store
+    root = str(tmp_path)
+    row = {"schema": AGENT_MEMORY_SCHEMA, "scope": "project", "projectRoot": root,
+           "event": "memory_created", "status": "active", "createdAt": "2026-01-01T00:00:00+00:00",
+           "memoryId": "mem_project_0123456789abcdef01234567", "source": source, "kind": kind,
+           "text": "Legacy project observation."}
+    store._append_jsonl(store.log_path, row)
+    with bind_memory_tool_context(root, "Read my preferences.", ()):
+        assert tools.list({})["memories"] == []
+        with pytest.raises(ValueError, match="current scope"):
+            tools.read({"memoryId": row["memoryId"]})
+    assert store.get(row["memoryId"])["text"] == row["text"]
+    request = "Remember: " + row["text"]
+    with bind_memory_tool_context(root, request, (request,)):
+        saved = tools.remember({"text": row["text"]})
+        assert saved["memoryId"] != row["memoryId"]
+        assert tools.read({"memoryId": saved["memoryId"]})["memory"]["source"] == "stated"
+
+
+def test_stated_memory_cannot_drop_a_negation_or_a_condition_from_the_quote(memory_tools):
+    gateway, tools, _ = memory_tools
+    request = "记住：我不喜欢蓝色，只有演出服例外。"
+    with bind_memory_tool_context("", request, (request,)):
+        with pytest.raises(PermissionError, match="exact user-provided"):
+            tools.remember({"text": "喜欢蓝色"})
+        assert not gateway.memory.list()["memories"]
+        saved = tools.remember({"text": "我不喜欢蓝色，只有演出服例外。"})
+        assert tools.read({"memoryId": saved["memoryId"]})["memory"]["text"] == "我不喜欢蓝色，只有演出服例外。"
 
 
 @pytest.mark.parametrize("scope", ["user", "project"])
@@ -86,6 +149,8 @@ def test_memory_list_can_find_an_older_entry_without_crossing_scope(memory_tools
         limited = tools.list({"query": "different", "limit": 2})
     with bind_memory_tool_context(root, f"Remember: {text}", (text,)):
         repeated = tools.remember({"text": text})
+        with pytest.raises(ValueError, match="not available"):
+            tools.read({"memoryId": gateway.memory_access.create({"scope": "project", "projectRoot": other_root, "text": text})["memory"]["memoryId"]})
     assert page["truncated"] is True
     assert match["count"] == 1 and match["truncated"] is False, match
     assert match["memories"][0]["memoryId"] == target["memoryId"]
@@ -243,7 +308,14 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(tmp_path
         # Saving the chat restores the complete turn before memory capture reads it.
         monkeypatch.setattr(project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
         monkeypatch.setattr(project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
-        monkeypatch.setattr(history, "_runtime_history", gateway.runtime_runs)
+        monkeypatch.setattr(history, "_runtime_history", history.RuntimeHistoryReads(
+            cancelled_inputs=gateway.turns.cancelled_inputs,
+            read_chat_turn=gateway.runtime_runs.read_chat_turn,
+            read_terminal_continuation=gateway.runtime_runs.read_terminal_continuation,
+            read_approval_step=gateway.runtime_runs.read_approval_step,
+            get_runtime_session=gateway.continuations.get_runtime_session,
+            native_recovery_index=gateway.runtime_sessions.native_recovery_index,
+        ))
         _, (saved, _), _ = transcripts.commit_single_chat(SingleChatTranscriptRequest(
             chatId=chat["id"], projectPath=project_root, chat=chat))
         chats = [saved]

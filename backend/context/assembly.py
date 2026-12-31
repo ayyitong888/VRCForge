@@ -237,11 +237,7 @@ def complete_model_information(
         fields.append("toolBlockReceipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
         return "; ".join([*fields, *causal_fields])
     if tool_name in MEMORY_TOOL_NAMES and isinstance(result, dict):
-        receipt = {key: result[key] for key in ("ok", "status", "memoryId", "scope", "count", "truncated", "alreadyExisted", "verification") if key in result}
-        if isinstance(result.get("memories"), list):
-            receipt["memories"] = context_instructions._memory_rows(result["memories"]) if result.get("ok") is True else []
-            receipt["omittedItems"] = len(result["memories"]) - len(receipt["memories"])
-            receipt["continuation"] = result.get("continuation", "")
+        receipt = context_instructions.memory_tool_receipt(step)
         fields.append("memoryReceipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
         return "; ".join([*fields, *causal_fields])
     if (

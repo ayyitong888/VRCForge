@@ -112,7 +112,6 @@ class TurnPlannerPort(Protocol):
 
 class TurnMemoryPort(Protocol):
     def preferences(self) -> dict[str, bool]: ...
-    def admit_verified_project_memory(self, project_root: str, candidates, evidence) -> None: ...
 
 
 @dataclass(kw_only=True)
@@ -157,6 +156,7 @@ class TurnEngine:
     steering: RuntimeSteering
     cancellation: TurnCancellation
     publish_question_update: Callable[[str], None]
+    review_guidance: Callable | None = None
     _runtime_planner: TurnPlannerPort | None = None
     vision_analyze_fn: Callable | None = None
     read_background_task: Callable[..., dict[str, Any]] | None = None
@@ -692,7 +692,7 @@ class TurnEngine:
         except (OSError, ValueError, RuntimeError) as exc:
             result["sources"] = sources
             result["diagnostics"] = [{"stage": "current_sources", "status": "unknown", "message": type(exc).__name__}]
-        return result, blocker or previous_blocker
+        return result, blocker
 
     def runtime_observe(self, session_id: str | None = None, project_root: str = "", *, goal_rows=None) -> dict[str, Any]:
         config = self.external_config.ensure_config()
@@ -708,7 +708,6 @@ class TurnEngine:
             self.memory.list(
                 limit=12,
                 project_root=project_root,
-                scope="user",
                 default_context_only=True,
             ).get("memories", [])
             if memory_preferences["crossSessionEnabled"]

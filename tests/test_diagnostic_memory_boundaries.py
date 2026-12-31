@@ -1,20 +1,23 @@
 """History stays readable, but cannot become current evidence on its own."""
 import json
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from agent_native_history_store import NativeHistoryStore
+from agent_memory_store import AGENT_MEMORY_SCHEMA
 from agent_runtime_session_state import (
     AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation,
 )
 from backend.context.instructions import project_provider_history
 from backend.context.knowledge import KnowledgeContext, SkillSelection
 from backend.reflection import scheduler
+from automatic_memory_pipeline import AutomaticMemoryPipeline
 from diagnostic_dreaming import method_cases
 from memory_consolidation import MemoryConsolidationService
-from memory_consolidation_sources import project_scope_key
+from memory_consolidation_sources import MemoryScope, admit_memory_source, project_scope_key
 
 
 def _case(name, resolution="resolved", *, status="done", **evidence):
@@ -66,28 +69,39 @@ def test_method_candidates_require_resolved_observed_cases():
     assert len(cases) == 1
 
 
-def test_method_commit_cannot_promote_ineligible_prepared_sources(tmp_path, monkeypatch):
+def test_diagnostic_records_remain_available_for_explicit_lookup_but_never_enter_memory_index(tmp_path):
     service = MemoryConsolidationService(tmp_path)
-    monkeypatch.setattr(service, "diagnostic_dreaming_enabled", lambda config=None: True)
     root = str(tmp_path)
     scope = project_scope_key(root)
     rows = [_case("first"), _case("second")]
     for row in rows:
-        service.accepted_store.upsert_diagnostic_experience(root, {**row, "scopeKey": scope})
-    prepared = service.prepare_diagnostic_dreaming(root)
-    assert prepared["prepared"]
-    # A plan already queued when the eligibility policy changed can still have
-    # a current revision. Commit must validate the actual source observations.
-    original = service.accepted_store.list_diagnostic_records
-    def records(*args, **kwargs):
-        first, second = original(*args, **kwargs)
-        return [first, {**second, "resolution": "unresolved"}]
-    monkeypatch.setattr(service.accepted_store, "list_diagnostic_records", records)
-    result = service.commit_dreaming(prepared, {"reviewed": True, "methods": [
-        {"cases": ["case1", "case2"], "condition": "interpolation",
-         "check": "Inspect the midpoint", "distinguishingObservation": "Compare both endpoints"}]})
-    assert result["methodCount"] == 0 and result["reason"] == "source_changed"
-    assert not original(root, kind="diagnostic_method")
+        service.accepted_store._append_jsonl(service.accepted_store.log_path, {
+            **row, "schema": AGENT_MEMORY_SCHEMA, "source": "investigation_review",
+            "scopeKey": scope, "scope": "project", "projectRoot": root, "text": row["observation"],
+            "status": "active", "event": "memory_created",
+        })
+    assert len(service.accepted_store.list_diagnostic_records(root, kind="diagnostic_experience")) == 2
+    assert service.accepted_store.list(project_root=root, default_context_only=True) == []
+
+
+def test_automatic_pipeline_never_reads_or_writes_diagnostic_records(tmp_path):
+    root = str(tmp_path)
+    scope = MemoryScope("project", project_scope_key(root), root)
+    chat = admit_memory_source({"sourceType": "project_chat", "sourceId": "chat-one", "sourceRevision": "r1",
+        "projectRoot": root, "status": "completed", "text": json.dumps([{"role": "user", "text": "Keep this context."}])},
+        scope=scope)
+    assert chat is not None
+    investigation = replace(chat, source_type="investigation_record", source_id="case-one", producer="internal")
+
+    pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
+    complete = {"project_chat", "internal", "external"}
+    plan = pipeline.prepare(scope, [chat, investigation], complete)
+    staged = pipeline.generate(plan, lambda payload: {"summary": payload["input"]["evidence"]}, lambda: True)
+    committed = pipeline.commit(staged, [chat, investigation], complete)
+
+    assert committed["changed"] is True
+    assert [item["sourceId"] for item in pipeline.read(scope)["sources"]] == ["chat-one"]
+    assert "case-one" not in pipeline.path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("persist", [False, True])

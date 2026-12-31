@@ -9,6 +9,7 @@ from automatic_memory_pipeline import AutomaticMemoryPipeline
 from backend.common.values import ensure_dict, summarize_text, utc_now_iso
 from backend.external.config import normalize_execution_mode
 from backend.memory.instructions import serialize_user_constraints
+from backend.memory import memory_index_item
 from backend.skills.catalog import summarize_skill_registry
 from memory_consolidation_sources import MemoryScope, project_scope_key
 
@@ -19,23 +20,21 @@ def automatic_memory_overview(audit_dir, project_root, memory_preferences):
         pipeline = AutomaticMemoryPipeline(
             audit_dir / "memory-review" / "automatic-memory.json"
         )
-        user_memory = pipeline.read(MemoryScope("user", "user"))
-        project_memory = pipeline.read(
-            MemoryScope("project", project_scope_key(project_root, require_existing=False), project_root)
-        ) if project_root else {}
         # Project conversation prose is source-owned. The only project
         # context here is a locator for an explicit conversation read.
-        sources = project_memory if project_root else user_memory
+        scope = (MemoryScope("project", project_scope_key(project_root, require_existing=False), project_root)
+                 if project_root else MemoryScope("user", "user"))
+        sources = pipeline.read(scope)
         selected_ids = None if project_root else sources.get("sourceIds")
         chat_ids = list(dict.fromkeys(
             item["chatId"] for item in sources.get("sources", []) if item.get("chatId")
             and (selected_ids is None or item.get("sourceId") in selected_ids)
         ))
-        user_summary = user_memory.get("summary") or ""
+        user_summary = "" if project_root else sources.get("summary", "")
         automatic_memory = {
             "summary": f"User derived summary:\n{user_summary}" if user_summary else "",
             "items": [{"memoryId": "summary:user", "scope": "user", "source": "automatic_summary",
-                       "text": user_summary, "sourceChatIds": chat_ids if not project_root else []}] if user_summary else [],
+                       "text": user_summary, "sourceChatIds": chat_ids}] if user_summary else [],
             "sources": [{"chatId": chat_id} for chat_id in chat_ids],
         }
     return automatic_memory
@@ -107,18 +106,7 @@ def runtime_overview(*, session_id, project_root, config, user_constraints, sess
         },
         "memory": {
             "count": len(memories),
-            "items": [
-                {
-                    "memoryId": memory.get("memoryId"),
-                    "scope": memory.get("scope"),
-                    "kind": memory.get("kind"),
-                    "source": memory.get("source"),
-                    "text": memory.get("text"),
-                    "projectRoot": memory.get("projectRoot"),
-                    **{key: memory[key] for key in ("evidenceType", "receiptId") if key in memory},
-                }
-                for memory in memories[:12]
-            ],
+            "items": [memory_index_item(memory) for memory in memories[:12]],
         },
         "automaticMemory": automatic_memory,
         "session": {

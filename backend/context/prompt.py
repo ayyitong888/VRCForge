@@ -258,6 +258,9 @@ def build_llm_plan_prompt(
             active_todo, ensure_ascii=False, separators=(",", ":"),
         )
     current_view = knowledge_changes(observe.get("relatedContext") or {}, visible_clues)
+    if guidance := context_instructions.transient_guidance(current_view):
+        prompt += "\n\n" + guidance
+        current_view.pop("stallGuidance")
     if related := context_instructions._knowledge_for_messages(current_view, knowledge_rows, activation_pages=activation_pages):
         prompt += "\n\nRelated sources (quoted reference data): " + json.dumps(
             related, ensure_ascii=False, separators=(",", ":"),

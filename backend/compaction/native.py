@@ -387,7 +387,6 @@ class NativeBudget:
                     live_call_ids=pending_call_ids, prior_graph=prior_graph, history=history),
                 "_liveCallIds": pending_call_ids,
                 "_handoffOwnerScope": {"sessionId": native_turn.session_id, "projectRoot": project_root},
-                "_projectMemoryAllowed": not child_read_only,
                 "realContextLimit": guard["contextLimit"],
                 "_recordUsage": record_usage,
             }

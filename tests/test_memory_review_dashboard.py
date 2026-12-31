@@ -2256,15 +2256,16 @@ def test_background_project_scope_follows_current_active_project_not_saved_scope
     assert env.host.configured_background_scope() is None
 
 
-def test_diagnostic_dreaming_defers_during_unfinished_work_without_calling_provider(
+def test_project_memory_deduplication_defers_during_unfinished_work_without_calling_provider(
     memory_review_dashboard: DashboardMemoryReviewHarness, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = memory_review_dashboard
     project = str(env.project.resolve())
     env.configure("bounded_background", scope="project", project_root=project)
-    monkeypatch.setattr(env.host.service, "due_dreaming", lambda: {"due": False})
-    monkeypatch.setattr(env.host.service, "prepare_diagnostic_dreaming",
-                        lambda root: {"prepared": True, "projectRoot": root, "workType": "diagnostic_method"})
+    for i in range(5):
+        env.host.service.accepted_store.create({
+            "scope": "project", "projectRoot": project, "text": f"Preference {i}.",
+        })
     inspected = []
 
     def pending(root):
@@ -2354,20 +2355,22 @@ def test_dreaming_rechecks_the_same_memory_batch_before_any_merge(
     other_root.mkdir()
     memories = [
         service.accepted_store.create({
-            "scope": "project" if index in {4, 5, 7} else "user",
-            "projectRoot": str(project_root) if index in {4, 5} else str(other_root) if index == 7 else "",
+            "scope": "project" if index >= 8 else "user",
+            "projectRoot": str(project_root) if index == 8 else str(other_root) if index == 9 else "",
             "kind": kind,
             "text": text,
         })
         for index, (kind, text) in enumerate((
             ("preference", "Keep status updates compact."),
             ("preference", "Status updates should stay compact."),
-            ("fact", "The project uses Unity 2022.3."),
-            ("fact", "The preferred editor language is English."),
-            ("fact", "Status reports include validation results."),
-            ("fact", "Include validation results in status reports."),
-            ("fact", "The release branch is main."),
+            ("preference", "I prefer the Unity editor in Japanese."),
+            ("preference", "The preferred editor language is English."),
+            ("workflow", "Status reports include validation results."),
+            ("workflow", "Include validation results in status reports."),
+            ("preference", "Use my short branch names."),
             ("preference", "Use concise release notes."),
+            ("preference", "Use English for the first project."),
+            ("preference", "Use Japanese for the second project."),
         ))
     ]
     ids = [str(memory["memoryId"]) for memory in memories]
@@ -2376,11 +2379,15 @@ def test_dreaming_rechecks_the_same_memory_batch_before_any_merge(
         prepared = service.prepare_dreaming()
         service.review_store.set_dreaming_proposal({
             "proposalId": prepared["runId"],
-            "snapshotDigest": service._dreaming_snapshot_digest(service.accepted_store.list_active()),
+            "snapshotDigest": service._dreaming_snapshot_digest(service.accepted_store.list(scope="user")),
             "scope": "user", "projectRoot": "", "createdAt": memories[0]["createdAt"],
             "duplicateGroups": [{"keepId": ids[2], "removeIds": [ids[3]]}],
         }, expected_revision=prepared["revision"])
         assert service.dreaming_proposal() is not None
+        assert not asyncio.run(env.host.schedule_due_background(lambda: ""))
+        assert service.dreaming_proposal()["proposalId"] == prepared["runId"]
+        assert not env.provider_calls
+        return
 
     def dreaming_provider(
         _settings: Settings,
@@ -2389,7 +2396,7 @@ def test_dreaming_rechecks_the_same_memory_batch_before_any_merge(
     ) -> dict[str, Any]:
         # Both paid passes receive the same complete bounded Memory batch, and
         # no deletion is allowed while either pass is still inspecting it.
-        assert {str(item["memoryId"]) for item in payload["memories"]} == active_before
+        assert {str(item["memoryId"]) for item in payload["memories"]} == set(ids[:8])
         assert {
             str(item["memoryId"])
             for item in service.accepted_store.list_active()
@@ -2407,7 +2414,7 @@ def test_dreaming_rechecks_the_same_memory_batch_before_any_merge(
             {"keepId": ids[2], "removeIds": [ids[3]]},
         ]
         if scenario == "unrelated_change":
-            service.accepted_store.delete(ids[7])
+            service.accepted_store.delete(ids[9])
         elif scenario == "target_change":
             service.accepted_store.delete(ids[4])
         # The review removes the false positive and adds a missed duplicate.
@@ -2434,21 +2441,25 @@ def test_dreaming_rechecks_the_same_memory_batch_before_any_merge(
         "vrcforge.memory_dreaming_plan_request.v1",
         "vrcforge.memory_dreaming_review_request.v1",
     ]
-    assert env.host.snapshot()["dreamingProposal"] is None
     active_after = {
         str(memory["memoryId"])
         for memory in service.accepted_store.list_active()
     }
     if scenario == "target_change":
+        assert env.host.snapshot()["dreamingProposal"] is None
         assert result["reason"] == "failed"
         assert result["deduplicatedCount"] == 0
         assert active_after == active_before - {ids[4]}
     else:
-        assert result["reason"] == "completed"
-        assert result["deduplicatedCount"] == 2
+        assert result["reason"] == "proposed"
+        assert result["deduplicatedCount"] == 0
+        assert active_after == (active_before - {ids[9]} if scenario == "unrelated_change" else active_before)
+        proposal = env.host.snapshot()["dreamingProposal"]
+        asyncio.run(env.host.decide_dreaming(proposal["proposalId"], "accept", expected_revision=proposal["revision"]))
+        active_after = {item["memoryId"] for item in service.accepted_store.list_active()}
         removed = {ids[1], ids[5]}
         if scenario == "unrelated_change":
-            removed.add(ids[7])
+            removed.add(ids[9])
         assert active_after == active_before - removed
 
 
@@ -2511,6 +2522,36 @@ def test_disabling_memory_cancels_dreaming_before_second_provider_pass(
     assert phases == ["organize"]
     assert env.host.service.dreaming_proposal() is None
     assert len(env.host.service.accepted_store.list_active()) == 5
+
+
+def test_project_experience_requires_exact_desktop_confirmation_before_global_use(memory_review_dashboard):
+    env = memory_review_dashboard
+    store = env.host.service.accepted_store
+    project = str(env.project)
+    source = store.create({"scope": "project", "kind": "experience", "projectRoot": project,
+                           "text": "静态换装回跳时，我会先对照原作者的时间轴。"})
+    path = "/api/app/agent/memory/review"
+    response = env.client.get(path, params={"scope": "project", "projectRoot": project})
+    assert response.status_code == 200, response.text
+    candidate, = response.json()["crossProjectExperiences"]
+    assert candidate["memoryId"] == source["memoryId"] and candidate["targetScope"] == "user"
+    assert "crossProjectExperiences" not in env.client.get(
+        path, params={"scope": "project", "projectRoot": str(env.other_project)},
+    ).json()
+    endpoint = f"{path}/candidates/{candidate['candidateId']}"
+    data = {"projectRoot": project, "editedText": source["text"]}
+    assert env.client.post(endpoint + "/accept", json=data).status_code == 400
+    commit = endpoint + "/" + candidate["action"]
+    assert env.client.post(commit, json={**data, "projectRoot": str(env.unauthorized_project)}).status_code == 400
+    assert env.client.post(commit, json={**data, "projectRoot": str(env.other_project)}).status_code == 404
+    assert env.client.post(commit, json={**data, "editedText": "Model rewrite."}).status_code == 409
+    assert store.list(scope="user") == []
+    saved = env.client.post(commit, json=data)
+    assert saved.status_code == 200, saved.text
+    copied, = store.list(scope="user")
+    assert saved.json()["memoryId"] == copied["memoryId"]
+    assert copied["derivedFrom"]["memoryId"] == source["memoryId"] and copied["text"] == source["text"]
+    assert store.get(source["memoryId"]) == source
 
 
 @pytest.mark.parametrize("action", ["accept", "reject"])
@@ -2589,7 +2630,7 @@ def test_background_schedule_can_be_cancelled_while_blocker_is_running(
     host = env.host
     assert host is not None
     env.configure("bounded_background", scope="user")
-    monkeypatch.setattr(host.service, "due_dreaming", lambda: {"due": dreaming_due})
+    monkeypatch.setattr(host.service, "due_dreaming", lambda **_: {"due": dreaming_due})
 
     async def scenario() -> None:
         loop = asyncio.get_running_loop()

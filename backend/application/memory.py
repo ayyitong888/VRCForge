@@ -38,15 +38,6 @@ class MemoryAccess:
     def create(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.memory.create(params, preferences=self.preferences())
 
-    def admit_verified_project_memory(self, project_root: str, candidates, evidence) -> None:
-        if not project_root or not candidates or not self.preferences()["crossSessionEnabled"]:
-            return
-        try:
-            self.memory.store.admit_project_memories(project_root, candidates, evidence)
-        except (OSError, ValueError):
-            # The task or compaction is already durable. Memory is optional.
-            pass
-
 
 def capture_automatic_memory_after_chat_storage(
     groups: list[tuple[MemoryScope, str, list[dict[str, Any]]]],

@@ -4353,7 +4353,7 @@ class DashboardServerTests(unittest.TestCase):
         with TestClient(composition.app) as client:
             first = client.post(
                 "/api/app/agent/memory",
-                json={"scope": "project", "kind": "style", "text": "Prefer soft lilToon outlines.", "projectRoot": "ProjectA"},
+                json={"scope": "project", "kind": "preference", "text": "Prefer soft lilToon outlines.", "projectRoot": "ProjectA"},
             )
             second = client.post(
                 "/api/app/agent/memory",
@@ -4369,9 +4369,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(listed.status_code, 200)
-        self.assertGreaterEqual(listed.json()["count"], 2)
+        self.assertEqual([row["text"] for row in listed.json()["memories"]], ["Prefer soft lilToon outlines."])
         self.assertEqual(deleted.status_code, 200)
-        self.assertTrue(all(item["memoryId"] != memory_id for item in after_delete.json()["memories"]))
+        self.assertEqual(after_delete.json()["count"], 0)
         self.assertEqual(cleared.status_code, 200)
         self.assertGreaterEqual(cleared.json()["cleared"], 1)
         self.assertEqual(after_clear.json()["count"], 0)
@@ -4380,7 +4380,7 @@ class DashboardServerTests(unittest.TestCase):
         with TestClient(composition.app) as client:
             missing_project = client.post(
                 "/api/app/agent/memory",
-                json={"scope": "project", "kind": "style", "text": "Project-specific preference."},
+                json={"scope": "project", "kind": "preference", "text": "Project-specific preference."},
             )
             user_memory = client.post(
                 "/api/app/agent/memory",
@@ -4409,30 +4409,32 @@ class DashboardServerTests(unittest.TestCase):
             gateway = AgentGateway(root / "config.json", root / "audit")
             project_a = str(root / "ProjectA")
             project_b = str(root / "ProjectB")
-            gateway.memory_access.create({"scope": "project", "text": "Project A memory.", "projectRoot": project_a})
-            gateway.memory_access.create({"scope": "project", "text": "Project B memory.", "projectRoot": project_b})
+            gateway.memory_access.create({"scope": "project", "kind": "workflow", "text": "Project A memory.", "projectRoot": project_a})
+            gateway.memory_access.create({"scope": "project", "kind": "workflow", "text": "Project B memory.", "projectRoot": project_b})
             gateway.memory_access.create({"scope": "user", "text": "User memory."})
 
             cleared = gateway.memory.clear({"scope": "project", "projectRoot": project_a})
             project_a_after = gateway.memory.list(project_root=project_a, limit=10)
             project_b_after = gateway.memory.list(project_root=project_b, limit=10)
+            user_after = gateway.memory.list(limit=10)
 
         self.assertEqual(cleared["cleared"], 1)
-        self.assertEqual({item["text"] for item in project_a_after["memories"]}, {"User memory."})
+        self.assertEqual(project_a_after["memories"], [])
         self.assertEqual(
             {item["text"] for item in project_b_after["memories"]},
-            {"Project B memory.", "User memory."},
+            {"Project B memory."},
         )
+        self.assertEqual({item["text"] for item in user_after["memories"]}, {"User memory."})
 
     def test_agent_memory_no_project_list_only_returns_user_scope(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
             gateway.memory_access.create(
-                {"scope": "project", "kind": "note", "text": "Project A private memory.", "projectRoot": str(root / "ProjectA")}
+                {"scope": "project", "kind": "workflow", "text": "Project A private memory.", "projectRoot": str(root / "ProjectA")}
             )
             gateway.memory_access.create(
-                {"scope": "project", "kind": "note", "text": "Project B private memory.", "projectRoot": str(root / "ProjectB")}
+                {"scope": "project", "kind": "experience", "text": "Project B private memory.", "projectRoot": str(root / "ProjectB")}
             )
             gateway.memory_access.create({"scope": "user", "kind": "preference", "text": "User-wide memory."})
 
@@ -4442,7 +4444,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual([item["text"] for item in no_project["memories"]], ["User-wide memory."])
         self.assertEqual(
             {item["text"] for item in project_a["memories"]},
-            {"Project A private memory.", "User-wide memory."},
+            {"Project A private memory."},
         )
 
     def test_memory_preferences_gate_durable_create_and_runtime_injection(self) -> None:
@@ -8846,28 +8848,36 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("DO_NOT_SEND_STDOUT_FIELD", prompt)
 
     def test_agent_runtime_prompt_filters_project_memory_by_project_root(self) -> None:
-        from context_compaction import project_memory_evidence
-
+        gateway = composition.AGENT_GATEWAY
         captured: list[str] = []
+        created_ids: list[str] = []
+        temp_root = tempfile.TemporaryDirectory()
+        project_a = str(Path(temp_root.name) / "ProjectA")
+        project_b = str(Path(temp_root.name) / "ProjectB")
+        Path(project_a).mkdir()
+        Path(project_b).mkdir()
         try:
-            composition.AGENT_GATEWAY.memory_access.create(
-                {"scope": "project", "kind": "style", "text": "ProjectA private memory", "projectRoot": "ProjectA"}
+            project_a_private = gateway.memory_access.create({
+                "scope": "project", "kind": "workflow", "text": "ProjectA private workflow",
+                "projectRoot": project_a,
+            })["memory"]
+            project_a_experience = gateway.memory_access.create({
+                "scope": "project", "kind": "experience", "text": "ProjectA stated experience",
+                "projectRoot": project_a,
+            })["memory"]
+            project_b_memory = gateway.memory_access.create({
+                "scope": "project", "kind": "experience", "text": "ProjectB stated experience",
+                "projectRoot": project_b,
+            })["memory"]
+            global_memory = gateway.memory_access.create({
+                "scope": "user", "kind": "preference", "text": "Global user preference",
+            })["memory"]
+            created_ids.extend(row["memoryId"] for row in (project_a_private, project_a_experience, project_b_memory, global_memory))
+            promoted = gateway.memory.store.promote_stated_memory(
+                project_a_experience["memoryId"], project_a_experience["updatedAt"],
+                project_a_experience["text"], project_root=project_a,
             )
-            composition.AGENT_GATEWAY.memory_access.create(
-                {"scope": "project", "kind": "style", "text": "ProjectB private memory", "projectRoot": "ProjectB"}
-            )
-            composition.AGENT_GATEWAY.memory_access.create(
-                {"scope": "user", "kind": "preference", "text": "Global user memory"}
-            )
-            for project in ("ProjectA", "ProjectB"):
-                evidence = project_memory_evidence([{
-                    "tool": "vrcforge_get_asset_info", "receiptId": project,
-                    "outcome": {"status": "ok"},
-                    "result": {"ok": True, "assetPath": f"Assets/{project}.prefab", "isPrefab": True},
-                }])
-                composition.AGENT_GATEWAY.memory.store.admit_project_memories(
-                    project, [{key: row[key] for key in ("kind", "key", "receiptId")} for row in evidence], evidence,
-                )
+            created_ids.append(promoted["memoryId"])
 
             def plan_fn(_settings, prompt: str, *, stream_callback=None, **_kwargs) -> LlmPlanResponse:
                 captured.append(prompt)
@@ -8885,27 +8895,36 @@ class DashboardServerTests(unittest.TestCase):
                 ),
                 patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
             ):
-                composition.AGENT_GATEWAY.turns.run_turn(
-                    {"message": "use scoped memory", "session_id": "sess-memory-project-a", "projectRoot": "ProjectA"}
+                gateway.turns.run_turn(
+                    {"message": "use scoped memory", "session_id": "sess-memory-project-a", "projectRoot": project_a}
                 )
-                composition.AGENT_GATEWAY.turns.run_turn(
+                gateway.turns.run_turn(
+                    {"message": "use scoped memory", "session_id": "sess-memory-project-b", "projectRoot": project_b}
+                )
+                gateway.turns.run_turn(
                     {"message": "use only user memory", "session_id": "sess-memory-no-project"}
                 )
         finally:
-            composition.AGENT_GATEWAY.runtime_sessions.discard_session("sess-memory-project-a")
-            composition.AGENT_GATEWAY.runtime_sessions.discard_session("sess-memory-no-project")
+            for session_id in ("sess-memory-project-a", "sess-memory-project-b", "sess-memory-no-project"):
+                gateway.runtime_sessions.discard_session(session_id)
+            for memory_id in created_ids:
+                gateway.memory.delete(memory_id, {"reason": "test cleanup"})
+            temp_root.cleanup()
 
-        self.assertEqual(len(captured), 2)
-        project_prompt, no_project_prompt = captured
-        self.assertIn("Assets/ProjectA.prefab", project_prompt)
-        self.assertNotIn("ProjectA private memory", project_prompt)
-        self.assertIn("Global user memory", project_prompt)
-        self.assertNotIn("Assets/ProjectB.prefab", project_prompt)
-        self.assertNotIn("ProjectB private memory", project_prompt)
-        self.assertIn("Global user memory", no_project_prompt)
-        self.assertNotIn("Assets/ProjectA.prefab", no_project_prompt)
-        self.assertNotIn("ProjectA private memory", no_project_prompt)
-        self.assertNotIn("ProjectB private memory", no_project_prompt)
+        self.assertEqual(len(captured), 3)
+        project_a_prompt, project_b_prompt, no_project_prompt = captured
+        self.assertIn("ProjectA private workflow", project_a_prompt)
+        self.assertIn("ProjectA stated experience", project_a_prompt)
+        self.assertIn("ProjectA stated experience", project_b_prompt)
+        self.assertIn("ProjectA stated experience", no_project_prompt)
+        self.assertNotIn("ProjectA private workflow", project_b_prompt)
+        self.assertNotIn("ProjectA private workflow", no_project_prompt)
+        self.assertNotIn("ProjectB stated experience", project_a_prompt)
+        self.assertIn("ProjectB stated experience", project_b_prompt)
+        self.assertNotIn("ProjectB stated experience", no_project_prompt)
+        self.assertNotIn("Global user preference", project_a_prompt)
+        self.assertNotIn("Global user preference", project_b_prompt)
+        self.assertIn("Global user preference", no_project_prompt)
 
     def test_production_runtime_catalog_hides_planning_writes_but_preserves_their_kind(self) -> None:
         gateway = composition.AGENT_GATEWAY

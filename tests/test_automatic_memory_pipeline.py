@@ -104,6 +104,54 @@ def test_legacy_project_snapshot_only_exposes_history_when_an_exact_source_is_re
     assert pipeline.path.read_bytes() == before
 
 
+def test_project_investigation_records_do_not_become_automatic_memory(tmp_path):
+    item = replace(source(tmp_path), source_type="investigation_record")
+    pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
+    plan = pipeline.prepare(item.scope, [item], {"internal"})
+    assert plan["changed"] is False
+    assert plan["changedSources"] == []
+    staged = pipeline.generate(plan, lambda _payload: pytest.fail("derived project experience must not be sent for extraction"), lambda: True)
+    assert pipeline.commit(staged, [item], {"internal"})["changed"] is False
+
+
+def test_project_chat_with_investigation_and_complete_tags_commits_without_losing_snapshot(tmp_path):
+    first = source(tmp_path, "Keep this earlier project context")
+    second = replace(source(tmp_path, "Keep the newly selected progress", "r2"), source_id="chat-two")
+    investigation = replace(second, source_type="investigation_record", source_id="investigation-one",
+                            producer="internal", source_revision="diag-r1")
+    pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
+    invoke = lambda payload: {"summary": payload["input"].get("evidence", "selected project context")}
+    run(pipeline, [first], invoke)
+    prior = pipeline.read(first.scope, source_chat_id="chat-one")["sourceSummary"]["summary"]
+
+    complete = {"project_chat", "internal", "external"}
+    plan = pipeline.prepare(first.scope, [first, second, investigation], complete)
+    staged = pipeline.generate(plan, invoke, lambda: True)
+    result = pipeline.commit(staged, [first, second, investigation], complete)
+
+    assert result["changed"] is True
+    saved = pipeline.read(first.scope)
+    assert {row["sourceId"] for row in saved["sources"]} == {"chat-one", "chat-two"}
+    assert pipeline.read(first.scope, source_chat_id="chat-one")["sourceSummary"]["summary"] == prior
+
+
+def test_investigation_only_completion_does_not_clear_project_chat_snapshot(tmp_path):
+    item = source(tmp_path, "Keep the last complete project context")
+    pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
+    provider = lambda payload: {"summary": payload["input"].get("evidence", "selected context")}
+    run(pipeline, [item], provider)
+    before = pipeline.path.read_bytes()
+    investigation = replace(item, source_type="investigation_record", source_id="investigation-one",
+                            producer="internal", source_revision="diag-r1")
+
+    plan = pipeline.prepare(item.scope, [investigation], {"internal", "external"})
+    staged = pipeline.generate(plan, lambda _: pytest.fail("investigation records are outside this pipeline"), lambda: True)
+    result = pipeline.commit(staged, [investigation], {"internal", "external"})
+
+    assert result["changed"] is False
+    assert pipeline.path.read_bytes() == before
+
+
 def test_phase_two_failure_and_inflight_change_preserve_last_valid_snapshot(tmp_path):
     item = user_source("Keep current progress")
     pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
@@ -122,6 +170,12 @@ def test_phase_two_failure_and_inflight_change_preserve_last_valid_snapshot(tmp_
         pipeline.generate(plan, fail, lambda: True)
     assert pipeline.path.read_bytes() == before
     staged = pipeline.generate(plan, provider, lambda: True)
+    with pytest.raises(RevisionConflictError):
+        pipeline.commit(staged, [changed], set())
+    assert pipeline.path.read_bytes() == before
+    with pytest.raises(RevisionConflictError):
+        pipeline.commit(staged, [replace(changed, scope=MemoryScope("user", "other-user"))], {"user_chat"})
+    assert pipeline.path.read_bytes() == before
     with pytest.raises(RevisionConflictError):
         pipeline.commit(staged, [user_source("even newer", "r3")], {"user_chat"})
     assert pipeline.path.read_bytes() == before

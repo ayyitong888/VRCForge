@@ -7,6 +7,7 @@ from typing import Any, NoReturn
 from fastapi import APIRouter, HTTPException
 
 from backend.application import reflection
+from backend.tools.contracts import AgentGatewayError
 from memory_consolidation import CandidateStateError, MemoryConsolidationError, RevisionConflictError, StoreCorruptionError
 from memory_consolidation_sources import ScopeResolutionError
 from memory_review_composition import MemoryReviewComposition
@@ -83,7 +84,11 @@ def build_reflection_router(review: MemoryReviewComposition) -> APIRouter:
     @router.post("/api/app/agent/memory/review/candidates/{candidate_id}/{action}")
     async def mutate_candidate(candidate_id: str, action: str, request: MemoryReviewCandidateRequest) -> dict[str, Any]:
         try:
+            if candidate_id.startswith("experience:"):
+                return await reflection.confirm_global_experience(review, candidate_id, action, request)
             return await reflection.mutate_candidate(host, candidate_id, action, request)
+        except AgentGatewayError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             raise_memory_review_http_error(exc)
 

@@ -105,6 +105,7 @@ def test_marked_poll_uses_wait_interval_without_loop_count(tmp_path, monkeypatch
     result = run(gateway, tmp_path, maxAgenticTurns=10)
     assert result["plan"]["nextStep"] == "done"
     assert len(model.requests) == 9 and len(invoked) == 8
+    assert all("stallGuidance" not in str(request) for request in model.requests)
     assert len(waits) == 7 and all(0 < delay <= 1 for delay in waits)
     assert "loopPause" not in result["plan"]
 

@@ -360,6 +360,30 @@ def test_harmless_system_design_preference_and_approval_guard_are_admitted(tmp_p
     assert result["candidates"][0]["proposedText"] == safe_text
 
 
+def test_engineering_fact_cannot_start_an_accepted_memory_transaction(tmp_path: Path) -> None:
+    project = tmp_path / "Project"
+    project.mkdir()
+    source = _project_source(project)
+    review = MemoryReviewStore(tmp_path / "review.json", tmp_path / "review-audit.jsonl")
+    accepted = AgentMemoryStore(tmp_path / "memory.jsonl", tmp_path / "memory-audit.jsonl")
+
+    def proposed_fact(payload):
+        candidate = _provider_candidate("The avatar has two meshes.")(payload)
+        candidate["candidates"][0]["kind"] = "fact"
+        return candidate
+
+    result = MemoryConsolidator(review, policy_version=POLICY_VERSION).run(
+        mode="suggest_only", sources=[source], expected_revision=0, provider=proposed_fact,
+    )
+    before = review.snapshot()
+    with pytest.raises(MemoryConsolidationError, match="preferences"):
+        MemoryReviewCoordinator(review, accepted).accept(
+            result["candidates"][0]["candidateId"], expected_revision=result["revision"], project_root=str(project),
+        )
+    assert review.snapshot() == before
+    assert not accepted.list_active()
+
+
 def test_edited_accept_rechecks_instruction_and_permission_boundary_before_write(
     tmp_path: Path,
 ) -> None:
@@ -953,7 +977,7 @@ def test_physical_erase_audit_waits_until_primary_backup_and_fragments_are_clean
         candidate_id="memcand_backup_crash",
         scope="user",
         project_root="",
-        kind="fact",
+        kind="preference",
         text="Erase only after every managed copy is clean.",
     )
     memory_id = promoted["memoryId"]
@@ -1050,7 +1074,7 @@ def test_agent_memory_store_reads_legacy_events_and_stable_promotion_is_idempote
         candidate_id="cand_stable",
         scope="user",
         project_root="",
-        kind="fact",
+        kind="preference",
         text="Stable promoted entry.",
     )
     repeated = store.promote(
@@ -1058,7 +1082,7 @@ def test_agent_memory_store_reads_legacy_events_and_stable_promotion_is_idempote
         candidate_id="cand_stable",
         scope="user",
         project_root="",
-        kind="fact",
+        kind="preference",
         text="Stable promoted entry.",
     )
     assert repeated["memoryId"] == created["memoryId"]
@@ -1070,7 +1094,7 @@ def test_agent_memory_store_reads_legacy_events_and_stable_promotion_is_idempote
             candidate_id="cand_stable",
             scope="user",
             project_root="",
-            kind="fact",
+            kind="preference",
             text="Conflicting retry.",
         )
 
@@ -3069,7 +3093,7 @@ def test_physical_erase_uses_memory_identity_when_unrelated_memory_has_same_text
         candidate_id="memcand_duplicate_text_1",
         scope="user",
         project_root="",
-        kind="fact",
+        kind="preference",
         text=duplicate_text,
     )
     erased = store.physical_erase(reviewed["memoryId"])

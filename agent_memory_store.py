@@ -16,10 +16,6 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from agent_receipt_facts import normalized_receipt_path
-from context_compaction import (
-    PROJECT_ASSET_PATH, PROJECT_AVATAR_ASSET_BINDING, PROJECT_CORRECTED_PACKAGE_PATH, PROJECT_VERIFIED_PREREQUISITE,
-)
 from diagnostic_dreaming import diagnostic_record_version
 from durable_audit_outbox import DurableMetadataAudit
 from memory_consolidation_sources import project_scope_key
@@ -30,54 +26,28 @@ MEMORY_REVIEW_AUDIT_SCHEMA = "vrcforge.memory_review_audit.v1"
 MAX_MEMORY_TEXT_CHARS = 2_000
 MAX_MEMORY_JSONL_LINE_BYTES = 1_048_576
 DIAGNOSTIC_KINDS = {"diagnostic_experience", "diagnostic_method"}
-_TRANSIENT_PROJECT_MEMORY = re.compile(
-    r"windowHandle|screenshotId|待办|待辦|待完成|进行中|進行中|等待用户|等待用戶|"
-    r"\b(?:to[- ]?do|pending|in[-_ ]progress|awaiting (?:user|approval)|waiting for (?:the )?user)\b", re.I,
-)
-_PROJECT_EVIDENCE_KINDS = {
-    PROJECT_ASSET_PATH: "project_fact",
-    PROJECT_AVATAR_ASSET_BINDING: "project_fact",
-    PROJECT_VERIFIED_PREREQUISITE: "pitfall_lesson",
-    PROJECT_CORRECTED_PACKAGE_PATH: "pitfall_lesson",
-}
-_PROJECT_EVIDENCE_FORMATS = {
-    PROJECT_ASSET_PATH: re.compile(r"Verified (package source|project prefab): `([^`]+)`\."),
-    PROJECT_VERIFIED_PREREQUISITE: re.compile(r"Verified prerequisite for `([^`]+)`: `([^`]+)`\."),
-    PROJECT_CORRECTED_PACKAGE_PATH: re.compile(
-        r"Package inspection failed on a missing source\. The corrected source was verified at `([^`]+)`\."
-    ),
-}
+_USER_MEMORY_KINDS = {"preference", "correction", "decision", "workflow", "experience"}
+_PROJECT_MEMORY_KINDS = {"preference", "workflow", "experience"}
 
 
-def _legacy_project_evidence_type(kind: Any, text: str) -> str:
-    for evidence_type, pattern in _PROJECT_EVIDENCE_FORMATS.items():
-        if _PROJECT_EVIDENCE_KINDS[evidence_type] != kind or not (match := pattern.fullmatch(text)):
-            continue
-        if evidence_type == PROJECT_ASSET_PATH:
-            label, path = match.groups()
-            normalized = normalized_receipt_path(path)
-            if label == "project prefab":
-                return evidence_type if normalized.startswith("assets/") and normalized.endswith(".prefab") else ""
-            return evidence_type if normalized and not normalized.startswith(("assets/", "packages/")) else ""
-        if all(normalized_receipt_path(path) for path in match.groups()):
-            return evidence_type
-    return ""
+class MemorySourceConflictError(ValueError):
+    """An explicitly selected source changed before its stated promotion."""
 
 
-def project_memory_is_default_safe(record: Mapping[str, Any]) -> bool:
-    """Accept objective receipt evidence for default cross-chat recall."""
-    if (record.get("scope") != "project" or record.get("source") != "verified_project_receipt"
-            or not isinstance(record.get("receiptId"), str) or not record["receiptId"].strip()
-            or not isinstance(record.get("text"), str)):
-        return False
-    if "evidenceType" in record:
-        evidence_type = record["evidenceType"]
-        return (isinstance(evidence_type, str) and evidence_type in _PROJECT_EVIDENCE_KINDS
-                and _PROJECT_EVIDENCE_KINDS[evidence_type] == record.get("kind"))
-    # Old facts and recipes share one kind and have no evidence type. Recognize
-    # only the owning producer's complete path/lesson formats, never arbitrary prose.
-    return bool(_legacy_project_evidence_type(record.get("kind"), record["text"])
-                and re.fullmatch(r"mem_project_[0-9a-f]{24}", str(record.get("memoryId") or "")))
+def accepts_memory_kind(scope: str, kind: str) -> bool:
+    return (scope == "project" and kind in _PROJECT_MEMORY_KINDS
+            or scope == "user" and kind in _USER_MEMORY_KINDS)
+
+
+def stated_memory_entry(record: Mapping[str, Any]) -> bool:
+    """Both the index and a direct ID read must honor the same admission rule."""
+    return (record.get("source") in {"stated", "consolidation_review"}
+            and accepts_memory_kind(record.get("scope"), record.get("kind")))
+
+
+def _promoted_experience(record: Mapping[str, Any]) -> bool:
+    return (record.get("scope") == "user" and record.get("kind") == "experience"
+            and record.get("source") == "stated" and isinstance(record.get("derivedFrom"), Mapping))
 
 
 def memory_text_is_private(text: Any, *, preserve_paths: bool = False) -> bool:
@@ -444,95 +414,6 @@ class AgentMemoryStore:
             return []
         return [row for row in self._visible_rows(diagnostic_project=project) if not kind or row["kind"] == kind]
 
-    def _write_diagnostic(self, project_root, kind, identity, fields):
-        if not project_root:
-            raise ValueError("Diagnostic records require their owning project.")
-        project = self._normalized_project(project_root)
-        with self._lock:
-            previous = next((row for row in self._project(include_deleted=True).values()
-                             if row.get("source") == "investigation_review" and row.get("kind") == kind
-                             and row.get("diagnosticKey") == identity
-                             and self._normalized_project(row["projectRoot"]) == project), {})
-            if previous.get("status") == "deleted":
-                return previous
-            if fields is None:
-                if previous.get("status") != "active":
-                    return previous
-                fields = {"status": "retired"}
-            else:
-                if (kind == "diagnostic_method" and previous.get("status") == "active"
-                        and all(previous.get(key) == value for key, value in fields.items())):
-                    return previous
-            now = _utc_now_iso()
-            event_id = f"evt_{secrets.token_hex(12)}"
-            if fields.get("status") != "retired":
-                fields = {**fields, "revision": event_id}
-            memory_id = previous.get("memoryId") or f"mem_{secrets.token_hex(16)}"
-            id_field = "experienceId" if kind == "diagnostic_experience" else "methodId"
-            row = {**previous, "schema": AGENT_MEMORY_SCHEMA, "event": "memory_updated" if previous else "memory_created",
-                   "id": event_id, "memoryId": memory_id, id_field: memory_id,
-                   "kind": kind, "source": "investigation_review", "scope": "project", "projectRoot": project_root,
-                   "createdAt": previous.get("createdAt", now), "updatedAt": now, "status": "active",
-                   "diagnosticKey": identity, **fields}
-            self._append_jsonl(self.log_path, row)
-            return row
-
-    def upsert_diagnostic_experience(self, project_root: str, record: Mapping[str, Any]) -> dict[str, Any]:
-        refs = record["sourceRefs"]
-        source = refs[0]
-        body = {key: record[key] for key in ("appliesWhen", "usefulCheck", "observation", "resolution")}
-        text = "\n".join(body.values())
-        refs_to_evidence = record.get("evidenceRefs", [])
-        if not _visible_memory({"kind": "diagnostic_experience", "text": text, "evidenceRefs": refs_to_evidence}):
-            raise ValueError("Investigation contains private material.")
-        return self._write_diagnostic(project_root, "diagnostic_experience", source["sourceId"], {
-            **body, "text": text, "scopeKey": record["scopeKey"], "sourceRefs": refs,
-            "originGroup": record.get("originGroup", ""),
-            "caseEvidence": record.get("caseEvidence", {}),
-            "projectionVersion": record.get("projectionVersion", 0),
-            "quotedFeedbackRefs": record.get("quotedFeedbackRefs", []),
-            "extractInputCharCap": record.get("extractInputCharCap"),
-            "mechanism": record.get("mechanism", {}), "evidenceRefs": refs_to_evidence,
-            "producer": record.get("producer", ""), "observedTools": record.get("observedTools", []),
-        })
-
-    def diagnostic_review_inventory(self, project_root: str) -> list[dict]:
-        """Return source ownership and deletion state for auto_safe reconciliation."""
-        project = self._normalized_project(project_root)
-        with self._lock:
-            return [{key: row[key] for key in ("kind", "memoryId", "diagnosticKey", "status", "revision",
-                                                "sourceRefs", "producer", "useOutcomes", "projectionVersion",
-                                                "quotedFeedbackRefs", "extractInputCharCap") if key in row}
-                    for row in self._project(include_deleted=True).values()
-                    if row.get("kind") in DIAGNOSTIC_KINDS and row.get("source") == "investigation_review"
-                    and self._normalized_project(row["projectRoot"]) == project]
-
-    def set_diagnostic_use_outcomes(self, project_root: str, memory_id: str, outcomes: list[dict]) -> None:
-        with self._lock:
-            previous = self._project(include_deleted=True).get(memory_id)
-            if (not previous or previous.get("status") not in {"active", "retired"} or previous.get("kind") not in DIAGNOSTIC_KINDS
-                    or self._normalized_project(previous["projectRoot"]) != self._normalized_project(project_root)
-                    or previous.get("useOutcomes", []) == outcomes):
-                return
-            event_id = f"evt_{secrets.token_hex(12)}"
-            self._append_jsonl(self.log_path, {**previous, "event": "memory_updated", "id": event_id,
-                "updatedAt": _utc_now_iso(), "useRevision": event_id, "useOutcomes": outcomes})
-
-    def retire_diagnostic_experience(self, project_root: str, source_ref: Mapping[str, Any]) -> None:
-        self._write_diagnostic(project_root, "diagnostic_experience", source_ref["sourceId"], None)
-
-    def upsert_diagnostic_method(self, project_root: str, record: Mapping[str, Any]) -> dict[str, Any]:
-        from diagnostic_dreaming import diagnostic_method_output
-        body = diagnostic_method_output(record)
-        if not body:
-            raise ValueError("Method requires a grounded diagnostic relation.")
-        refs = sorted(record["sourceExperienceRefs"], key=lambda ref: ref["experienceId"])
-        # The dreaming committer holds this store's lock while checking all cited revisions.
-        return self._write_diagnostic(project_root, "diagnostic_method", [ref["experienceId"] for ref in refs], {
-            **body, "text": "\n".join(body.values()), "scopeKey": record["scopeKey"],
-            "sourceExperienceRefs": refs,
-        })
-
     def find_active_exact_review_memory(
         self,
         *,
@@ -576,6 +457,7 @@ class AgentMemoryStore:
                 memory
                 for memory in self._project().values()
                 if str(memory.get("status") or "") == "active"
+                and stated_memory_entry(memory)
                 and str(memory.get("scope") or "").strip().casefold() == normalized_scope
                 and str(memory.get("kind") or "") == normalized_kind
                 and str(memory.get("text") or "") == normalized_text
@@ -612,21 +494,26 @@ class AgentMemoryStore:
         with self._lock:
             return self._project(include_deleted=include_deleted).get(normalized_id)
 
-    def create(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    def create(
+        self, params: Mapping[str, Any] | None = None, *,
+        derived_from: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         values = dict(params or {})
-        if str(values.get("kind")) in DIAGNOSTIC_KINDS:
-            raise ValueError("Diagnostic records are produced by investigation review.")
-        if memory_text_is_private(values.get("text") or values.get("content")):
+        supplied_source = str(values.get("source") or "stated").strip().casefold()
+        if supplied_source != "stated":
+            raise ValueError("Only trusted user-stated Memory can be created here.")
+        text = _bounded_text(values.get("text") or values.get("content"), field="Memory text", limit=MAX_MEMORY_TEXT_CHARS)
+        if memory_text_is_private(text):
             raise ValueError("Memory text contains sensitive information.")
-        text = _summarize_text(values.get("text") or values.get("content"), MAX_MEMORY_TEXT_CHARS)
-        if not text:
-            raise ValueError("Memory text is required.")
         scope = str(values.get("scope") or "project").strip().casefold()
         if scope not in {"user", "project"}:
             raise ValueError("Memory scope must be user or project.")
         project_root = str(values.get("projectRoot") or values.get("project_root") or values.get("projectPath") or "").strip()
         if scope == "project" and not project_root:
             raise ValueError("Project Memory requires projectRoot.")
+        kind = _summarize_text(values.get("kind") or "preference", 80).casefold()
+        if not accepts_memory_kind(scope, kind):
+            raise ValueError("Memory only accepts user preferences, wording, or explicit experience.")
         if scope == "user":
             project_root = ""
         memory_id = f"mem_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"
@@ -640,17 +527,68 @@ class AgentMemoryStore:
             "status": "active",
             "memoryId": memory_id,
             "scope": scope,
-            "kind": _summarize_text(values.get("kind") or "preference", 80),
+            "kind": kind,
             "text": text,
             "projectRoot": project_root,
-            "source": _summarize_text(values.get("source") or "user", 120),
+            "source": "stated",
         }
+        if derived_from is not None:
+            row["derivedFrom"] = {
+                "memoryId": _safe_id(derived_from.get("memoryId"), field="derivedFrom.memoryId"),
+                "updatedAt": _bounded_text(derived_from.get("updatedAt"), field="derivedFrom.updatedAt", limit=120),
+            }
         with self._lock:
             self._append_jsonl(self.log_path, row)
             created = self._project().get(memory_id)
             if created is None:
                 raise OSError("Memory create event was not durable.")
             return dict(created)
+
+    def promote_stated_memory(
+        self,
+        memory_id: str,
+        expected_updated_at: str,
+        expected_text: str,
+        *,
+        project_root: str,
+    ) -> dict[str, Any]:
+        """Copy one unchanged, explicitly stated project experience to user scope."""
+        normalized_root = self._normalized_project(project_root)
+        if not normalized_root:
+            raise ValueError("A resolved source project is required.")
+        normalized_id = _safe_id(memory_id, field="memoryId")
+        with self._lock:
+            records = self._project(include_deleted=True)
+            source = records.get(normalized_id)
+            if source is None or source.get("status") != "active":
+                raise KeyError(normalized_id)
+            if (
+                source.get("scope") != "project"
+                or source.get("source") != "stated"
+                or source.get("kind") != "experience"
+                or self._normalized_project(str(source.get("projectRoot") or "")) != normalized_root
+            ):
+                raise PermissionError("Only an explicitly stated project experience can be promoted.")
+            if (
+                str(source.get("updatedAt") or "") != str(expected_updated_at or "")
+                or str(source.get("text") or "") != str(expected_text or "")
+            ):
+                raise MemorySourceConflictError("The stated project experience changed after it was selected.")
+            source_version = {"memoryId": normalized_id, "updatedAt": str(source["updatedAt"])}
+            for existing in records.values():
+                if existing.get("scope") != "user" or existing.get("derivedFrom") != source_version:
+                    continue
+                if existing.get("status") == "active":
+                    return dict(existing)
+                raise MemorySourceConflictError("This stated experience was already promoted and later deleted.")
+            return self.create(
+                {
+                    "scope": "user",
+                    "kind": "experience",
+                    "text": source["text"],
+                },
+                derived_from=source_version,
+            )
 
     def delete(self, memory_id: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         normalized_id = _safe_id(memory_id, field="memoryId")
@@ -733,29 +671,24 @@ class AgentMemoryStore:
                 cleared += 1
         return {"cleared": cleared}
 
+    def in_scope(self, record: Mapping[str, Any], normalized_project: str) -> bool:
+        if not normalized_project:
+            return record.get("scope") == "user"
+        return (_promoted_experience(record) or
+                record.get("scope") == "project"
+                and self._normalized_project(record.get("projectRoot")) == normalized_project)
+
     def list(self, *, limit: int = 50, project_root: str = "", scope: str = "",
               text_matches: Callable[[str], bool] | None = None,
               default_context_only: bool = False) -> list[dict[str, Any]]:
         normalized_project = self._normalized_project(project_root)
         memories = self._visible_rows(include_diagnostics=not default_context_only)
-        if normalized_project:
-            memories = [
-                memory
-                for memory in memories
-                if str(memory.get("scope") or "") == "user"
-                or (
-                    str(memory.get("scope") or "") == "project"
-                    and self._normalized_project(str(memory.get("projectRoot") or "")) == normalized_project
-                )
-            ]
-        else:
-            memories = [memory for memory in memories if str(memory.get("scope") or "") == "user"]
+        memories = [memory for memory in memories if self.in_scope(memory, normalized_project)]
         normalized_scope = str(scope or "").strip().casefold()
         if normalized_scope:
             memories = [memory for memory in memories if str(memory.get("scope") or "") == normalized_scope]
         if default_context_only:
-            memories = [memory for memory in memories
-                        if memory.get("scope") == "user" or project_memory_is_default_safe(memory)]
+            memories = [memory for memory in memories if stated_memory_entry(memory)]
         if text_matches is not None:
             memories = [memory for memory in memories if text_matches(str(memory.get("text") or ""))]
         memories.sort(key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""), reverse=True)
@@ -793,61 +726,6 @@ class AgentMemoryStore:
         digest = hashlib.sha256(f"vrcforge:memory-promotion:{normalized}".encode("utf-8")).hexdigest()[:24]
         return f"mem_review_{digest}"
 
-    def admit_project_memories(
-        self, project_root: str, candidates: Iterable[Mapping[str, Any]], evidence: Iterable[Mapping[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """Persist only facts selected from the owning turn's typed evidence."""
-        project = self._normalized_project(project_root)
-        if not project:
-            return []
-        verified = {(row["kind"], row["key"], row["receiptId"]): row for row in evidence}
-        admitted = []
-        with self._lock:
-            current = self._project(include_deleted=True)
-            for candidate in candidates:
-                if len(admitted) >= 5:
-                    break
-                if not isinstance(candidate, Mapping) or candidate.keys() - {"kind", "key", "receiptId", "text"}:
-                    continue
-                identity = tuple(candidate.get(field) for field in ("kind", "key", "receiptId"))
-                if not all(isinstance(value, str) and value for value in identity):
-                    continue
-                kind, key, receipt_id = identity
-                supplied = verified.get(identity)
-                if supplied is None:
-                    continue
-                evidence_type = supplied.get("evidenceType")
-                if not isinstance(evidence_type, str) or _PROJECT_EVIDENCE_KINDS.get(evidence_type) != kind:
-                    continue
-                raw_text = supplied["text"]
-                if "text" in candidate and candidate["text"] != raw_text:
-                    continue
-                text, redactions = redact_memory_text(raw_text, limit=None, preserve_paths=True)
-                prose_without_paths = re.sub(r"`[^`]*`", "", text)
-                if (not text or len(text) > MAX_MEMORY_TEXT_CHARS or _TRANSIENT_PROJECT_MEMORY.search(prose_without_paths)
-                        or redactions["total"] or memory_text_is_instruction_sensitive(text)):
-                    continue
-                memory_id = "mem_project_" + _digest_json([project, kind, key])[:24]
-                existing = current.get(memory_id, {})
-                if existing.get("status") == "deleted":
-                    continue
-                if existing.get("text") == text and existing.get("evidenceType") == evidence_type:
-                    continue
-                now = _utc_now_iso()
-                row = {
-                    "schema": AGENT_MEMORY_SCHEMA, "id": f"evt_{secrets.token_hex(12)}",
-                    "createdAt": existing.get("createdAt", now), "updatedAt": now,
-                    "event": "memory_updated" if existing else "memory_created", "status": "active",
-                    "memoryId": memory_id, "scope": "project", "kind": kind, "text": text,
-                    "projectRoot": project_root, "source": "verified_project_receipt", "receiptId": receipt_id,
-                    **{k: supplied[k] for k in ("stepId", "stepIds") if k in supplied},
-                    "evidenceType": evidence_type,
-                }
-                self._append_jsonl(self.log_path, row)
-                admitted.append(row)
-                current[memory_id] = row
-        return admitted
-
     def promote(
         self,
         *,
@@ -869,6 +747,8 @@ class AgentMemoryStore:
         if normalized_scope == "user" and normalized_project:
             raise ValueError("User promotion cannot carry projectRoot.")
         normalized_kind = _bounded_text(kind or "preference", field="kind", limit=80)
+        if not accepts_memory_kind(normalized_scope, normalized_kind):
+            raise ValueError("Memory only accepts user preferences, wording, or explicit experience.")
         normalized_text = _bounded_text(text, field="text", limit=MAX_MEMORY_TEXT_CHARS)
         if memory_text_is_private(normalized_text):
             raise ValueError("Memory text contains sensitive information.")
@@ -1125,6 +1005,7 @@ __all__ = [
     "MAX_MEMORY_JSONL_LINE_BYTES",
     "MAX_MEMORY_TEXT_CHARS",
     "MEMORY_REVIEW_AUDIT_SCHEMA",
+    "MemorySourceConflictError",
     "PathSource",
     "managed_atomic_temp_paths",
     "managed_backup_paths",

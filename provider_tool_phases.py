@@ -5,6 +5,7 @@ heuristics. Catalog coverage tests reject newly exposed unmapped names.
 Dispatch/control wrappers without a decoded target remain unknown.
 """
 from types import MappingProxyType
+from agent_memory_tool_contract import MEMORY_READ_TOOLS, MEMORY_WRITE_TOOLS
 from backend.unity.world_runtime_schemas import SCENE_DIAGNOSTIC_READ_SCHEMAS
 from package_input_schemas import VPM_LOOKUP_TOOLS
 
@@ -52,7 +53,7 @@ _TOOLS_BY_PHASE = {
         'inspect_chat_attachment',
         'know_yourself',
         'list_directory',
-        'list_memory',
+        *(name.removeprefix("vrcforge_") for name in MEMORY_READ_TOOLS),
         'preflight_skill_package',
         'preview_path_to_skill',
         'progress_create',
@@ -272,7 +273,7 @@ _TOOLS_BY_PHASE = {
         'vrcforge_list_checkpoints',
         'vrcforge_list_directory',
         'vrcforge_list_interrupted_apply_recoveries',
-        'vrcforge_list_memory',
+        *MEMORY_READ_TOOLS,
         'vrcforge_list_shader_tuning_history',
         'vrcforge_list_shader_tuning_presets',
         'vrcforge_list_tuning_history',
@@ -403,14 +404,13 @@ _TOOLS_BY_PHASE = {
         'apply_patch',
         'capture_multi_screenshot',
         'capture_screenshot',
-        'delete_memory',
+        *(name.removeprefix("vrcforge_") for name in MEMORY_WRITE_TOOLS),
         'delete_path',
         'edit_file',
         'export_skill_package',
         'import_skill_package',
         'invoke_user_unity_tool',
         'move_path',
-        'remember_memory',
         'set_skill_package_enabled',
         'shell',
         'shell_process',
@@ -562,7 +562,7 @@ _TOOLS_BY_PHASE = {
         'vrcforge_create_safe_backup',
         'vrcforge_create_wardrobe',
         'vrcforge_delete_gameobject',
-        'vrcforge_delete_memory',
+        *MEMORY_WRITE_TOOLS,
         'vrcforge_delete_path',
         'vrcforge_doctor_safe_fix',
         'doctor_safe_fix',
@@ -614,7 +614,6 @@ _TOOLS_BY_PHASE = {
         'vrcforge_ensure_udonsharp_program',
         'vrcforge_bind_udonsharp',
         'vrcforge_set_udonsharp_variable',
-        'vrcforge_remember_memory',
         'vrcforge_remove_component',
         'vrcforge_rename_gameobject',
         'vrcforge_repair_project_chat_store',

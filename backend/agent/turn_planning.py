@@ -61,6 +61,48 @@ class KnowledgeCursor:
     step_count: int = 0
     related: dict = field(default_factory=dict)
     blocker: dict | None = None
+    level: int = 0
+    signal: str = ""
+    exposures: list[dict] = field(default_factory=list)
+
+    def settle_guidance(self, steps, *, interrupted=False):
+        """Link an exposure to just the next decision, without retaining input or tool bodies."""
+        if not self.exposures or "effect" in self.exposures[-1]:
+            return
+        use = self.exposures[-1]
+        use["effect"] = {}
+        if interrupted or self.signal == "waiting" or len(steps) != self.step_count + 1:
+            return
+        step = steps[-1]
+        outcome = ensure_dict(step.get("outcome"))
+        use["effect"] = {
+            "actionId": step.get("actionId"), "tool": step.get("tool"),
+            "corrects": step.get("correctionForActionId"), "status": outcome.get("status"),
+            "verification": ensure_dict(outcome.get("verification")).get("state"),
+            "mutationStarted": outcome.get("mutationStarted") is True, "signal": self.signal,
+        }
+
+    def _guide(self, service, intent, fresh_steps, signal):
+        if not fresh_steps:
+            return
+        last = fresh_steps[-1]
+        if (not signal or signal == "waiting" or last.get("historical") or not last.get("actionId")
+                or (not self.blocker and signal != "unchanged")):
+            self.level = 0
+            return
+        if self.level >= 4:
+            return
+        self.level += 1
+        tool = str(last.get("tool") or "")
+        hint = service.stalled(self.level, intent, tool, self.blocker, self.related)
+        self.exposures.append({
+            "level": hint["level"], "tool": tool, "actionId": last["actionId"],
+            "trigger": "blocked" if self.blocker else "unchanged",
+            "verification": ensure_dict(ensure_dict(last.get("outcome")).get("verification")).get("state"),
+            "references": [{k: item[k] for k in ("reference", "name", "file", "version") if k in item}
+                           for item in hint["items"] if "reference" in item or "file" in item],
+        })
+        return hint
 
     def observe(
         self, observation, latest_feedback, steps, human_input, resumed_write_id,
@@ -71,6 +113,10 @@ class KnowledgeCursor:
         )
         observation["investigationContext"] = investigation
         intent = focus[0]
+        self.settle_guidance(steps, interrupted=focus != self.focus)
+        signal, self.signal = self.signal, ""
+        if focus != self.focus:
+            self.level = 0
         fresh_steps = knowledge.fresh_knowledge_steps(steps[self.step_count:], resumed_write_id)
         if intent or questions or fresh_steps or self.related:
             target = [focus[1], [view.get("targetRefs", []) for view in questions]]
@@ -78,8 +124,9 @@ class KnowledgeCursor:
             stored = sessions.todo_knowledge_source(scope.session_id, scope.project_root, live_todos, owner)
             if stored.get("target") == target:
                 prior = {**prior, "sources": stored["sources"]}
+            service = project_knowledge(scope.project_root)
             related, blocker = resolve_knowledge(
-                project_knowledge(scope.project_root), intent, questions, fresh_steps,
+                service, intent, questions, fresh_steps,
                 prior, self.blocker if focus == self.focus else None,
             )
             delivered = {"target": target, "sources": related["sources"]}
@@ -90,9 +137,10 @@ class KnowledgeCursor:
             self.related, self.blocker = related, blocker
             if stop.take():
                 return False
+            hint = self._guide(service, intent, fresh_steps, signal)
+            if self.related or hint:
+                observation["relatedContext"] = {**self.related, "stallGuidance": hint} if hint else self.related
         self.focus, self.step_count = focus, len(steps)
-        if self.related:
-            observation["relatedContext"] = self.related
         return True
 
 

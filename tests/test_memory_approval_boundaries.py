@@ -25,11 +25,22 @@ def _store_legacy_proposal(service, prepared, reviewed, project=None):
     return {"proposalId": proposal["proposalId"], "revision": state["revision"]}
 
 
-def test_reviewed_duplicate_is_removed_once_and_survives_restart(tmp_path):
+def test_model_review_only_proposes_and_user_decision_survives_restart(tmp_path):
     service = MemoryConsolidationService(tmp_path)
     rows, prepared, reviewed = _prepared(service)
     result = service.commit_dreaming(prepared, reviewed)
-    assert result["reason"] == "completed" and result["deduplicatedCount"] == 1
+    assert result["reason"] == "proposed" and result["deduplicatedCount"] == 0
+    restarted = MemoryConsolidationService(tmp_path)
+    assert len(restarted.accepted_store.list_active()) == 5
+    assert restarted.dreaming_proposal(str(tmp_path)) is None
+    proposal = restarted.dreaming_proposal()
+    assert proposal["proposalId"] == prepared["runId"]
+    assert not restarted.prepare_dreaming()["prepared"]
+    with pytest.raises(ScopeResolutionError):
+        restarted.decide_dreaming(proposal["proposalId"], "accept", expected_revision=proposal["revision"],
+                                  project_root=str(tmp_path))
+    accepted = restarted.decide_dreaming(proposal["proposalId"], "accept", expected_revision=proposal["revision"])
+    assert accepted["deduplicatedCount"] == 1
     restarted = MemoryConsolidationService(tmp_path)
     assert restarted.dreaming_proposal() is None
     assert {row["memoryId"] for row in restarted.accepted_store.list_active()} == {
@@ -94,15 +105,18 @@ def test_project_proposal_preview_and_approval_require_same_project(tmp_path: Pa
     project = tmp_path / "project"
     project.mkdir()
     rows = [service.accepted_store.create({"scope": "project", "projectRoot": str(project), "text": f"Preference {i}."}) for i in range(5)]
-    prepared = service.prepare_dreaming()
-    result = _store_legacy_proposal(service, prepared, {"duplicateGroups": [{"keepId": rows[0]["memoryId"], "removeIds": [rows[1]["memoryId"]]}]}, project)
+    assert not service.prepare_dreaming()["prepared"]
+    prepared = service.prepare_dreaming(project_root=str(project))
+    reviewed = {"reviewed": True, "duplicateGroups": [{"keepId": rows[0]["memoryId"], "removeIds": [rows[1]["memoryId"]]}]}
+    result = service.commit_dreaming(prepared, reviewed)
+    assert result["reason"] == "proposed"
     assert service.dreaming_proposal() is None
     assert service.dreaming_proposal(str(tmp_path / "other")) is None
     assert service.dreaming_proposal(str(project))["groups"][0]["keepText"] == "Preference 0."
     with pytest.raises(ScopeResolutionError):
-        service.decide_dreaming(result["proposalId"], "accept", expected_revision=result["revision"])
+        service.decide_dreaming(result["runId"], "accept", expected_revision=result["revision"])
     assert len(service.accepted_store.list_active()) == 5
-    service.decide_dreaming(result["proposalId"], "accept", expected_revision=result["revision"], project_root=str(project))
+    service.decide_dreaming(result["runId"], "accept", expected_revision=result["revision"], project_root=str(project))
     assert len(service.accepted_store.list_active()) == 4
 
 
@@ -130,7 +144,7 @@ def test_promotion_rejects_secret_and_legacy_memory_never_reaches_dreaming(tmp_p
     rows, _, _ = _prepared(service)
     secret = "API key=" + "sk-" + "fixtureOnly0123456789" * 3
     with pytest.raises(ValueError, match="sensitive"):
-        service.accepted_store.promote(promotion_id="fixture", candidate_id="fixture", scope="user", project_root="", kind="fact", text=secret)
+        service.accepted_store.promote(promotion_id="fixture", candidate_id="fixture", scope="user", project_root="", kind="preference", text=secret)
     path = service.accepted_store.log_path
     path.write_text(path.read_text(encoding="utf-8").replace(rows[0]["text"], secret), encoding="utf-8")
     service.accepted_store.create({"scope": "user", "text": "Another safe memory."})

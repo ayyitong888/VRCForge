@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from agent_investigation_context import investigation_context, investigation_focus, investigation_results
 from backend.common.values import ensure_dict
+from backend.context.stall_guidance import stall_guidance
 from credential_redaction import redact_credential_text
 from diagnostic_dreaming import diagnostic_record_version
 from tool_discovery_search import _QUERY_FILLER_WORDS, _terms
@@ -129,6 +130,12 @@ class KnowledgeContext:
 
     def snapshot(self):
         return {row["name"]: row for row in self._sources()}
+
+    def stalled(self, level, intent, tool, blocker, related):
+        return stall_guidance(
+            level, intent=intent, tool=tool, reason=(blocker or {}).get("reason", ""),
+            related=related, snapshot=self.snapshot, tokenize=lambda text: _terms(text) - _QUERY_FILLER_WORDS,
+        )
 
     def catalog(self, entries=None):
         entries = self.snapshot() if entries is None else entries
@@ -553,7 +560,10 @@ def knowledge_step_evidence(steps, previous_blocker):
         if refs:
             objects.extend(ref for ref in refs if ref not in objects)
         outcome = ensure_dict(step.get("outcome"))
-        if (outcome.get("status") or step.get("status")) in {"failed", "blocked", "not_executed"}:
+        status = outcome.get("status") or step.get("status")
+        if status in {"ok", "executed", "done", "completed", "applied"}:
+            blocker = None
+        elif status in {"failed", "blocked", "not_executed"}:
             route = ensure_dict(outcome.get("next"))
             if (outcome.get("mutationStarted") is False and route.get("action") == "call_tool"
                     and isinstance(route.get("tool"), str) and route["tool"].strip()

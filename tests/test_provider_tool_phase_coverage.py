@@ -38,6 +38,14 @@ def test_new_tool_without_a_mapping_fails_the_coverage_gate():
         _require_mapping([*PHASE_BY_TOOL, "new_unmapped_tool"])
 
 
+@pytest.mark.parametrize(("name", "phase"), [
+    ("read_memory", "预览"),
+])
+def test_memory_calls_keep_their_phase_across_planner_and_runtime_names(name, phase):
+    runtime = "vrcforge_" + name.removeprefix("unity_")
+    assert classify_request_phases([{"name": name}, {"name": runtime}], {}) == ([phase], phase)
+
+
 def test_unmapped_tool_is_unknown_even_with_model_phase_and_write_metadata():
     assert classify_request_phases(
         [{"id": "new", "name": "new_unmapped_tool", "action": "write", "stage": "discover"}],

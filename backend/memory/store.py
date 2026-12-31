@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from agent_memory_store import AgentMemoryStore
+from agent_memory_store import AgentMemoryStore, _visible_memory, stated_memory_entry
 from backend.common.redaction import redact_sensitive
 from backend.tools.contracts import AgentGatewayError
 from memory_safety import redact_memory_text
@@ -31,7 +31,12 @@ class AcceptedMemory:
         if not preferences["crossSessionEnabled"]:
             raise AgentGatewayError("Cross-conversation Memory is disabled in Settings.", status_code=409)
         try:
-            payload = self.store.create_agent_memory(params)
+            values = dict(params or {})
+            source = str(values.get("source") or "user").strip().casefold()
+            if source not in {"user", "stated"}:
+                raise ValueError("Only explicit user-stated Memory can be saved.")
+            values["source"] = "stated"
+            payload = self.store.create_agent_memory(values)
         except ValueError as exc:
             raise AgentGatewayError(str(exc), status_code=400) from exc
         except OSError as exc:
@@ -48,6 +53,15 @@ class AcceptedMemory:
         except OSError as exc:
             raise AgentGatewayError("Memory storage is unavailable.", status_code=503) from exc
         return {**payload, "memory": redact_sensitive(safe_memory_record(payload["memory"]))}
+
+    def get(self, memory_id: str, *, project_root: str | None = None) -> dict[str, Any] | None:
+        record = self.store.get(memory_id)
+        if record is None or not _visible_memory(record):
+            return None
+        if project_root is not None and (not stated_memory_entry(record)
+                or not self.store.in_scope(record, self.store._normalized_project(project_root))):
+            return None
+        return redact_sensitive(safe_memory_record(record))
 
     def clear(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         try:

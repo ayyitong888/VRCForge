@@ -186,7 +186,7 @@ def collect_automatic_chat_sources(
     enabled_at: str,
     accepted_memories: Iterable[Mapping[str, Any]] = (),
 ) -> list[SourceProjection]:
-    """Keep only new, short, unmodified direct preference/fact sources."""
+    """Keep only new, short, unmodified preferences and explicit user corrections or decisions."""
 
     watermark = _parse(enabled_at)
     if watermark is None:
@@ -231,7 +231,8 @@ def collect_automatic_chat_sources(
             created is None
             or created <= watermark
             or created > latest_allowed
-            or record.get("signalKind") not in {"preference", "fact"}
+            or record.get("signalKind") not in {"preference", "correction", "decision"}
+            or (scope.kind == "project" and record.get("signalKind") != "preference")
             or record.get("hasAttachments")
             or not text
             or len(text) > 320

@@ -163,7 +163,8 @@ class MemoryReviewHost:
     ) -> None:
         self.service = service
         self._automatic_pipeline = AutomaticMemoryPipeline(
-            service.review_store.store_path.parent / "automatic-memory.json", service.accepted_store
+            service.review_store.store_path.parent / "automatic-memory.json",
+            lock=service.transaction_lock,
         )
         self.runtime = runtime
         self._resolve_scope = resolve_scope
@@ -1714,26 +1715,21 @@ class MemoryReviewHost:
             await self._await_callback(self._on_memory_changed, canonical_project)
         return self.snapshot(requested_project_root=canonical_project)
 
-    async def _execute_dreaming(self, generation: int, prepared: dict | None = None) -> dict[str, Any]:
+    async def _execute_dreaming(self, generation: int, project_root: str) -> dict[str, Any]:
         if not self._idle_gate.is_current(generation):
             raise asyncio.CancelledError
-        if prepared is None:
-            prepared = await asyncio.to_thread(self.service.prepare_dreaming)
+        prepared = await asyncio.to_thread(self.service.prepare_dreaming, project_root=project_root)
         if not prepared.get("prepared"):
             return {**prepared, "deduplicatedCount": 0}
-        methods = prepared.get("workType") == "diagnostic_method"
 
         def enabled() -> bool:
             if not self._idle_gate.is_current(generation):
                 return False
-            if methods:
+            if project_root:
                 scope = self.configured_background_scope()
-                return bool(scope and scope[:2] == ("project", prepared["projectRoot"]) and self.service.diagnostic_dreaming_enabled())
+                if not scope or scope[:2] != ("project", project_root):
+                    return False
             return self.service.memory_preferences()["memoryEnabled"]
-
-        def record_failure(failure_class):
-            if not methods or enabled():
-                self.service.record_dreaming_failure(prepared, failure_class)
 
         run_id = str(prepared.get("runId") or "")
         self._set_dreaming_status(run_id, {"phase": "preflight", "attempt": 0})
@@ -1747,7 +1743,7 @@ class MemoryReviewHost:
             or not provider_context.credential_ready
         ):
             failure_class = "auth" if provider_context.provider and provider_context.model else "schema"
-            await asyncio.to_thread(record_failure, failure_class)
+            await asyncio.to_thread(self.service.record_dreaming_failure, prepared, failure_class)
             if self._on_bounded_warning is not None:
                 self._on_bounded_warning(failure_class)
             await self._await_callback(self._on_changed)
@@ -1762,35 +1758,13 @@ class MemoryReviewHost:
             if not enabled():
                 raise MemoryReviewCommitDeferred("Dreaming was disabled or revoked.")
 
-        token_cap = prepared.get("tokenCap", DREAMING_OUTPUT_TOKEN_CAP)
-        usage = {}
-        if methods:
-            config = self.service.review_store.snapshot()["config"]
-            cost_cap = config["costCapUsd"]
-            input_price, output_price = config["inputCostPerMillionUsd"], config["outputCostPerMillionUsd"]
-            upper = (prepared["maxInputBytes"] * input_price + 2 * token_cap * output_price) / 1_000_000
-            if cost_cap and ((provider_context.provider, provider_context.model) != (config["provider"], config["model"])
-                             or min(input_price, output_price) <= 0 or upper * TOTAL_PROVIDER_ATTEMPTS > cost_cap):
-                await asyncio.to_thread(record_failure, "schema")
-                await self._await_callback(self._on_changed)
-                return {"due": True, "reason": "monetary_cap", "runId": run_id, "methodCount": 0}
-
         def invoke(payload):
             require_enabled()
-            response = self._provider_call(provider_context.settings, payload, token_cap)
-            if methods:
-                self._add_provider_usage(usage, response.get("usage"), cost_cap, input_price, output_price)
-            return response
+            return self._provider_call(provider_context.settings, payload, DREAMING_OUTPUT_TOKEN_CAP)
 
         def provider_call() -> Mapping[str, Any]:
-            if methods:
-                usage["attempts"] = usage.get("attempts", 0) + 1
-                if upper:
-                    usage.update(costAccounting="bounded_retry", costUpperBoundUsd=usage["attempts"] * upper)
             first_pass = invoke(prepared["request"])
             reviewed = invoke(self.service.build_dreaming_review_request(prepared, first_pass))
-            if methods:
-                return {"reviewed": True, "methods": reviewed.get("methods")}
             return {"reviewed": True, "duplicateGroups": list(reviewed.get("duplicateGroups") or [])}
 
         committed: dict[str, Any] = {}
@@ -1820,7 +1794,7 @@ class MemoryReviewHost:
         )
         if not runtime_result.ok:
             if runtime_result.status not in {"cancelled", "capacity", "duplicate"}:
-                await asyncio.to_thread(record_failure, runtime_result.failure_class or runtime_result.status)
+                await asyncio.to_thread(self.service.record_dreaming_failure, prepared, runtime_result.failure_class or runtime_result.status)
                 if self._on_bounded_warning is not None:
                     self._on_bounded_warning(
                         runtime_result.failure_class or runtime_result.status
@@ -1833,29 +1807,18 @@ class MemoryReviewHost:
                 "deduplicatedCount": 0,
             }
 
-        result = committed
-        if methods:
-            result["usage"] = usage
         await self._await_callback(self._on_changed)
-        if result.get("methodCount"):
-            await self._await_callback(self._on_memory_changed, prepared.get("projectRoot", ""))
-        elif result.get("deduplicatedCount"):
-            await self._await_callback(self._on_memory_changed, "")
-        return result
+        return committed
 
     async def schedule_due_background(self, blocker: BackgroundBlocker) -> bool:
         if self.background_active:
             return False
-        dreaming_due = await asyncio.to_thread(self.service.due_dreaming)
-        configured = None
-        prepared = None
-        if not dreaming_due.get("due"):
-            configured = self.configured_background_scope()
-            if configured and configured[0] == "project":
-                prepared = await asyncio.to_thread(self.service.prepare_diagnostic_dreaming, configured[1])
-        if dreaming_due.get("due") or prepared:
+        configured = self.configured_background_scope()
+        project_root = configured[1] if configured else ""
+        dreaming_due = await asyncio.to_thread(self.service.due_dreaming, project_root=project_root)
+        if dreaming_due.get("due"):
             def blocked():
-                return blocker() or (self._diagnostic_blocker(prepared["projectRoot"]) if prepared else "")
+                return blocker() or (self._diagnostic_blocker(project_root) if project_root else "")
 
             generation = await self._idle_gate.try_acquire_async(
                 blocked,
@@ -1864,7 +1827,7 @@ class MemoryReviewHost:
             if generation is None:
                 return False
             try:
-                task = asyncio.create_task(self._execute_dreaming(generation, prepared))
+                task = asyncio.create_task(self._execute_dreaming(generation, project_root))
             except BaseException:
                 self._idle_gate.release(generation)
                 raise

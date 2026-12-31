@@ -775,6 +775,7 @@ TURN_COMPLETION = TurnCompletion(
     CROSS_SESSION.notify_available,
 )
 AGENT_GATEWAY.turns._runtime_turn_completed = TURN_COMPLETION.publish
+AGENT_GATEWAY.turns.review_guidance = partial(reflection_application.queue_guidance_review, EVENT_BUS.event_loop, AGENT_GATEWAY.audit.append)
 APP_TURNS = AppTurns(
     engine=AGENT_GATEWAY.turns, read_session=AGENT_GATEWAY.continuations.get_runtime_session,
     runs=AGENT_GATEWAY.runtime_runs, queue=RUNTIME_QUEUE_PORT, configuration=PROVIDER_CONFIGURATION,
@@ -2515,7 +2516,7 @@ RUNTIME_PLANNER = RuntimePlannerService(
     skill_mains=EXTERNAL_INSTALLED_SKILL_REGISTRY.main_instructions,
     compactor=turn_compaction.TurnCompactor(
         _RUNTIME_PLANNER_TURN, _RUNTIME_PLANNER_MODEL.prepare,
-        goal=AGENT_GATEWAY.goal, memory_access=AGENT_GATEWAY.memory_access,
+        goal=AGENT_GATEWAY.goal,
         checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery, approval_transactions=AGENT_GATEWAY.approval_transactions,
         runtime_runs=AGENT_GATEWAY.runtime_runs,
     ),

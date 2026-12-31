@@ -4009,7 +4009,6 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
         and item.func.id == "getattr"
     ]
     assert sorted(metadata_accesses) == sorted([
-        "getattr(compactor, 'admit_project_memory', None)",
         "getattr(exc, 'code', None)",
         "getattr(exc, 'commit_state', '')",
         "getattr(exc, 'external_error', None)",

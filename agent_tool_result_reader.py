@@ -135,7 +135,7 @@ _RESTRICTED = frozenset({
     "vrcforge_vision_audit", "vrcforge_vision_audit_multi", "vrcforge_read_text_file",
     "vrcforge_search_text", "vrcforge_find_files", "vrcforge_list_directory",
     "vrcforge_web_fetch", "vrcforge_web_search", "shell", "unity_shell",
-    "vrcforge_execute_shell", "vrcforge_shell_process", "vrcforge_list_memory",
+    "vrcforge_execute_shell", "vrcforge_shell_process", "vrcforge_list_memory", "vrcforge_read_memory",
     "vrcforge_remember_memory", "vrcforge_delete_memory", "vrcforge_read_installed_skill",
     "vrcforge_list_installed_skills",
 })

@@ -674,9 +674,6 @@ class SettledTurn:
              **goal_recovery.terminal_fields(params, payload, terminal_turn_status),
              **({"memoryCandidates": memory_candidates} if memory_candidates else {})}
         )
-        if memory_candidates:
-            memory_access.admit_verified_project_memory(self.project_root, memory_candidates, memory_evidence)
-
         payload.update({key: terminal_record[key] for key in ("completedAt", "startedAt")
                         if ensure_dict(terminal_record).get(key)})
         return payload

@@ -83,7 +83,7 @@ def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(
     assert "Source chatId: general-chat-real-id" in prompt
     assert sources[0].source_id not in prompt
     scoped = gateway.turns.runtime_observe("new-project-session", str(project))["automaticMemory"]
-    assert "Prefer concise answers" in scoped["summary"]
+    assert "Prefer concise answers" not in scoped["summary"]
     assert "Project wardrobe" not in scoped["summary"]
     assert scoped["sources"] == [{"chatId": evidence.source_id}]
     other = gateway.turns.runtime_observe("other-project-session", str(tmp_path / "other"))["automaticMemory"]
@@ -99,10 +99,9 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
 
     def answer(request):
         wire = json.dumps(request["messages"])
-        assert all(row["memoryId"] in wire for row in selected.values())
-        ids = [selected["automatic"]["memoryId"], selected["explicit"]["memoryId"]]
+        assert selected["explicit"]["memoryId"] in wire
         return call("memory-final", "vrcforge_runtime_action", {
-            "action": "reply", "reply": "A concise answer.", "memory_ids": [*ids, "unavailable", ids[0]],
+            "action": "reply", "reply": "A concise answer.",
         })
 
     gateway, model, _ = setup_gateway(tmp_path, [
@@ -139,13 +138,12 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
         **({"sourceIds": [evidence.source_id]} if payload["phase"] == "consolidate" else {}),
     })
     selected["explicit"] = gateway.memory_access.create({
-        "text": "Prefer bullet lists.", "scope": "user",
+        "text": "Prefer bullet lists.", "scope": "project" if project_root else "user",
+        "projectRoot": project_root,
     })["memory"]
     gateway.memory_access.create({"text": "Unused preference.", "scope": "user"})
     raw = gateway.turns.runtime_observe("preflight", project_root)["automaticMemory"]["items"]
-    selected["automatic"] = raw[-1]
-    assert selected["automatic"]["scope"] == "user"
-    assert selected["automatic"]["source"] == "automatic_summary"
+    assert not raw if project_root else bool(raw)
 
     def turn(number):
         message = current_message if number == 3 else "How should I present it?"
@@ -158,59 +156,80 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
     messages = model.requests[-1]["messages"]
     wire = json.dumps(messages)
     assert any(row["role"] == "user" and current_message in str(row.get("content")) for row in messages)
-    assert "The current user's exact words and fresh observations take precedence" in wire
-    assert "Automatically derived general-conversation summary" in wire
-    assert "do not establish a user-confirmed preference" in wire
+    assert "Cross-conversation Memory index" in wire
+    assert "Automatically derived general-conversation summary" not in wire
+    assert "do not establish a user-confirmed preference" not in wire
     assert "Saved memories (mem_*):" in wire
-    expected = [{"id": row["memoryId"], "text": row["text"]} for row in (
-        selected["automatic"], selected["explicit"],
-    )]
-    assert result["memoryUsage"] == expected
     assert result["plan"]["reply"] == "A concise answer."
     assert "memoryUsage" not in result["plan"]
-    assert gateway.continuations.get_runtime_session("memory-session", client_turn_id="memory-3")["response"]["memoryUsage"] == expected
+    assert "memoryUsage" not in gateway.continuations.get_runtime_session("memory-session", client_turn_id="memory-3")["response"]
     preferences["crossSessionEnabled"] = False
     assert "memoryUsage" not in turn(4)
     assert len(model.requests) == 4
 
 
-def test_native_reply_cites_an_older_memory_from_a_successful_list_receipt(tmp_path, monkeypatch):
+def test_native_reply_cites_an_older_memory_only_after_reading_its_full_text(tmp_path, monkeypatch):
     from backend.host import composition
 
     older = {}
 
-    def answer(request):
+    def select_memory(request):
         receipt = next(item["content"] for item in request["messages"] if item["role"] == "tool")
         assert older["memoryId"] in receipt
-        assert older["text"] in receipt
+        assert "cerulean" in receipt and "end of the preference" not in receipt
+        return call("read-memory", "read_memory", {"memoryId": older["memoryId"]})
+
+    def answer(request):
+        receipt = next(item["content"] for item in reversed(request["messages"]) if item["role"] == "tool")
+        assert older["memoryId"] in receipt and older["text"] in receipt
         return call("list-final", "vrcforge_runtime_action", {
             "action": "reply", "reply": "Use the saved color.", "memory_ids": [older["memoryId"]],
         })
 
     gateway, model, _ = setup_gateway(tmp_path, [
-        call("list-memory", "list_memory", {"query": "cerulean"}), answer,
+        call("list-memory", "list_memory", {"query": "cerulean"}), select_memory, answer,
     ])
     register_memory_tools(gateway, lambda _ids: None)
     monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(gateway.turns.runtime_planner, "_catalog", composition.create_runtime_planner_catalog())
-    older.update(gateway.memory_access.create({"text": "My palette is cerulean.", "scope": "user"})["memory"])
+    body = "My palette is cerulean. " + "Use this for clothing. " * 10 + "The end of the preference."
+    older.update(gateway.memory_access.create({"text": body, "scope": "user"})["memory"])
     for index in range(12):
         gateway.memory_access.create({"text": f"Newer preference {index}.", "scope": "user"})
     response = gateway.turns.run_turn({"message": "Recall my palette.", "sessionId": "listed-memory-session"})
-    assert len(model.requests) == 2
+    assert len(model.requests) == 3
     assert older["memoryId"] not in json.dumps(model.requests[0]["messages"])
-    assert response.get("memoryUsage") == [{"id": older["memoryId"], "text": older["text"]}], response["plan"]
+    assert response.get("memoryUsage") == [{"id": older["memoryId"], "text": body}], response["plan"]
 
 
 def test_json_reply_cites_only_present_memory_ids():
     model = FakeModel(PlannerModelResult(json.dumps({
         "action": "reply", "reply": "Use a short answer.", "memory_ids": ["mem_real", "mem_guessed"],
     })))
-    observe = {"memory": {"items": [{"memoryId": "mem_real", "scope": "user", "text": "Keep it short."}]}}
+    observe = {"memory": {"items": [{"memoryId": "mem_real", "scope": "user", "kind": "preference",
+                                     "source": "stated", "preview": "Keep it short."}]}}
     result = service(model=model).plan_agent_turn("Answer my question.", {}, observe)
     assert "mem_real" in model.prompts[0] and "Keep it short." in model.prompts[0]
     assert result["reply"] == "Use a short answer."
-    assert result["memoryUsage"] == [{"id": "mem_real", "text": "Keep it short."}]
+    assert "memoryUsage" not in result
+
+
+def test_memory_index_requires_same_scope_id_read_for_full_text_and_citation():
+    from backend.context.instructions import _available_memory_items, _cited_memory_items, _listed_memory_items
+
+    body = "User explicitly prefers this exact wording " + ("with context " * 40)
+    observe = {"memory": {"items": [{"memoryId": "mem_scope", "scope": "project", "kind": "preference",
+                                     "source": "stated", "preview": body[:180]}]}}
+    index = _available_memory_items(observe)
+    assert index[0]["preview"]
+    assert "text" not in index[0]
+    assert _cited_memory_items(["mem_scope"], index) == []
+    read = _listed_memory_items({"tool": "vrcforge_read_memory", "status": "executed", "result": {
+        "ok": True, "memory": {"memoryId": "mem_scope", "scope": "project", "kind": "preference", "text": body},
+    }})
+    assert _cited_memory_items(["mem_scope"], read) == [{"id": "mem_scope", "text": body}]
+    assert not _listed_memory_items({"tool": "vrcforge_read_memory", "outcome": {"status": "denied"},
+                                     "result": {"ok": True, "memory": read[0]}})
 
 
 def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_path):
@@ -234,7 +253,6 @@ def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_pat
         "sources": {item.source_id: {**item.reference(), "summary": old_summary}},
     }}}).encode()
     pipeline.path.write_bytes(raw_store)
-    gateway.memory_access.create({"scope": "project", "projectRoot": str(tmp_path), "kind": "fact", "text": old_summary})
     proof = project_memory_evidence([
         {"tool": "vrcforge_get_asset_info", "receiptId": "asset", "outcome": {"status": "ok"},
          "result": {"ok": True, "assetPath": path, "isPrefab": True}},
@@ -242,8 +260,8 @@ def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_pat
          "rootCause": {"confirmed": True, "category": "dependency", "targetPath": path,
                        "requiredPath": "Assets/Common/Material.mat"}}},
     ])
-    handles = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in proof]
-    assert len(gateway.memory.store.admit_project_memories(str(tmp_path), handles, proof)) == 2
+    assert len(proof) == 2
+    assert gateway.memory.store.list(project_root=str(tmp_path)) == []
 
     run_native(gateway, tmp_path, sessionId="source-task", clientTurnId="a1", message=original_choice)
     run_native(gateway, tmp_path, sessionId="fresh-task", clientTurnId="c1", message="The arms disappeared.")
@@ -263,7 +281,7 @@ def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_pat
     assert old_summary not in wire and original_choice not in wire and "summary:project" not in wire
     assert path not in wire and "Assets/Common/Material.mat" not in wire
     explicit = gateway.memory.list(project_root=str(tmp_path), scope="project")["memories"]
-    assert {row.get("receiptId") for row in explicit if row.get("receiptId")} == {"asset", "dependency"}
+    assert explicit == []
     assert "The arms disappeared." in wire and "inspection" in wire
     assert "Source chatId: " + item.source_id in wire
     assert old_slot in state.native_conversation("fresh-task", binding=binding)["messages"]

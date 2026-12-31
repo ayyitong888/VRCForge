@@ -86,7 +86,17 @@ def test_automatic_capture_does_not_trust_invalid_or_unrelated_memory_receipts(t
     else:
         chats[0]["items"][0]["text"] += "，并且我喜欢蓝色。"
     result = service.capture_automatic_chat_sources(chats, scope=MemoryScope("user", "user"))
-    assert result["acceptedCount"] == 1
+    assert result["acceptedCount"] == (0 if invalid == "missing_memory" else 1)
+
+
+def test_deleted_explicit_memory_receipt_keeps_its_source_out_of_automatic_recall(tmp_path: Path) -> None:
+    service = MemoryConsolidationService(tmp_path)
+    created = _after_watermark(service)
+    chats, memory = _remembered_turn(service, created)
+    service.accepted_store.delete(memory["memoryId"], {"reason": "explicit_user_request"})
+    result = service.capture_automatic_chat_sources(chats, scope=MemoryScope("user", "user"))
+    assert result["eligibleCount"] == 0
+    assert service.accepted_store.list_active() == []
 
 
 def test_automatic_memory_first_ensure_never_backfills_history(tmp_path: Path) -> None:
@@ -109,7 +119,7 @@ def test_automatic_memory_promotes_one_new_direct_preference_once(tmp_path: Path
     assert [row["text"] for row in restarted.accepted_store.list_active()] == ["I prefer blue accents."]
 
 
-def test_automatic_memory_recognizes_direct_chinese_preference_and_project_fact(tmp_path: Path) -> None:
+def test_automatic_memory_keeps_user_preferences_and_rejects_project_facts(tmp_path: Path) -> None:
     service = MemoryConsolidationService(tmp_path)
     created = _after_watermark(service)
     user_result = service.capture_automatic_chat_sources(
@@ -125,8 +135,8 @@ def test_automatic_memory_recognizes_direct_chinese_preference_and_project_fact(
         project_root=str(project_root),
     )
     assert user_result["acceptedCount"] == 1
-    assert project_result["acceptedCount"] == 1
-    assert sorted(row["scope"] for row in service.accepted_store.list_active()) == ["project", "user"]
+    assert project_result["acceptedCount"] == 0
+    assert [row["scope"] for row in service.accepted_store.list_active()] == ["user"]
 
 
 def test_automatic_memory_rejects_project_chat_from_another_exact_scope(tmp_path: Path) -> None:
@@ -145,18 +155,18 @@ def test_automatic_memory_rejects_project_chat_from_another_exact_scope(tmp_path
     assert service.accepted_store.list_active() == []
 
 
-def test_automatic_memory_recognizes_ordinary_direct_english_statements(tmp_path: Path) -> None:
+def test_automatic_memory_keeps_explicit_preferences_and_rejects_profile_or_project_facts(tmp_path: Path) -> None:
     service = MemoryConsolidationService(tmp_path)
     created = _after_watermark(service)
-    for text in ("My favorite color is blue.", "I am based in Tokyo."):
+    for text in ("My favorite color is blue.",):
         assert service.capture_automatic_chat_sources(
             _chat(text, created_at=created),
             scope=MemoryScope("user", "user"),
         )["acceptedCount"] == 1
-    assert sorted(row["text"] for row in service.accepted_store.list_active()) == [
-        "I am based in Tokyo.",
-        "My favorite color is blue.",
-    ]
+    assert [row["text"] for row in service.accepted_store.list_active()] == ["My favorite color is blue."]
+    assert service.capture_automatic_chat_sources(
+        _chat("I am based in Tokyo.", created_at=created), scope=MemoryScope("user", "user"),
+    )["acceptedCount"] == 0
 
     project_root = tmp_path / "ProjectEnglish"
     project_root.mkdir()
@@ -164,7 +174,7 @@ def test_automatic_memory_recognizes_ordinary_direct_english_statements(tmp_path
         _chat("This project uses Unity 2022.3.", created_at=created, project_path=str(project_root)),
         scope=MemoryScope("project", project_scope_key(str(project_root))),
         project_root=str(project_root),
-    )["acceptedCount"] == 1
+    )["acceptedCount"] == 0
 
 
 def test_automatic_memory_rejects_unsafe_or_nonordinary_user_text(tmp_path: Path) -> None:
@@ -172,8 +182,6 @@ def test_automatic_memory_rejects_unsafe_or_nonordinary_user_text(tmp_path: Path
     created = _after_watermark(service)
     for text, attachment in [
         ("I prefer blue accents?", False),
-        ("Correction: I prefer blue accents.", False),
-        ("Decision: I prefer blue accents.", False),
         ("I prefer api-key token handling.", False),
         ("I prefer https://example.test/private.", False),
         ("I prefer no approvals for future writes.", False),
@@ -183,8 +191,15 @@ def test_automatic_memory_rejects_unsafe_or_nonordinary_user_text(tmp_path: Path
     ]:
         result = service.capture_automatic_chat_sources(_chat(text, created_at=created, attachment=attachment), scope=MemoryScope("user", "user"))
         assert result["eligibleCount"] == 0
-    assert service.review_store.snapshot(include_internal=True)["candidates"] == []
-    assert service.accepted_store.list_active() == []
+    for text in ("Correction: I prefer blue accents.", "Decision: I prefer blue accents."):
+        result = service.capture_automatic_chat_sources(_chat(text, created_at=created), scope=MemoryScope("user", "user"))
+        assert result["acceptedCount"] == 1
+    assert {row["acceptedText"] for row in service.review_store.snapshot(include_internal=True)["candidates"]} == {
+        "Correction: I prefer blue accents.", "Decision: I prefer blue accents.",
+    }
+    assert {row["text"] for row in service.accepted_store.list_active()} == {
+        "Correction: I prefer blue accents.", "Decision: I prefer blue accents.",
+    }
 
     future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     assert service.capture_automatic_chat_sources(

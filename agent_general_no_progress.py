@@ -26,7 +26,8 @@ LOOP_REASONS = {
 LOOP_REMIND_THRESHOLD = 3
 LOOP_STOP_THRESHOLD = 6
 
-_IN_PROGRESS_STATUSES = frozenset({"pending", "running", "in_progress", "queued", "approval_pending", "pending_approval", "awaiting_approval"})
+_IN_PROGRESS_STATUSES = frozenset({"pending", "polling", "running", "in_progress", "queued",
+                                   "approval_pending", "pending_approval", "awaiting_approval"})
 
 
 def _fields(value: Any) -> Mapping[str, Any]:
@@ -161,18 +162,12 @@ def _canonical_json(value: Any, *, strip_keys: tuple[str, ...] = ()) -> str:
 
 
 def _is_pending_or_polling_result(*, polling: bool = False, status: str = "", result: Any = None) -> bool:
-    if polling:
+    if polling or str(status or "").strip().casefold() in _IN_PROGRESS_STATUSES:
         return True
-    if str(status or "").strip().casefold() in _IN_PROGRESS_STATUSES:
-        return True
-    if isinstance(result, Mapping):
-        inner_status = str(result.get("status") or "").strip().casefold()
-        if inner_status in _IN_PROGRESS_STATUSES:
+    for row in (_fields(result), _fields(_fields(result).get("result"))):
+        if str(row.get("status") or "").strip().casefold() in _IN_PROGRESS_STATUSES:
             return True
-        if result.get("enterPlayModePending") is True or result.get("pending") is True:
-            return True
-        nested = result.get("result")
-        if isinstance(nested, Mapping) and str(nested.get("status") or "").strip().casefold() in _IN_PROGRESS_STATUSES:
+        if any(row.get(key) is True for key in ("enterPlayModePending", "pending", "polling")):
             return True
     return False
 
@@ -190,14 +185,13 @@ class ToolLoopProgress:
 
     def __init__(self, project_root: str = "") -> None:
         self._project_root = project_root.replace("\\", "/")
+        self.reset()
+
+    def reset(self) -> None:
         self._last_signature: tuple[str, str, str] | None = None
         self._streak = 0
         self.reminded_reason = ""
-
-    def reset(self) -> None:
-        self._last_signature = None
-        self._streak = 0
-        self.reminded_reason = ""
+        self.signal = ""
 
     def record(
         self,
@@ -212,6 +206,8 @@ class ToolLoopProgress:
         **_ignored: Any,
     ) -> str:
         if _is_pending_or_polling_result(polling=polling, status=status, result=result):
+            self.reset()
+            self.signal = "waiting"
             return ""
         tool_key = str(tool or action_id or "").strip()
         signature = (
@@ -220,8 +216,11 @@ class ToolLoopProgress:
             _canonical_json(result, strip_keys=diagnostic_fields),
         )
         if signature == self._last_signature:
+            self.signal = "unchanged"
             self._streak += 1
         else:
+            same_call = self._last_signature is not None and signature[:2] == self._last_signature[:2]
+            self.signal = "changed" if same_call else "settled"
             self._last_signature = signature
             self._streak = 1
             self.reminded_reason = ""

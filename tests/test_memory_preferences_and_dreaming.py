@@ -74,7 +74,7 @@ def test_memory_preferences_gate_capture_without_deleting_existing_memory(tmp_pa
     assert service.accepted_store.get(str(existing["memoryId"])) is not None
 
 
-def test_dreaming_requires_second_model_review_before_deduplicating_saved_memory(
+def test_dreaming_requires_second_review_then_user_approval_before_deduplication(
     tmp_path: Path,
 ) -> None:
     service = MemoryConsolidationService(tmp_path)
@@ -90,28 +90,28 @@ def test_dreaming_requires_second_model_review_before_deduplicating_saved_memory
     })
     false_positive_keep = service.accepted_store.create({
         "scope": "user",
-        "kind": "fact",
-        "text": "The project uses Unity 2022.3.",
+        "kind": "preference",
+        "text": "I prefer the Unity editor in Japanese.",
     })
     false_positive_remove = service.accepted_store.create({
         "scope": "user",
-        "kind": "fact",
+        "kind": "preference",
         "text": "The preferred editor language is English.",
     })
     missed_keep = service.accepted_store.create({
         "scope": "user",
-        "kind": "fact",
+        "kind": "workflow",
         "text": "Status reports should include validation results.",
     })
     missed_remove = service.accepted_store.create({
         "scope": "user",
-        "kind": "fact",
+        "kind": "workflow",
         "text": "Include validation results in status reports.",
     })
     extra_one = service.accepted_store.create({
         "scope": "user",
-        "kind": "fact",
-        "text": "The release branch is main.",
+        "kind": "preference",
+        "text": "Use my short branch names.",
     })
     extra_two = service.accepted_store.create({
         "scope": "user",
@@ -149,6 +149,9 @@ def test_dreaming_requires_second_model_review_before_deduplicating_saved_memory
     }
     result = service.commit_dreaming(prepared, reviewed, run_at)
 
+    assert result["reason"] == "proposed" and result["deduplicatedCount"] == 0
+    assert len(service.accepted_store.list_active()) == 8
+    result = service.decide_dreaming(result["runId"], "accept", expected_revision=result["revision"])
     assert result["reason"] == "completed"
     assert result["deduplicatedCount"] == 2
     active_ids = {str(row["memoryId"]) for row in service.accepted_store.list_active()}
@@ -168,7 +171,7 @@ def test_dreaming_requires_second_model_review_before_deduplicating_saved_memory
     later = run_at + timedelta(days=2)
     for index in range(5):
         service.accepted_store.create({
-            "scope": "user", "kind": "fact", "text": f"New unique memory {index}.",
+            "scope": "user", "kind": "preference", "text": f"New unique memory {index}.",
         })
     assert service.commit_dreaming(
         service.prepare_dreaming(later),
@@ -200,7 +203,7 @@ def test_dreaming_uses_saved_memory_even_when_cross_session_recall_is_disabled(
     for index in range(5):
         service.accepted_store.create({
             "scope": "user",
-            "kind": "fact",
+            "kind": "preference",
             "text": f"Saved Memory {index}.",
         })
     result = service.prepare_dreaming(datetime.now(timezone.utc))
