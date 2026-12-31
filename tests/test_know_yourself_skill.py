@@ -140,7 +140,7 @@ def _skill_registry() -> dict[str, Any]:
                 "permissionMode": "read_only",
                 "riskLevel": "low",
                 "whenToUse": "before project work",
-                "allowedTools": ["vrcforge_know_yourself"],
+                "recommendedTools": ["vrcforge_know_yourself"],
                 "entrypointTool": "vrcforge_know_yourself",
                 "validation": {"status": "ok", "reasons": []},
             },
@@ -156,7 +156,7 @@ def _skill_registry() -> dict[str, Any]:
                 "permissionMode": "read_only",
                 "riskLevel": "low",
                 "whenToUse": "fixture",
-                "allowedTools": ["missing_tool"],
+                "recommendedTools": ["missing_tool"],
                 "validation": {
                     "status": "error",
                     "reasons": [r"unknown tool from C:\private\UnityProject"],

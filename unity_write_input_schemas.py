@@ -512,8 +512,13 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "title": {"type": "string", "maxLength": 120},
             "description": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Short plain-text summary of what the Skill does."},
             "instructions": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "Skill instructions as Markdown. Preserve actual line breaks, indentation and intentional escapes inside code."},
+            "recommendedTools": {
+                "type": "array", "items": {"type": "string"}, "maxItems": 64,
+                "description": "Tool discovery hints. These do not change permissions.",
+            },
             "allowedTools": {
-                "type": "array", "items": {"type": "string"}, "maxItems": 64
+                "type": "array", "items": {"type": "string"}, "maxItems": 64,
+                "description": "Legacy spelling for recommendedTools.",
             },
             "entrypointTool": {"type": "string"},
             "permissionMode": {

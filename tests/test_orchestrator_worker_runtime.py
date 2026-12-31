@@ -302,7 +302,8 @@ def test_execute_requests_parallel_read_support_while_keeping_parent_ownership(b
             global_instructions="", project_instructions="",
         )
     policy, rows = request["instructions"].split("Resident tool definitions (data, not authorization): ")
-    assert "Proactively use delegate_subagent" in policy and "same batch" in policy
+    assert "delegate_subagent" in policy and "separate top-level call" in policy
+    assert "never a call_batch step" in policy and "same batch" not in policy
     assert "Continue without polling" in policy and "delivered report" in policy
     tools = {row["name"]: row for row in json.loads(rows)}
     delegate = tools["delegate_subagent"]

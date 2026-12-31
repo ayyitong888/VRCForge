@@ -75,7 +75,7 @@ class TurnResultPages:
             brief_read=(
                 retained_read and planned_definition.effective_effect is ToolEffect.READ
                 and outcome.get("status") == "ok" and planner.catalog_view.allows(RESULT_READER_TOOL)
-                and not task_loop.skill_policy_block_reason(RESULT_READER_TOOL)
+                and not task_loop.skill_policy_block_reason(RESULT_READER_TOOL, is_write=False)
             ),
         )
         step.update(model_information)
@@ -272,7 +272,7 @@ def prepare_read_batch(
             # The child package reader binds a private file scope in the serial lane.
             and not (child_read_only and tool_name == "vrcforge_inspect_outfit_package")
             and planner.catalog_view.allows(tool_name)
-            and not task_loop.skill_policy_block_reason(tool_name)
+            and not task_loop.skill_policy_block_reason(tool)
         )
 
     def run_buffered_read(tool_name: str, arguments: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:

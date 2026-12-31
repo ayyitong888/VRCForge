@@ -194,7 +194,7 @@ def test_installed_skill_instructions_and_one_support_file_load_independently(
         assert instructions["status"] == "ok"
         result = instructions["result"]
         assert result["instructions"].startswith("Use Modular Avatar")
-        assert result["allowedTools"] == ["vrcforge_health"]
+        assert result["recommendedTools"] == ["vrcforge_health"]
         assert set(result["supportFiles"]) == {
             "references/workflow.md",
             "workflows/head.json",

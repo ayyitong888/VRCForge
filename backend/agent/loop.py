@@ -579,12 +579,13 @@ def run_turn_body(
         request = ensure_dict(target)
         tool = str(request.get("tool") or "")
         arguments = ensure_dict(request.get("arguments"))
-        if not tool or not self.runtime_planner.catalog_view.allows(tool) or task_loop.skill_policy_block_reason(tool):
+        definition = self.tool_for_name(tool)
+        if (not tool or not self.runtime_planner.catalog_view.allows(tool)
+                or task_loop.skill_policy_block_reason(definition or tool)):
             return None
-        if (is_shell_process_observation(tool, arguments) and self.tool_for_name(tool) is not None
+        if (is_shell_process_observation(tool, arguments) and definition is not None
                 and arguments.get("action") == "poll" and arguments.get("sessionId")):
             return tool, arguments, True
-        definition = self.tool_for_name(tool)
         if not (definition and definition.polling and read_continuation_allowed(tool)
                 and (not status_only or definition.effective_effect is ToolEffect.READ)):
             return None
@@ -1004,10 +1005,11 @@ def run_turn_body(
     )
 
     def shell_poll_allowed() -> bool:
+        definition = self.tool_for_name("vrcforge_shell_process")
         return bool(native_binding and not shell_step.options.get("background")
-                    and self.tool_for_name("vrcforge_shell_process") is not None
+                    and definition is not None
                     and self.runtime_planner.catalog_view.allows("vrcforge_shell_process")
-                    and not task_loop.skill_policy_block_reason("vrcforge_shell_process"))
+                    and not task_loop.skill_policy_block_reason(definition))
 
     pages = TurnResultPages(session_id, turn_id, project_root)
     read_batch = prepare_read_batch(
@@ -1463,6 +1465,7 @@ def run_turn_body(
 
             rejection = action_preparation.policy_rejection(
                 plan, action_kind, self.runtime_planner.catalog_view, task_loop,
+                self.tool_for_name, self.has_write_handler,
             )
             if rejection:
                 pause_plan = rejection.record(

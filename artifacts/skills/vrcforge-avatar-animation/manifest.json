@@ -5,7 +5,7 @@
   "version": "1.0.13",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "Author or repair VRChat outfit, hair or accessory animations, including menu-triggered states and clips that combine visibility, BlendShapes, materials and other animatable properties while preserving authored timelines.",
+  "description": "制作或排查 VRChat FX、菜单触发动画、显隐回跳和体型补偿。仅变更菜单位置或安装整件服装时无需重建动画。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
@@ -18,7 +18,6 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/animation.json",
     "guide": "references/workflow.md"
   },
   "targets": {
@@ -28,5 +27,10 @@
       "external-mcp"
     ],
     "avatarType": "VRChat"
+  },
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
   }
 }

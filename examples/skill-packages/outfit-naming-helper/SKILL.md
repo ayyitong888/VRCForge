@@ -1,35 +1,40 @@
 ---
 name: outfit-naming-helper
 title: Outfit Naming Helper
-description: Propose normalized outfit names and request one supervised atomic reference migration after preview.
+description: Rename a specific outfit object or parameter with its references intact. Excludes broad cleanup, asset-file renames and changes without an identified target.
 permission-mode: approval_required
 risk-level: high
-allowed-tools:
+recommended-tools:
+  - vrcforge_list_avatars
   - vrcforge_scan_animation_bindings
+  - vrcforge_scan_inbound_reference_closure
+  - vrcforge_scan_parameters
+  - vrcforge_scan_avatar_controls
   - vrcforge_preview_atomic_reference_rename
-  - vrcforge_request_apply
+  - vrcforge_atomic_reference_rename
 support-files:
-  - workflows/outfit-naming-helper.json
+  - references/guide.md
 test-command: python -m pytest tests/test_example_skill_packages.py -q
 ---
 
-Use this skill when the user asks to normalize one outfit object name or one
-expression parameter and the affected avatar, scene, and current binding
-evidence are known. Do not use it for bulk renames, unrelated hierarchy
-cleanup, or a request that has not identified the exact old and new names.
+# Outfit Naming Helper
 
-First call `vrcforge_scan_animation_bindings` in a read-only turn. Convert the
-selected label to a stable `Outfit_<PascalCase>` name, preserve meaningful
-alphanumeric tokens, keep it at most 32 characters, and report every affected
-binding or reference. Then call `vrcforge_preview_atomic_reference_rename` in a
-separate preview turn with exactly one `game_object` or `parameter` operation.
+## Names, paths and dependencies
 
-Only after the user chooses that exact preview, submit one
-`vrcforge_request_apply` call. Set `target_tool` to
-`vrcforge_unity_mcp_write`; set its `arguments` to the selected workflow
-wrapper containing `projectPath`, `toolName: vrc_atomic_reference_rename`, and
-the exact previewed operation arguments. Never call
-`vrcforge_unity_mcp_write`, `vrc_atomic_reference_rename`, or a raw rename tool
-directly. Never change the operation, target path, or new name after preview.
-VRCForge owns approval, checkpoint creation, validation, readback, and the
-separately approved checkpoint restore.
+- A hierarchy name participates in animation paths. A menu label, an Animator parameter and a scene object may share text while referring to independent things.
+- For a suggested label, a short Outfit_ prefix and PascalCase tokens preserve recognizable letters and numbers. Keep a suggested name within 32 characters. A user-specified name takes precedence.
+- Repeated child names and shared clips make a text replacement ambiguous. An exact parent, controller and binding identify the affected references.
+- Modular Avatar can rename parameters during the build. An authoring name and the resulting runtime name may differ by design.
+- An atomic reference rename keeps the selected object or parameter and its supported references together. A plain object rename can leave broken consumers.
+
+## Acceptance criteria
+
+- Identify the project, avatar, target kind, old identity and proposed new name. Explain collisions and unresolved references for this scope.
+- A scene path and a parameter with the same spelling stay independent unless both are explicitly included.
+- The affected bindings and consumers correspond to the chosen target. The applied operation matches the reviewed target and name.
+- The saved object path or parameter and its intended references agree, including affected clips or menu controls. Unrelated names and shared assets are preserved.
+- State any consumers outside the supported migration and the resulting uncertainty. A successful rename receipt alone cannot prove runtime appearance.
+
+## Further reading
+
+- [Object and parameter references](references/guide.md) describes which names participate in a reference and where a rename can be ambiguous.

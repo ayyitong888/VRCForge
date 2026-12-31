@@ -174,12 +174,8 @@ class PolicyRejection:
                 "error": {
                     "type": "skill_policy",
                     "code": self.reason,
-                    "likelyCauses": [
-                        f"The {self.owner} does not grant this tool to its instruction path."
-                    ],
-                    "nextActions": [
-                        f"Choose one of the {self.owner}'s allowed tools or stop and explain the mismatch."
-                    ],
+                    "likelyCauses": [f"The {self.owner} restricts this operation."],
+                    "nextActions": ["Respect the active restrictions. Use a permitted operation or report the blocked work."],
                     "retryable": True,
                 },
             },
@@ -216,14 +212,14 @@ class PolicyRejection:
                 **plan,
                 "summary": "Repeated Skill policy rejection was suppressed.",
                 "businessStatus": {"code": "skill_action_rejected", "message":
-                    "VRCForge stopped after the same action was rejected by the loaded Skill policy three times. Choose an allowed action or revise the workflow."},
+                    f"VRCForge stopped after the {self.owner} rejected the same action three times."},
                 "nextStep": "loop_suppressed",
                 "loopSuppression": repeated_failure_guard.snapshot(),
             }
         return None
 
 
-def policy_rejection(plan, action_kind, catalog_view, task_loop) -> PolicyRejection | None:
+def policy_rejection(plan, action_kind, catalog_view, task_loop, tool_for_name=None, has_write_handler=None) -> PolicyRejection | None:
     policy_tool = (
         "vrcforge_execute_shell"
         if action_kind == "shell"
@@ -231,7 +227,20 @@ def policy_rejection(plan, action_kind, catalog_view, task_loop) -> PolicyReject
     )
     if not catalog_view.allows(policy_tool):
         return PolicyRejection(policy_tool, action_kind, "declared sub-agent role", "sub_agent_tool_not_allowed")
-    reason = task_loop.skill_policy_block_reason(policy_tool)
+    if (action_kind in {"shell", "write"} or plan.get("writeNeeded") is True
+            or (has_write_handler and has_write_handler(policy_tool))):
+        reason = task_loop.skill_policy_block_reason(policy_tool, is_write=True)
+    else:
+        definition = tool_for_name(policy_tool) if tool_for_name else None
+        reason = task_loop.skill_policy_block_reason(definition or policy_tool)
+        # Knowledge activations are session operations, not registered tool handlers.
+        # An activation flag alone cannot establish that an unknown target is safe.
+        if (definition is None and reason == "skill_read_only_tool_status_unknown"
+                and ensure_dict(plan.get("skillParams")).get("activate") is True
+                and any(skill.name == policy_tool and skill.enabled and skill.available
+                        and not skill.disable_model_invocation and (skill.instruction_only or skill.skill_type == "group")
+                        for skill in catalog_view.read("execution").skills)):
+            reason = ""
     if reason:
         return PolicyRejection(policy_tool, action_kind, "loaded Skill", reason)
     return None

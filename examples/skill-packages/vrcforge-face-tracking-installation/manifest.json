@@ -4,7 +4,7 @@
   "skill_name": "vrcforge-face-tracking-installation",
   "version": "1.0.1",
   "author": "VRCForge",
-  "description": "Bounded ordinary VRChat face-tracking installation from author documentation and an existing Scene or Variant.",
+  "description": "依据作者 Patch、Scene 或 Variant 为已有 VRChat 头像安装面捕并核对配置。完整换头、从零制作表情网格或仅调脸型不适用。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
@@ -15,11 +15,20 @@
     "write_project_files"
   ],
   "entrypoints": {
-    "skill": "SKILL.md"
+    "skill": "SKILL.md",
+    "guide": "references/guide.md"
   },
   "targets": {
     "runtime": "VRCForge",
-    "agents": ["internal", "external-mcp"],
+    "agents": [
+      "internal",
+      "external-mcp"
+    ],
     "avatarType": "VRChat"
+  },
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
   }
 }

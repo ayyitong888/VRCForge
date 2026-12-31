@@ -412,9 +412,17 @@ class RuntimePlannerCatalog:
                 enabled=bool(skill.get("enabled", True)),
                 available=bool(skill.get("available", True)),
                 disable_model_invocation=bool(skill.get("disableModelInvocation")),
-                instruction_only=(skill.get("skillType") == "package" and not skill.get("entrypointTool")
-                                  and (not skill.get("packageId") or skill.get("execution") == "agentic"
-                                       or package_modes.get(skill.get("packageId")) == "agentic")),
+                instruction_only=(
+                    (
+                        skill.get("skillType") == "group"
+                        and bool(str(skill.get("instructions") or "").strip())
+                    )
+                    or (
+                        skill.get("skillType") == "package"
+                        and (not skill.get("packageId") or skill.get("execution") == "agentic"
+                             or package_modes.get(skill.get("packageId")) == "agentic")
+                    )
+                ),
             )
             for skill in skill_payloads
             if isinstance(skill, dict) and str(skill.get("name") or "").strip()

@@ -311,9 +311,8 @@ class AgentSkillRegistryService:
     ) -> dict[str, Any]:
         allowed_tools = ensure_string_list(group.get("allowedTools") or group.get("tools"))
         permission_mode = normalize_skill_permission(group.get("permissionMode"))
-        available = bool(group.get("enabled", True)) and all(
-            self._skill_dependency_visible(tool_name, config, inputs) for tool_name in allowed_tools
-        )
+        recommended_tools = ensure_string_list(group.get("recommendedTools") or allowed_tools)
+        available = bool(group.get("enabled", True))
         structured_contracts = {
             field: deepcopy(group[field])
             for field in AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS
@@ -329,6 +328,10 @@ class AgentSkillRegistryService:
             "skillType": "group",
             "enabled": bool(group.get("enabled", True)),
             "available": available,
+            "availabilityReasons": [
+                f"recommended runtime tool is unavailable: {tool_name}"
+                for tool_name in recommended_tools if not self._skill_dependency_visible(tool_name, config, inputs)
+            ],
             "permissionMode": permission_mode,
             "riskLevel": normalize_risk_level(group.get("riskLevel")),
             "whenToUse": str(group.get("whenToUse") or ""),
@@ -336,8 +339,9 @@ class AgentSkillRegistryService:
             "outputs": ensure_string_list(group.get("outputs")),
             "sideEffects": str(group.get("sideEffects") or "none"),
             "backupRestore": str(group.get("backupRestore") or "not required"),
-            "tools": allowed_tools,
-            "allowedTools": allowed_tools,
+            "tools": recommended_tools,
+            "allowedTools": [],
+            "recommendedTools": recommended_tools,
             "disallowedTools": ensure_string_list(group.get("disallowedTools")),
             "entrypointTool": str(group.get("entrypointTool") or ""),
             "userInvocable": normalize_bool(group.get("userInvocable"), True),
@@ -372,7 +376,7 @@ class AgentSkillRegistryService:
             "outputs": ensure_string_list(override.get("outputs")) or ["Tool result JSON."],
             "sideEffects": override.get("sideEffects") or ("may request or perform approved writes" if tool.write else "none"),
             "backupRestore": override.get("backupRestore") or ("required before writes" if tool.write else "not required"),
-            "tools": [tool.name], "allowedTools": [tool.name], "disallowedTools": [], "entrypointTool": tool.name,
+            "tools": [tool.name], "allowedTools": [], "recommendedTools": [tool.name], "disallowedTools": [], "entrypointTool": tool.name,
             "userInvocable": normalize_bool(override.get("userInvocable"), True),
             "disableModelInvocation": normalize_bool(override.get("disableModelInvocation"), False) or (tool.requires_user_activation and not self._ports.computer_use_model_invocable(config)),
             "argumentHint": "", "requiresEnv": [], "requiresBinaries": [], "supportedOs": [], "supportFiles": [],
@@ -397,7 +401,7 @@ class AgentSkillRegistryService:
             "sideEffects": override.get("sideEffects") or "writes Unity project or generated artifacts after approval",
             "backupRestore": override.get("backupRestore") or "requires preview, backup, apply, validate, restore path",
             "tools": ["vrcforge_request_apply", "vrcforge_apply_approved", handler.name],
-            "allowedTools": ["vrcforge_request_apply", "vrcforge_apply_approved", handler.name],
+            "allowedTools": [], "recommendedTools": ["vrcforge_request_apply", "vrcforge_apply_approved", handler.name],
             "disallowedTools": [], "entrypointTool": handler.name, "userInvocable": True,
             "disableModelInvocation": False, "argumentHint": "", "requiresEnv": [], "requiresBinaries": [],
             "supportedOs": [], "supportFiles": [], "testCommand": override.get("testCommand") or "",
@@ -897,7 +901,7 @@ class AgentSkillRegistryService:
             "sideEffects": str(first_payload_value(payload, "sideEffects", "side_effects", "side-effects", default="none")).strip()[:500],
             "backupRestore": str(first_payload_value(payload, "backupRestore", "backup_restore", "backup-restore", default="not required")).strip()[:500],
             "tools": tools, "allowedTools": allowed_tools, "disallowedTools": disallowed_tools,
-            "recommendedTools": ensure_string_list(first_payload_value(payload, "recommendedTools", "recommended-tools")),
+            "recommendedTools": ensure_string_list(first_payload_value(payload, "recommendedTools", "recommended-tools")) or allowed_tools or tools,
             "entrypointTool": str(first_payload_value(payload, "entrypointTool", "entrypoint_tool", "entrypoint-tool", default="")).strip(),
             "userInvocable": normalize_bool(first_payload_value(payload, "userInvocable", "user_invocable", "user-invocable", default=True), True),
             "disableModelInvocation": normalize_bool(first_payload_value(payload, "disableModelInvocation", "disable_model_invocation", "disable-model-invocation", default=False), False),
@@ -963,30 +967,24 @@ class AgentSkillRegistryService:
 
         known_tools = inputs.known_tools
         allowed_tools = ensure_string_list(skill.get("allowedTools") or skill.get("tools"))
+        recommended_tools = ensure_string_list(skill.get("recommendedTools") or allowed_tools)
         disallowed_tools = ensure_string_list(skill.get("disallowedTools"))
-        unknown_allowed = [item for item in allowed_tools if item and item not in known_tools]
         unknown_disallowed = [item for item in disallowed_tools if item and item not in known_tools]
-        if unknown_allowed:
-            status = "error"
-            reasons.append("unknown allowed tools: " + ", ".join(unknown_allowed[:8]))
-        elif unknown_disallowed and status == "ok":
-            status = "warning"
-            reasons.append("unknown disallowed tools: " + ", ".join(unknown_disallowed[:8]))
-
+        missing_recommendations = [
+            item for item in recommended_tools if item and not self._skill_dependency_visible(item, config, inputs)
+        ]
         entrypoint = str(skill.get("entrypointTool") or "").strip()
-        if entrypoint:
-            if entrypoint not in known_tools:
-                status = "error"
-                reasons.append(f"unknown entrypoint tool: {entrypoint}")
-            elif entrypoint in disallowed_tools:
-                status = "error"
-                reasons.append(f"entrypoint tool is disallowed: {entrypoint}")
-            elif allowed_tools and entrypoint not in allowed_tools:
-                status = "error"
-                reasons.append(f"entrypoint tool is not in allowed tools: {entrypoint}")
-            elif not self._skill_dependency_visible(entrypoint, config, inputs) and status == "ok":
-                status = "warning"
-                reasons.append(f"entrypoint tool is unavailable: {entrypoint}")
+        entrypoint_unavailable = bool(entrypoint) and (
+            entrypoint not in known_tools or entrypoint in disallowed_tools
+            or not self._skill_dependency_visible(entrypoint, config, inputs)
+        )
+        reasons.extend(f"recommended runtime tool is unavailable: {item}" for item in missing_recommendations)
+        if unknown_disallowed:
+            reasons.append("unknown disallowed tools: " + ", ".join(unknown_disallowed[:8]))
+        if entrypoint_unavailable:
+            reasons.append(f"runtime entrypoint is unavailable: {entrypoint}")
+        if status == "ok" and (missing_recommendations or unknown_disallowed or entrypoint_unavailable):
+            status = "warning"
 
         missing_env = [name for name in ensure_string_list(skill.get("requiresEnv")) if name and not os.environ.get(name)]
         if missing_env:

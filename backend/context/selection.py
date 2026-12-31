@@ -87,7 +87,7 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
     read_only = bool(context_instructions._read_only_runtime_constraint(observe))
     policy = observe.get("skillPolicy") if directory is not None or observe.get("legacyDispatch") else None
     visible = [t for t in catalog.visible_tools if not (read_only and t.write)
-               and not (policy and t.block != "core" and tool_block_reason(policy, t.runtime_name))]
+               and not (policy and t.block != "core" and tool_block_reason(policy, t))]
     for tool in model_operations(visible):
         if tool.runtime_name == "vrcforge_list_internal_tool_blocks" and any(
             candidate.runtime_name == "vrcforge_load_internal_tool_block" for candidate in catalog.visible_tools
@@ -164,7 +164,7 @@ def legacy_operation(payload, tools, catalog, *, runtime_aliases, skill_policy):
             if (current and current.runtime_name == name and current in tools
                     and (current.name, current.block) == (declared.name, declared.block)
                     and declared.effective_effect is not ToolEffect.WRITE and current.effective_effect is not ToolEffect.WRITE
-                    and not tool_block_reason(skill_policy, name)):
+                    and not tool_block_reason(skill_policy, current)):
                 name = current.name
         elif (not target and "progressDelta" not in payload
               and not tool_contracts.resolve_catalog_tool((*catalog.visible_tools, *catalog.routable_tools), name)):

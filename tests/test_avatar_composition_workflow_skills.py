@@ -35,19 +35,19 @@ def test_composition_workflows_are_compact_vrcforge_skills() -> None:
         assert skill["category"] == "avatar-composition"
         assert skill["permissionMode"] == "approval_required"
         assert skill["problemBreakdown"]
-        assert skill["steps"]
         assert skill["acceptance"]
         assert skill["pitfalls"]
-        assert "checkpoint" in skill["backupRestore"].lower()
-        assert "separately approved" in skill["backupRestore"].lower()
-        assert skill["allowedTools"] == list(dict.fromkeys(skill["allowedTools"]))
-        assert all(name.startswith("vrcforge_") for name in skill["allowedTools"])
+        assert 5 <= len(skill["recommendedTools"]) <= 12
+        assert skill["recommendedTools"] == list(dict.fromkeys(skill["recommendedTools"]))
+        assert all(name.startswith("vrcforge_") for name in skill["recommendedTools"])
+        assert "Steps:" not in skill["instructions"]
+        assert "checkpoint" not in skill["instructions"].lower()
         assert not {
             "vrcforge_agent_message",
             "vrcforge_apply_approved",
             "vrcforge_ask_user",
             "vrcforge_request_apply",
-        }.intersection(skill["allowedTools"])
+        }.intersection(skill["recommendedTools"])
 
 
 def test_ordinary_face_tracking_installation_is_separate_from_head_transplant() -> None:
@@ -55,13 +55,13 @@ def test_ordinary_face_tracking_installation_is_separate_from_head_transplant() 
     ordinary = by_name["face-tracking-installation"]
     head = by_name["avatar-head-swap"]
     assert ordinary["entrypointTool"] == "vrcforge_list_directory"
-    assert "vrcforge_read_text_file" in ordinary["allowedTools"]
-    assert "vrcforge_find_files" in ordinary["allowedTools"]
-    assert {"vrcforge_preview_unpack_prefab", "vrcforge_unpack_prefab"} <= set(ordinary["allowedTools"])
+    assert "vrcforge_read_text_file" in ordinary["recommendedTools"]
+    assert "vrcforge_find_files" in ordinary["recommendedTools"]
+    assert not {"vrcforge_preview_unpack_prefab", "vrcforge_unpack_prefab"}.intersection(ordinary["recommendedTools"])
     assert "full head replacement" in ordinary["whenNotToUse"]
     assert "face-tracking-four-piece-merge" in ordinary["whenNotToUse"]
     assert "ordinary face-tracking installation" in head["whenNotToUse"]
-    assert "vrcforge_gesture_manager_enter_play_mode" not in ordinary["allowedTools"]
+    assert "vrcforge_gesture_manager_enter_play_mode" not in ordinary["recommendedTools"]
 
 
 def test_composition_workflows_are_valid_internal_skills_and_share_only_external_unity_tools() -> None:
@@ -81,7 +81,7 @@ def test_composition_workflows_are_valid_internal_skills_and_share_only_external
         )
     }
     for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS:
-        assert set(skill["allowedTools"]).issubset(external_names)
+        assert set(skill["recommendedTools"]).issubset(external_names)
 
 
 def test_composition_workflow_definitions_project_unchanged_into_internal_agent_skills() -> None:
@@ -100,8 +100,7 @@ def test_composition_workflow_definitions_project_unchanged_into_internal_agent_
         "inputs",
         "outputs",
         "sideEffects",
-        "backupRestore",
-        "allowedTools",
+        "recommendedTools",
         "entrypointTool",
         "instructions",
     )
@@ -114,6 +113,7 @@ def test_composition_workflow_definitions_project_unchanged_into_internal_agent_
         } == {
             field: source[field] for field in projected_fields
         }
+        assert internal["backupRestore"] == "not required"
 
         for field in AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS:
             if field in source:
@@ -138,6 +138,9 @@ def test_builtin_composition_runtime_payload_keeps_structured_contracts(tmp_path
         for condition in source["acceptance"]:
             assert condition in payload["instructions"], name
         assert source["pitfalls"][-1] in payload["instructions"], name
+        assert "steps" not in payload, name
+        assert payload["recommendedTools"] == source["recommendedTools"], name
+        assert "Steps:" not in payload["instructions"], name
         if name in {"face-tracking-installation", "face-tracking-four-piece-merge", "original-avatar-part-extraction"}:
             assert {"transplantModes", "skinningContract", "dynamicAcceptance", "communityAvatarModificationContract"}.isdisjoint(payload), name
         for field in AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS:
@@ -148,7 +151,7 @@ def test_builtin_composition_runtime_payload_keeps_structured_contracts(tmp_path
     assert part_payload["partRoutingContract"]
     assert part_payload["transplantModes"]
     assert part_payload["catEarDeformationDiagnosticsContract"]
-    assert {"dynamicAcceptance", "geometryAlignmentContract", "rigAndShapeContract", "poseSweep"}.isdisjoint(part_payload)
+    assert {"dynamicAcceptance", "geometryAlignmentContract", "rigAndShapeContract", "poseSweep", "acceptanceViews"}.isdisjoint(part_payload)
     assert "headSwap" not in part_payload["communityAvatarModificationContract"]
     assert "sweep Rest/AFK/Upright" not in part_payload["instructions"]
     assert "neckRingCenter" not in str(part_payload)
@@ -161,7 +164,7 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
     workflow_names = {
         tool_name
         for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
-        for tool_name in skill["allowedTools"]
+        for tool_name in skill["recommendedTools"]
     }
     external_by_name = {
         tool["name"]: tool
@@ -241,23 +244,14 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
 def test_head_swap_branches_before_face_tracking_merge_and_removal_closes_references() -> None:
     by_name = {skill["name"]: skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS}
     head = by_name["avatar-head-swap"]
-    assert "Detect face tracking first" in head["problemBreakdown"][0]
-    assert any("face-tracking-four-piece-merge" in step["goal"] for step in head["steps"])
-    neck_step = next(step["goal"] for step in head["steps"] if "cameraEvidence" in step["goal"])
-    assert "GM Play Mode" in neck_step
-    assert "Front (0,0,0)" in neck_step
-    assert "hide hair/collar" in neck_step
-    assert "Side Left (0,+90,0)" in neck_step
-    assert "Side Right (0,-90,0)" in neck_step
-    assert "Back (0,180,0)" in neck_step
-    assert "true Bottom (-90,0,0)" in neck_step
-    assert "full shoulder-neck visible" in neck_step
+    assert "avatar-head-swap-face-tracked" in head["problemBreakdown"][0]
+    assert "avatar-head-swap-gesture-only" in head["problemBreakdown"][0]
     neck_acceptance = " ".join(head["acceptance"])
-    assert "open rim" in neck_acceptance
-    assert "hollow/internal geometry" in neck_acceptance
-    assert "backface" in neck_acceptance
-    assert "overlap" in neck_acceptance
-    assert "Back or Bottom is a hard failure" in neck_acceptance
+    assert "rear and lower edge" in neck_acceptance
+    assert "clear angled or downward view" in neck_acceptance
+    assert "obstructed" in neck_acceptance
+    assert "opening, detachment, abnormal stretching, or duplicate following" in neck_acceptance
+    assert "temporary observation parameters are read back and restored" in neck_acceptance
     assert "Build & Test cannot override visible geometry" in neck_acceptance
     neck_pitfalls = " ".join(head["pitfalls"])
     assert "receipts prove requests, pixels prove geometry" in neck_pitfalls
@@ -276,7 +270,7 @@ def test_head_swap_branches_before_face_tracking_merge_and_removal_closes_refere
 
     removal = by_name["original-avatar-part-extraction"]
     assert removal["entrypointTool"] == "vrcforge_scan_inbound_reference_closure"
-    assert "vrcforge_inspect_skinned_mesh_bone_usage" in removal["allowedTools"]
+    assert "vrcforge_inspect_skinned_mesh_bone_usage" in removal["recommendedTools"]
     assert "PB root" in removal["acceptance"][1]
 
 
@@ -284,9 +278,7 @@ def test_head_swap_has_two_executable_branches_and_generic_part_transplant() -> 
     by_name = {skill["name"]: skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS}
 
     dispatcher = by_name["avatar-head-swap"]
-    dispatcher_text = " ".join(dispatcher["problemBreakdown"] + [
-        step["goal"] for step in dispatcher["steps"]
-    ])
+    dispatcher_text = " ".join(dispatcher["problemBreakdown"])
     assert "avatar-head-swap-face-tracked" in dispatcher_text
     assert "avatar-head-swap-gesture-only" in dispatcher_text
 
@@ -298,13 +290,13 @@ def test_head_swap_has_two_executable_branches_and_generic_part_transplant() -> 
         "vrcforge_manage_expression_menu",
         "vrcforge_manage_fx_animator",
         "vrcforge_write_avatar_descriptor",
-    }.issubset(face_tracked["allowedTools"])
+    }.issubset(face_tracked["recommendedTools"])
     assert "gesture fallback" in " ".join(face_tracked["acceptance"]).lower()
 
     gesture_only = by_name["avatar-head-swap-gesture-only"]
     assert "without face tracking" in gesture_only["whenToUse"].lower()
-    assert "vrcforge_manage_fx_animator" in gesture_only["allowedTools"]
-    assert "vrcforge_manage_expression_parameters" not in gesture_only["allowedTools"]
+    assert "vrcforge_manage_fx_animator" in gesture_only["recommendedTools"]
+    assert "vrcforge_manage_expression_parameters" not in gesture_only["recommendedTools"]
     gesture_acceptance = " ".join(gesture_only["acceptance"]).lower()
     assert "left/right hand gestures" in gesture_acceptance
     assert "no face-tracking asset" in gesture_acceptance
@@ -315,17 +307,13 @@ def test_head_swap_has_two_executable_branches_and_generic_part_transplant() -> 
         "vrcforge_scan_inbound_reference_closure",
         "vrcforge_inspect_skinned_mesh_bone_usage",
         "vrcforge_preview_scene_object_duplicate",
-        "vrcforge_duplicate_scene_object",
-        "vrcforge_reparent_gameobject",
-        "vrcforge_set_property",
-        "vrcforge_preview_atomic_reference_rename",
-        "vrcforge_atomic_reference_rename",
-    }.issubset(transplant["allowedTools"])
+        "vrcforge_preview_add_modular_avatar_component",
+    }.issubset(transplant["recommendedTools"])
     transplant_acceptance = " ".join(transplant["acceptance"]).lower()
     assert "source avatar remains unchanged" in transplant_acceptance
     assert "one target hierarchy" in transplant_acceptance
     assert "physbone" in transplant_acceptance
-    assert "actual attachment" in transplant_acceptance and "motion or controls the part consumes" in transplant_acceptance
+    assert "actual attachment" in transplant_acceptance and "motion/controls the part consumes" in transplant_acceptance
 
 
 def test_face_installation_and_head_swap_runtime_acceptance_are_task_scoped() -> None:
@@ -335,35 +323,33 @@ def test_face_installation_and_head_swap_runtime_acceptance_are_task_scoped() ->
     assert face["taskScope"] == "face_tracking_installation_and_serialized_configuration"
     assert face["runtimeAcceptance"] == {
         "separateFromInstallation": True,
-        "selection": "user_task",
-        "requiredForThisSkill": False,
+        "selection": "explicit_user_request_or_complete_head_transplant",
+        "installationDefault": "serialized_configuration_only",
+        "runtimeUnverifiedWithoutSelection": True,
+        "requiredWhenSelected": True,
         "entry": "face_tracking_play_runtime_acceptance",
     }
-    assert any(
-        step.get("phase") == "serialized_install_configuration_readback"
-        and step.get("runtimeRequired") is False
-        for step in face["steps"]
-    )
-    face_runtime = next(
-        step for step in face["steps"] if step.get("phase") == "face_tracking_play_runtime_acceptance"
-    )
-    assert face_runtime["runtimeRequired"] is False
-    assert "Optionally" in face_runtime["goal"]
+    budget = face["expressionParameterBudget"]
+    assert budget["budgetSource"] == "installed_vrchat_sdk_current_avatar_sync_budget"
+    assert budget["typeCostSource"] == "installed_vrchat_sdk_current_expression_parameter_rules"
+    assert "Int and Float 8 bits by default" in budget["intFloatDefault"]
+    assert "default can change" in budget["intFloatDefault"]
+    assert "installed VRChat SDK's current type-cost and avatar-budget rules" in " ".join(face["acceptance"])
+    installation_acceptance = " ".join(face["acceptance"])
+    assert "serialized contract retains" in installation_acceptance
+    assert "Runtime effects remain explicitly unverified" in installation_acceptance
+    assert "final merged GM/Build state" not in installation_acceptance
+    assert "runtimeAcceptance" not in face["instructions"]
 
     head = by_name["avatar-head-swap-face-tracked"]
     assert head["taskScope"] == "complete_head_transplant_with_face_tracking"
     assert head["runtimeAcceptance"]["requiredForThisSkill"] is True
-    assert any(
-        step.get("phase") == "serialized_install_configuration_readback"
-        for step in head["steps"]
-    )
-    head_runtime = next(
-        step
-        for step in head["steps"]
-        if step.get("phase") == "head_swap_play_runtime_and_visual_acceptance"
-    )
-    assert head_runtime["runtimeRequired"] is True
-    assert "Bottom" in head_runtime["goal"]
+    assert head["expressionParameterBudget"] == budget
+    for name in ("avatar-head-swap", "avatar-head-swap-face-tracked", "avatar-head-swap-gesture-only"):
+        skill = by_name[name]
+        assert set(skill["dynamicAcceptance"]) == {"visualEvidence", "motionEvidence", "parameterRestoration"}
+        assert "angled or downward view" in " ".join(skill["acceptance"]).lower()
+        assert "observation parameters are read back and restored" in " ".join(skill["acceptance"])
 
 
 def test_head_workflows_require_active_renderer_consumer_and_face_contract_closure() -> None:
@@ -401,9 +387,7 @@ def test_head_workflows_require_active_renderer_consumer_and_face_contract_closu
     assert closure["everyParameterAndMenuControlMustReachControllerAndActiveRendererConsumer"] is True
     assert closure["everyExpectedControllerBlendShapeMustExistOnActiveRenderer"] is True
     assert closure["inactiveOrDonorOnlyConsumerCount"] == 0
-    face_text = " ".join(
-        [*face["problemBreakdown"], *(step["goal"] for step in face["steps"]), *face["acceptance"]]
-    )
+    face_text = " ".join([*face["problemBreakdown"], *face["acceptance"]])
     assert "Descriptor.VisemeSkinnedMesh" in face_text
     assert "inactive/donor" in face_text
     assert "Parameters, and Menu" in face_text
@@ -420,42 +404,40 @@ def test_community_avatar_rules_are_explicit_without_weakening_install_sway_cont
         assert contract["matrixPolicy"]["default"] == "prohibited"
         assert contract["matrixPolicy"]["requiresSeparateExplicitUserAuthorization"] is True
         assert contract["matrixPolicy"]["neverCountsTowardVisualAcceptance"] is True
-        assert contract["visibleCandidateTimebox"] == {
-            "minutesPerStep": 20,
-            "onNoVisibleCandidate": "stop_report_current_state_with_screenshot_and_ask_for_direction",
-            "mustNot": "continue_exploring_after_timebox",
-        }
-        assert contract["visualAcceptance"]["normalViewingDistanceMeters"] == [1.0, 2.0]
+        assert "normalViewingDistanceMeters" not in contract["visualAcceptance"]
+        assert "clear views" in contract["visualAcceptance"]["viewCriteria"]
 
     head_route = head["headSwap"]
     assert head_route["classification"] == "full_head_transplant_not_rigid_or_independent_accessory_or_clothing_part_route"
     assert "does_not_authorize_setup_outfit_for_rigid_or_independent_accessories" in head_route["mergeArmatureScope"]
-    assert head_route["method"] == "unity_first_modular_avatar_merge_armature_replace_object_and_layered_neck_seam_resolution"
-    assert {
-        "ma_setup_outfit_then_merge_armature",
-        "ma_replace_object_head_body_reference_to_target_body_path",
-        "preserve_user_selected_body_material_and_texture",
-        "match_shader_probe_anchor_and_shadow_lighting",
-        "identify_exact_visible_head_renderer_material_slot_and_neck_uv_region",
-        "reconfigure_eye_bone_lipsync_visemes_eyelids_and_viewpoint",
-    } <= set(head_route["steps"])
-    assert head_route["visualAcceptance"]["poses"] == ["Rest", "AFK"]
+    options = head_route["solutionOptions"]
+    assert "Preserve the target's native FX" in options["existingTopology"]
+    assert "Merge Animator" in options["modularPrefab"] and "Shape Changer" in options["modularPrefab"]
+    assert "Menu Installer" in options["modularPrefab"] and "Parameters" in options["modularPrefab"]
+    assert "Full Controller" in options["vrcfury"] and "Armature Link" in options["vrcfury"]
+    assert "Native descriptor, FX" in options["nativeAlternative"]
+    assert "actual target hierarchy" in options["choice"]
+    assert "clear view" in head_route["visualAcceptance"]["viewChoice"]
+    assert "angled or downward views" in head_route["visualAcceptance"]["viewChoice"]
     assert head_route["capabilityBoundary"]["maReplaceObject"] == "manual_or_capability_gap_when_no_exact_atom"
     assert "verified_head_mesh_overlap" in head_route["legacyConcealmentRequiresExplicitUserChoice"]
     assert head_route["capabilityBoundary"]["localTextureAuthoring"] == "external_manual_or_capability_gap_when_no_exact_atom"
 
-    assert part["rigidAccessory"]["visualAcceptanceMinimumViews"] == 2
+    assert "views that show its fit" in part["rigidAccessory"]["selectionCriteria"]
     assert part["independentPhysBoneAccessory"]["classification"] == "accessory_not_head_swap"
-    assert "uniform_size_fit_on_installContainer_only" in part["independentPhysBoneAccessory"]["steps"]
-    assert "keep_swayChainRoot_and_descendant_bones_rest_scale_one" in part["independentPhysBoneAccessory"]["steps"]
-    assert "ma_setup_outfit" in part["clothing"]["compatible"]
-    assert "external_mochi_fitter" in part["clothing"]["nonCompatiblePreferred"]
+    assert "Fit size on the install transform" in part["independentPhysBoneAccessory"]["selectionCriteria"]
+    assert "preserve rest scale in the animated chain" in part["independentPhysBoneAccessory"]["selectionCriteria"]
+    assert any("Modular Avatar Setup Outfit" in option for option in part["clothing"]["options"])
+    assert any("Mochi Fitter" in option for option in part["clothing"]["options"])
+    assert any("DCC fitting" in option for option in part["clothing"]["options"])
+    assert "nonCompatiblePreferred" not in part["clothing"]
+    assert "nonCompatibleFallback" not in part["clothing"]
     for skill in (by_name["avatar-head-swap"], by_name["source-avatar-part-transplant"]):
         assert "separate explicit user authorization" in skill["skinningContract"]["communityRouteOverride"]
         if skill is by_name["source-avatar-part-transplant"]:
             assert "geometryAlignmentContract" not in skill
             continue
-        assert "direct Unity head fitting" in skill["geometryAlignmentContract"]["communityHeadRouteOverride"]
+        assert "topology-preserving native edit or non-destructive component" in skill["geometryAlignmentContract"]["communityHeadRouteOverride"]
         assert "explicit user acceptance" in skill["geometryAlignmentContract"]["communityHeadRouteOverride"]
         assert "separately explicitly authorized" in skill["rigAndShapeContract"]["communityRouteOverride"]
         assert "requires separate explicit authorization" in skill["singleSlotRemapContract"]["communityRouteOverride"]
@@ -465,8 +447,8 @@ def test_unity_first_head_seam_preserves_current_body_and_fails_closed_for_uv_au
     skills = {skill["name"]: skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS}
     for name in ("avatar-head-swap", "avatar-head-swap-face-tracked", "avatar-head-swap-gesture-only"):
         contract = skills[name]["neckSeamResolutionContract"]
-        assert contract["defaultRoute"] == "unity_first_modular_avatar_head_swap"
-        assert contract["classifyInOrder"] == [
+        assert "choose_a_compatible_native_or_non_destructive_route" in contract["defaultRoute"]
+        assert contract["considerations"] == [
             "visible_geometry", "pose_dependent_weights", "lighting_and_shader",
             "renderer_slot_ownership", "localized_head_texture",
         ]
@@ -479,7 +461,7 @@ def test_unity_first_head_seam_preserves_current_body_and_fails_closed_for_uv_au
             "capabilityGap": True,
             "ready": False,
             "failureCause": "seam_authoring_atom_unavailable",
-            "nextAction": "user_owned_external_texture_authoring_then_approved_unity_texture_assignment",
+            "nextAction": "external texture authoring and supported assignment of the exact verified texture",
         }
         assert {"mouth", "nose", "eyes", "heterochromia", "alpha"} <= set(
             contract["localizedTexture"]["protect"]
@@ -489,45 +471,30 @@ def test_unity_first_head_seam_preserves_current_body_and_fails_closed_for_uv_au
     assert {
         "vrcforge_scan_materials", "vrcforge_plan_shader_tuning",
         "vrcforge_preview_material_texture_assignment", "vrcforge_set_material_texture",
-    } <= set(skills["avatar-head-swap"]["allowedTools"])
+    } <= set(skills["avatar-head-swap"]["recommendedTools"])
 
 
 def test_workflow_evidence_language_distinguishes_proof_plans_and_commits() -> None:
     by_name = {skill["name"]: skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS}
     for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS:
-        workflow_text = " ".join(
-            [*skill["problemBreakdown"], *skill["acceptance"], *skill["pitfalls"]]
-        )
-        assert "proposal/timeout is not commit proof" in workflow_text
-        assert "mutationStarted" in workflow_text
-        assert "committed" in workflow_text
-        assert "sceneSaved" in workflow_text
-        assert "persistedReadback" in workflow_text
-        assert "per-target readback" in workflow_text
-        assert "success=true/status=ok does not imply domain ready=true" in workflow_text
-        assert "blockingReasons" in workflow_text
-        assert "failureLayer/failurePhase/failureCause" in workflow_text
-        assert "rootCause/causeChain" in workflow_text
-        assert "observed/expected/delta" in workflow_text
-        assert "commitState" in workflow_text
-        assert "unknown commit blocks retry" in workflow_text
-        assert "missing cause blocks diagnosis" in workflow_text
+        assert "success=true/status=ok does not imply domain ready=true" not in skill["instructions"]
+        assert "unknown commit blocks retry" not in skill["instructions"]
+        assert "backupRestore" not in skill["instructions"]
 
     face_tracked = by_name["avatar-head-swap-face-tracked"]
     face_text = " ".join(
         [*face_tracked["problemBreakdown"], *face_tracked["acceptance"], *face_tracked["pitfalls"]]
     )
-    assert "Unity/GM proven" in face_text
-    assert "earlier neck acceptance was a false positive" in face_text
-    assert "merged GM/Build state" in face_text
+    assert "obscured or open region remains unverified or fails acceptance" in face_text
+    assert "runtime acceptance" not in " ".join(face_tracked["acceptance"]).lower()
     assert "gesture fallback" in face_text.lower()
 
     gesture_only = by_name["avatar-head-swap-gesture-only"]
     gesture_text = " ".join(
         [*gesture_only["problemBreakdown"], *gesture_only["acceptance"], *gesture_only["pitfalls"]]
     )
-    assert "plan-derived/not yet E2E proven" in gesture_text
-    assert "do not claim it is verified" in gesture_text
+    assert "Rest and motion relevant" in gesture_text
+    assert "unverified" in gesture_text.lower()
 
 
 def test_part_transplant_copies_only_live_dependencies_and_requires_readback() -> None:
@@ -539,7 +506,6 @@ def test_part_transplant_copies_only_live_dependencies_and_requires_readback() -
     text = " ".join(
         [
             *transplant["problemBreakdown"],
-            *(step["goal"] for step in transplant["steps"]),
             *transplant["acceptance"],
             *transplant["pitfalls"],
         ]
@@ -551,7 +517,7 @@ def test_part_transplant_copies_only_live_dependencies_and_requires_readback() -
     assert "preserveWorldTransform receipt" in text
     assert "SMR bones/rootBone" in text
     assert "PB root/collider/probe" in text
-    assert "closure complete" in text
+    assert "reference closure is complete" in text
     assert "non-truncated" in text
     assert "donor" in text
     assert "angles that show the fit" in text and "affected weighted area" in text
@@ -566,33 +532,28 @@ def test_head_workflows_reject_static_only_neck_bone_proof() -> None:
     ):
         text = " ".join(
             [
-                *(step["goal"] for step in by_name[name]["steps"]),
+                by_name[name]["instructions"],
                 *by_name[name]["acceptance"],
                 *by_name[name]["pitfalls"],
             ]
         )
         assert "Neck/Head inheritance" in text
         assert "neck-weighted bone target" in text
-        assert "GM motion" in text
-        assert "Side Left (0,+90,0)" in text
-        assert "Side Right (0,-90,0)" in text
-        assert "Bottom (-90,0,0)" in text
+        assert "during real motion" in text
+        assert "relevant motion" in text.lower() or "motion relevant to" in text.lower()
+        assert "angled or downward" in text
+        assert "temporary observation parameters are read back and restored" in text
 
 
 def test_56_sol_contract_preserves_routes_skinning_sweep_and_capability_gap() -> None:
     from avatar_composition_workflow_skills import (
         FAILURE_ETIOLOGY_FIELDS,
-        POSE_SWEEP,
         TRANSPLANT_MODES,
     )
 
     assert {mode["id"] for mode in TRANSPLANT_MODES} == {
         "rigid", "same_skeleton_smr", "foreign_skeleton_smr",
         "independent_skeleton_physbone", "animator_menu",
-    }
-    assert set(POSE_SWEEP) >= {
-        "Rest", "AFK", "Upright", "VelocityZ", "AngularY",
-        "body-size-min", "body-size-max", "face-tracking-min", "face-tracking-max",
     }
     required = {"renderer.bones", "renderer.rootBone", "renderer.bindposes", "allUsedBonesResolved", "allUsedBindposesResolved", "noOutOfRangeWeights", "mixedChainClosure", "safeForWeightedRemap"}
     for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS:
@@ -609,10 +570,10 @@ def test_56_sol_contract_preserves_routes_skinning_sweep_and_capability_gap() ->
         assert set(skill["geometryAlignmentContract"]["required"]) >= {"neckRingCenter", "neckRingNormal", "neckRingRadius", "pivot", "boneRoll"}
         assert skill["geometryAlignmentContract"]["onUnreconciled"]["needsDccRerig"] is True
         assert set(skill["rigAndShapeContract"]["required"]) >= {"targetRestPose", "boneRollReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"}
-        assert skill["physboneAbContract"]["isolation"][-1] == "readback_restoration"
+        assert "restored_enabled_state_readback" in skill["physboneAbContract"]["requiredEvidence"]
 
 
-def test_transplants_gate_rest_delta_single_slot_remap_and_cat_ear_physbone_isolation() -> None:
+def test_transplants_require_evidence_for_single_slot_remap_and_optional_diagnostics() -> None:
     for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS:
         if skill["name"] not in {"avatar-head-swap", "source-avatar-part-transplant"}:
             continue
@@ -626,31 +587,29 @@ def test_transplants_gate_rest_delta_single_slot_remap_and_cat_ear_physbone_isol
         text = skill["instructions"]
         assert "single-slot" in text
         assert "PhysBone A/B" not in text
-        assert skill["physboneAbContract"]["isolation"][-1] == "readback_restoration"
+        assert "restored_enabled_state_readback" in skill["physboneAbContract"]["requiredEvidence"]
         if skill["name"] == "avatar-head-swap":
-            assert "Rest skinning delta" in text
-            assert skill["dynamicAcceptance"]["unobstructed"] is True
-            assert skill["dynamicAcceptance"]["orthogonalBasis"] is True
-            assert skill["dynamicAcceptance"]["obliqueAuxiliaryViewsCountTowardsAcceptance"] is False
-            assert skill["dynamicAcceptance"]["cameraEvidence"]
-            assert skill["dynamicAcceptance"]["baselineContract"] == {
-                "recordBeforePoseSweep": True,
-                "readBackAfterEachPose": True,
-                "restoreAfterSweep": True,
-                "blockIfRestoreReadbackFails": True,
-            }
+            assert "single-slot remap" in text
+            assert "stable, unobstructed" in skill["dynamicAcceptance"]["visualEvidence"].lower()
+            assert "clear angled or downward view" in skill["dynamicAcceptance"]["visualEvidence"]
+            assert "actual motion that can expose rig or binding defects" in skill["dynamicAcceptance"]["motionEvidence"]
+            assert "Read back and restore" in skill["dynamicAcceptance"]["parameterRestoration"]
         diagnostics = skill["catEarDeformationDiagnosticsContract"]
         assert diagnostics["tool"] == "vrcforge_inspect_skinned_mesh_deformation"
         assert diagnostics["diagnosticOnly"] is True
         assert diagnostics["requiresSeparateExplicitUserAuthorization"] is True
         assert diagnostics["countsTowardVisualAcceptance"] is False
-        assert diagnostics["perPose"] == ["Rest", "AFK", "HeadDown", "HeadTurnLeft", "HeadTurnRight"]
+        assert diagnostics["observations"] == [
+            "rest state",
+            "actual motion that can expose binding or deformation defects",
+        ]
+        assert "stableUnobstructedPixelsForVisibleRegions" in diagnostics["requiredEvidence"]
         assert diagnostics["sameCameraRestMotionPairs"] is True
-        assert diagnostics["sameFramingRestAfkMultiViewPairs"] is True
+        assert "sameFramingRestAfkMultiViewPairs" not in diagnostics
         assert diagnostics["attachment"]["swayChainRoot"]["requireEveryDescendantBoneRestScaleOne"] is True
         assert {"ear_root_shifts_from_head", "ear_root_gap_or_seam_changes_size_between_poses"} <= set(diagnostics["failIf"])
         if skill["name"] == "source-avatar-part-transplant":
-            cat_ear_text = " ".join(step["goal"] for step in skill["steps"])
+            cat_ear_text = " ".join(skill["problemBreakdown"] + skill["acceptance"] + skill["pitfalls"])
             assert "PhysBone A/B isolation" not in cat_ear_text
         acceptance_text = " ".join(skill["acceptance"])
         assert "skin-matrix metrics" not in acceptance_text
@@ -672,12 +631,12 @@ def test_part_transplant_routes_rigid_physbone_and_weighted_smr_without_cross_wi
         "independent_skeleton_physbone", "animator_menu",
     }
     assert {"setup_outfit", "merge_armature"} <= set(modes["rigid"]["forbidden"])
-    assert "MA Bone Proxy" in " ".join(modes["rigid"]["steps"])
-    assert "local TRS" in " ".join(modes["rigid"]["steps"])
+    assert "Modular Avatar Bone Proxy" in modes["rigid"]["considerations"]
+    assert "local transform" in modes["rigid"]["considerations"]
     assert "clothing or close-fitting weighted accessory" in modes["same_skeleton_smr"]["when"]
     assert "clothing or close-fitting weighted accessory" in modes["foreign_skeleton_smr"]["when"]
-    assert "armature merge" in " ".join(modes["same_skeleton_smr"]["steps"])
-    assert "armature merge" in " ".join(modes["foreign_skeleton_smr"]["steps"])
+    assert "target hierarchy" in modes["same_skeleton_smr"]["considerations"]
+    assert "target hierarchy" in modes["foreign_skeleton_smr"]["considerations"]
 
     physbone = part["partRoutingContract"]["independentPhysBoneAccessory"]
     assert physbone["defaultRootScale"] == [1.0, 1.0, 1.0]
@@ -731,7 +690,7 @@ def test_part_transplant_routes_rigid_physbone_and_weighted_smr_without_cross_wi
         "preserveInternalLocalTrs": True,
     }
     assert "descendantBoneRestLocalScales" in attachment["requiredReadback"]
-    assert diagnostics["sameFramingRestAfkMultiViewPairs"] is True
+    assert "sameFramingRestAfkMultiViewPairs" not in diagnostics
 
     rigid = part["partRoutingContract"]["rigidAccessory"]
     assert "nodeContract" not in rigid
@@ -740,11 +699,10 @@ def test_part_transplant_routes_rigid_physbone_and_weighted_smr_without_cross_wi
     assert set(rigid["requiredReadback"]) == {
         "targetBoneOrProxyTarget", "localPosition", "localRotation", "localScale",
     }
-    assert {"vrcforge_preview_add_modular_avatar_component", "vrcforge_add_modular_avatar_component"} <= set(part["allowedTools"])
-    assert "vrcforge_inspect_skinned_mesh_deformation" in part["allowedTools"]
-    assert "vrcforge_setup_outfit" in part["allowedTools"]
-    remap_gate = next(step for step in part["steps"] if "Preview a single-slot remap" in step["goal"])
-    assert remap_gate["conditionalRoutes"] == ["same_skeleton_smr", "foreign_skeleton_smr"]
+    assert {"vrcforge_preview_add_modular_avatar_component", "vrcforge_add_modular_avatar_component"} <= set(part["recommendedTools"])
+    assert "vrcforge_inspect_skinned_mesh_deformation" in part["recommendedTools"]
+    assert "vrcforge_setup_outfit" in part["recommendedTools"]
+    assert part["singleSlotRemapContract"]["when"] == "a weighted part requires an explicit authorized remap"
 
 
 def test_part_transplant_reports_external_preprocessing_and_atomic_step_causes() -> None:
@@ -788,4 +746,4 @@ def test_head_branches_and_part_share_diagnostic_result_parity_contract() -> Non
         assert result_contract["surfaceParityRequired"] is True
         assert set(result_contract["surfaces"]) == {"internal_agent_loop", "external_mcp_agent"}
         assert {"success", "status", "error", "failureCause", "rootCause", "causeChain", "failedStep", "diagnostics"} <= set(result_contract["preserveEachStep"])
-        assert "vrcforge_inspect_skinned_mesh_deformation" in skill["allowedTools"]
+        assert "vrcforge_inspect_skinned_mesh_deformation" in skill["recommendedTools"]

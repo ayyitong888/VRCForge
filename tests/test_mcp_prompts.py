@@ -107,24 +107,25 @@ def test_prompt_descriptor_exposes_acceptance_criteria_consumed_by_get() -> None
     assert context["acceptanceCriteria"] == ["Saved readback must prove the exact requested state."]
 
 
-def test_prompt_checkpoint_policy_projects_required_workflow_support_contract() -> None:
+def test_prompt_uses_host_checkpoint_policy_and_only_advertises_reference_paths() -> None:
     skills = _skills(1)
-    skills["skills"][0]["backupRestore"] = "not required"
-    skills["skills"][0]["supportFiles"] = ["workflows/wardrobe.json"]
-    workflow = json.dumps(
-        {
-            "schema": "vrcforge.skill-package.workflow.v1",
-            "checkpoint": {"required": True, "boundaries": ["before_each_write"]},
-        }
-    )
+    skill = skills["skills"][0]
+    skill["backupRestore"] = "not required"
+    skill["supportFiles"] = ["references/guide.md"]
     registry = McpPromptRegistry(
-        lambda: skills,
-        _tools,
-        support_files_loader=lambda _skill: [{"path": "workflows/wardrobe.json", "content": workflow}],
+        lambda: skills, _tools,
+        support_files_loader=lambda _: [{"path": "references/guide.md", "content": "private reference body"}],
     )
+    prompt = registry.get("avatar-workflow-1")
+    assert prompt["structuredContent"]["skill"]["supportFiles"] == [{"path": "references/guide.md"}]
+    assert "private reference body" not in str(prompt)
+    context = prompt["structuredContent"]["context"]
+    assert "Checkpoint required" in context["checkpointPolicy"]
+    assert "separate approval" in context["checkpointPolicy"]
+    skill["permissionMode"] = "read_only"
     context = registry.get("avatar-workflow-1")["structuredContent"]["context"]
-    assert "required" in context["checkpointPolicy"].lower()
-    assert "before_each_write" in context["checkpointPolicy"]
+    assert not context["executionWriteTools"]
+    assert "Read-only" in context["checkpointPolicy"]
 
 
 def test_prompt_get_requires_resources_without_guessing_and_separates_tool_visibility() -> None:

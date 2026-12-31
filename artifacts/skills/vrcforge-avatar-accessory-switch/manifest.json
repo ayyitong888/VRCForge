@@ -5,7 +5,7 @@
   "version": "1.0.13",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "Install or maintain one VRChat accessory switch using the user's confirmed design for new work and preserving existing Avatar parameters, menu paths, animation timing and proven attachment structure.",
+  "description": "为 VRChat 头像增加饰品开关、互斥道具或可拆装挂件，诊断关不掉、跟错骨和状态串联。整套换装或只读盘点另有对应知识。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
@@ -18,7 +18,6 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/accessory-switch.json",
     "guide": "references/workflow.md"
   },
   "targets": {
@@ -28,5 +27,10 @@
       "external-mcp"
     ],
     "avatarType": "VRChat"
+  },
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
   }
 }

@@ -5,7 +5,7 @@
   "version": "1.0.4",
   "author": "VRCForge User",
   "author_display_name": "ayyitong888",
-  "description": "按当前模型现场制作或修复胶体 Slime 外观、低开销水波光泽和正常/半透明平滑开关，检查头发、镜片叠层、隐藏表情、内部物体可见性及正常外观恢复。",
+  "description": "制作或修复 VRChat 半透明胶体、Slime 表面、水波高光和正常外观切换。单纯概念讨论或物理交互设计不等同于材质制作。",
   "min_vrcforge_version": "1.10.0",
   "execution": "agentic",
   "permissions": [
@@ -20,7 +20,6 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/slime.json",
     "guide": "references/workflow.md",
     "recipes": "references/surface-and-transition.md",
     "parameters": "references/parameter-tuning.md"
@@ -32,6 +31,10 @@
       "external-mcp"
     ],
     "avatarType": "VRChat"
+  },
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
   }
 }
-

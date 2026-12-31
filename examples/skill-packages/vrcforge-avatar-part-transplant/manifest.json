@@ -5,7 +5,7 @@
   "version": "1.0.9",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "Approval-gated workflow for transplanting one bounded part between VRChat avatars with dependency and motion proof.",
+  "description": "跨 VRChat 头像移植耳朵、尾巴、刚性配件或带权重部件，定位挂点、摆动与贴合异常。完整换头或只修改菜单不适用。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
@@ -18,7 +18,11 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/avatar-part-transplant.json",
     "guide": "references/workflow.md"
+  },
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
   }
 }

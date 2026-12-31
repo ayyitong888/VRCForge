@@ -9,6 +9,7 @@ from tests.test_dashboard_server import bind_test_runtime_planner
 
 @pytest.mark.parametrize("allowed,denied,permitted", [
     (["vrcforge_execute_shell"], [], True),
+    ([], [], True),
     ([], ["vrcforge_execute_shell"], False),
     (["vrcforge_execute_shell"], ["vrcforge_execute_shell"], False),
 ])

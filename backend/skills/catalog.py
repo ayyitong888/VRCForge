@@ -104,7 +104,8 @@ def summarize_skill_registry(registry: dict[str, Any]) -> dict[str, Any]:
                 "category": skill.get("category"),
                 "permissionMode": skill.get("permissionMode"),
                 "available": skill.get("available"),
-                "allowedTools": skill.get("allowedTools"),
+                "recommendedTools": skill.get("recommendedTools") or skill.get("allowedTools") or skill.get("tools"),
+                "availabilityReasons": skill.get("availabilityReasons"),
                 "entrypointTool": skill.get("entrypointTool"),
             }
             for skill in skills[:80]
@@ -146,7 +147,7 @@ def build_runtime_skill_payload(
         "outputs": skill.get("outputs"),
         "sideEffects": skill.get("sideEffects"),
         "backupRestore": skill.get("backupRestore"),
-        "allowedTools": skill.get("allowedTools"),
+        "recommendedTools": skill.get("recommendedTools") or skill.get("allowedTools") or skill.get("tools"),
         "disallowedTools": skill.get("disallowedTools"),
         "entrypointTool": skill.get("entrypointTool"),
         "argumentHint": skill.get("argumentHint"),
@@ -155,7 +156,13 @@ def build_runtime_skill_payload(
         **({"instructionsParameterized": True} if resolved_instructions != instructions else {}),
         **({"distribution": skill["distribution"]} if skill.get("distribution") else {}),
         **({"version": version} if (version := skill.get("version") or skill.get("packageVersion")) else {}),
-        "supportFiles": list(support_files or []),
+        "supportFiles": [
+            {"path": item["path"]}
+            if (skill.get("skillType") == "package"
+                and (skill.get("source") == "user" or skill.get("distribution") == "bundled")
+                and str(item.get("path") or "").startswith("references/"))
+            else item for item in (support_files or [])
+        ],
         "validation": skill.get("validation"),
         "availabilityReasons": skill.get("availabilityReasons"),
         "tags": skill.get("tags"),

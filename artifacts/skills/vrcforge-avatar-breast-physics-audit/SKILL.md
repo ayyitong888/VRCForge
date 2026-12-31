@@ -1,46 +1,42 @@
 ---
 name: vrcforge-avatar-breast-physics-audit
 title: VRChat 胸部动态骨骼检查
-description: Read-only audit of existing VRChat breast PhysBones, Marshmallow setup, left/right weighted bones, collider or constraint references and NDMF-generated evidence boundaries; never modify physics assets or claim unsupported generated output.
+description: 只读诊断 VRChat 胸部 PhysBone、Marshmallow 预设、衣装跟随和碰撞异常。创建或修改骨骼、约束、预设及物理参数时不适用。
 permission-mode: read_only
 risk-level: low
 entrypoint-tool: vrcforge_list_avatars
-allowed-tools:
-  - vrcforge_list_directory
-  - vrcforge_find_files
-  - vrcforge_read_text_file
+recommended-tools:
   - vrcforge_list_avatars
   - vrcforge_read_avatar_descriptor
   - vrcforge_get_gameobject
   - vrcforge_get_property
-  - vrcforge_scan_avatar_items
+  - vrcforge_inspect_skinned_mesh_bone_usage
   - vrcforge_scan_modular_avatar
   - vrcforge_scan_inbound_reference_closure
   - vrcforge_scan_animation_bindings
   - vrcforge_scan_parameters
-  - vrcforge_scan_fx_animator
-  - vrcforge_inspect_skinned_mesh_bone_usage
   - vrcforge_get_ndmf_errors
-  - vrcforge_run_validation_report
-  - vrcforge_build_test_readiness
 support-files:
-  - workflows/breast-physics-audit.json
   - references/workflow.md
 ---
 
 # VRChat 胸部动态骨骼检查
 
-## 目标与红线
-1. **严格只读**：只检查、保护和解释已有胸部 PhysBone、Marshmallow setup、左右骨骼、collider、constraint 和 NDMF 构建期生成证据，绝不在本 Skill 内创建、修改或删除任何骨骼、物理、约束或资产。
-2. **区分编辑态与构建产物**：明确区分编辑器 authoring setup、Modular Avatar/NDMF 构建阶段与最终生成物；当前 FX 没看到 `MPB_*` 等生成参数，不等于构建产物缺失。
-3. **观察边界（A01）**：组件、字段存在或配置读回成功，不代表运行态胸部物理摆动、碰撞或外观效果正常。
+## 机制与常见误判
 
-## 什么时候使用 / 不使用
-- **使用**：只读检查、保护或解释已有胸部 PhysBone、Marshmallow setup、左右骨骼、collider、constraint 及构建期生成证据。
-- **不使用**：任何写入修复。目前没有专用 PhysBone / Marshmallow 写原子，禁止用通用字段工具在本 Skill 内冒充修复。
+- 作者的 Marshmallow 安装组件、MA 装配设置和 NDMF 生成的 PhysBone 属于不同阶段。编辑态缺少运行参数或生成组件不代表安装失败。
+- PhysBone 作用链由根骨、排除集合、分支和末端设置决定。组件挂载点可能与实际根骨不同，左右对称命名也无法证明两边配置相同。
+- 衣装既可能共享身体骨骼，也可能通过约束或独立链跟随。合并后仍保留两份模拟或叠加约束会造成抖动和双重驱动。
+- Collider 存在不等于参与这条链。引用范围、形状、半径和对象缩放都会改变接触效果。
+- 预设可能携带体型或作者调好的数值。仅凭通用默认值，无法判定用户手调项有误。
 
-## 按需查阅资料与退出审计后转交
-- 核对作者预期配置时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。缺资料的观察在审计报告中标注为未核实。
-- **退出后转交写入**：若用户明确要求修改已确认的 serialized 字段，先在报告列清事实，再由用户另行授权并在退出审计后转交通用 Core 176 组件/属性写入流程（重新绑定目标、approval、checkpoint、preview 并持久读回；禁止动态 C#、调用作者任意方法或猜测物理值）。
+## 验收标准
 
-详细步骤见 [操作说明](references/workflow.md) 和 [工作流契约](workflows/breast-physics-audit.json)。
+- 标出目标实例、身体和衣物的实际受力骨骼、左右根节点、有效链和碰撞引用。说明哪些来自源组件，哪些能在构建结果中确认。
+- 对缺失引用、重复模拟、异常缩放或权重脱离的判断，给出具体对象与证据。未见到构建产物时不把生成项判为缺失。
+- 动态结论需要同一目标下能观察运动、接触和恢复的证据。静态字段只说明配置，无法证明碰撞、摆动或视觉效果。
+- 报告列出应保留的预设和手调覆盖、潜在冲突及未验证范围。审计不产生资产和场景修改。
+
+## 按需参考
+
+- [运动链、作者预设与碰撞](references/workflow.md) 适用于分辨真实冲突、手调差异和构建期生成项。

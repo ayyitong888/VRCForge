@@ -1754,7 +1754,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
         )
 
-    def test_explicit_exit_of_real_guide_continues_original_read_without_completion_credit(self) -> None:
+    def test_real_guide_allows_original_read_without_exit_or_completion_credit(self) -> None:
         import shutil
         from bundled_skill_delivery import SKILL_NAME
 
@@ -1770,8 +1770,6 @@ class AgentLoopP0Tests(unittest.TestCase):
         plans = iter([
             step(SKILL_NAME, {}),
             step("vrcforge_scan_wardrobe", arguments),
-            step("vrcforge_exit_skill", {"name": SKILL_NAME, "reason": "Continue the original wardrobe inspection."}),
-            step("vrcforge_scan_wardrobe", arguments),
             {"planner": "llm", "reply": "The original inspection finished.", "continueLoop": False,
              "nextStep": "done", "completionClaim": {"satisfied": True, "evidenceActionIds": [action_id]}},
         ])
@@ -1783,10 +1781,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         loaded = result["steps"][0]
         self.assertEqual(loaded["status"], "loaded")
         self.assertEqual(loaded["outcome"]["status"], "ok")
-        self.assertTrue(any(item.get("tool") == "vrcforge_scan_wardrobe" and item.get("status") == "blocked" for item in result["steps"]))
-        exit_step = next(item for item in result["steps"] if item.get("tool") == "vrcforge_exit_skill")
-        self.assertFalse(exit_step.get("actionId"), "Leaving instruction scope is not original-task completion evidence")
-        self.assertFalse(exit_step["result"]["completionVerified"])
+        self.assertFalse(any(item.get("status") == "blocked" for item in result["steps"]))
+        self.assertFalse(loaded.get("actionId"), "Loading guidance cannot complete the original inspection")
         self.assertEqual(result["task"]["requirements"], [])
         self.assertEqual(result["plan"]["nextStep"], "done", result["plan"])
         self.assertEqual(result["plan"]["completionClaim"]["evidenceActionIds"], [action_id])

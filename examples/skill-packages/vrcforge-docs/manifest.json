@@ -4,9 +4,23 @@
   "skill_name": "vrcforge-docs",
   "version": "1.0.3",
   "author": "VRCForge",
-  "description": "VRCForge documentation and self-knowledge with Agent-selected diagnosis, supervised setup and verified repair.",
+  "description": "Explain VRCForge features, tools, settings and installed capabilities in the App or an external MCP client. For setup or a connection repair see the first-run guide. Ordinary avatar edits use the relevant domain knowledge.",
   "min_vrcforge_version": "1.8.1",
   "execution": "agentic",
-  "permissions": ["read_project", "read_package", "analyze_logs", "write_project_files", "execute_shell"],
-  "entrypoints": {"skill": "SKILL.md"}
+  "permissions": [
+    "read_project",
+    "read_package",
+    "analyze_logs",
+    "write_project_files",
+    "execute_shell"
+  ],
+  "entrypoints": {
+    "skill": "SKILL.md",
+    "guide": "references/guide.md"
+  },
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
+  }
 }

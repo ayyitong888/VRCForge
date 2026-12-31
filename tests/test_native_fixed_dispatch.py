@@ -59,7 +59,7 @@ def test_successful_load_returns_full_schema_in_native_observation():
     assert [d["name"] for d in definitions] == ["read_one"]
     assert definitions[0]["parameters"] == dict(Catalog().read("planning").visible_tools[-1].input_schema)
     assert "When NOT to use" in definitions[0]["description"]
-    assert "Use call_tool for ordinary tools" in observed["dispatchPolicy"]
+    assert all(name in observed["dispatchPolicy"] for name in ("call_tool", "call_batch"))
     assert "current runtime scope" in observed["dispatchPolicy"]
     denied = deepcopy(step)
     denied["result"]["ok"] = False

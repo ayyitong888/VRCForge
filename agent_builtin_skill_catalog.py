@@ -876,7 +876,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Health, logs, tool, and skill registry snapshots."],
         "sideEffects": "none",
         "backupRestore": "not required",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_health",
             "vrcforge_doctor_report",
             "vrcforge_skill_manifest",
@@ -899,7 +899,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Unity bridge state, active project, registered tools, and missing tools."],
         "sideEffects": "none",
         "backupRestore": "not required",
-        "allowedTools": ["vrcforge_unity_status", "vrcforge_unity_tools"],
+        "recommendedTools": ["vrcforge_unity_status", "vrcforge_unity_tools"],
         "entrypointTool": "vrcforge_unity_status",
         "tags": ["builtin", "group", "unity", "mcp"],
     },
@@ -915,7 +915,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Project file deltas, affected scanner families, outfit package structural summaries, and supervised import plans."],
         "sideEffects": "updates local VRCForge index only; reads package directory/pathname metadata only",
         "backupRestore": "not required",
-        "allowedTools": ["vrcforge_scan_project_index", "vrcforge_inspect_outfit_package", "vrcforge_plan_outfit_import"],
+        "recommendedTools": ["vrcforge_scan_project_index", "vrcforge_inspect_outfit_package", "vrcforge_plan_outfit_import"],
         "entrypointTool": "vrcforge_scan_project_index",
         "tags": ["builtin", "group", "project", "outfit", "unitypackage"],
     },
@@ -931,7 +931,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Avatar, blendshape, material, animator, and binding inventory."],
         "sideEffects": "none",
         "backupRestore": "not required",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_list_avatars",
             "vrcforge_scan_blendshapes",
             "vrcforge_scan_materials",
@@ -959,7 +959,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Capture status, image artifact path, and advisory review result."],
         "sideEffects": "writes artifact image only",
         "backupRestore": "not required",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_capture_status",
             "vrcforge_capture_screenshot",
             "vrcforge_vision_audit",
@@ -979,7 +979,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Stable validation sections, severity gate, readiness checks, and supervised fix-plan suggestions."],
         "sideEffects": "none",
         "backupRestore": "not required",
-        "allowedTools": ["vrcforge_run_validation_report", "vrcforge_build_test_readiness", "vrcforge_diagnose_package_install_errors"],
+        "recommendedTools": ["vrcforge_run_validation_report", "vrcforge_build_test_readiness", "vrcforge_diagnose_package_install_errors"],
         "entrypointTool": "vrcforge_build_test_readiness",
         "tags": ["builtin", "group", "validation", "build-test", "readiness"],
     },
@@ -995,7 +995,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Stable vrcforge.optimization.v1 baseline, dependency status cards, action cards, and one-step-at-a-time optimization plan."],
         "sideEffects": "none",
         "backupRestore": "not required for 0.7.2 planning; future optimizer applies must use approval, checkpoint, validation, and rollback",
-        "allowedTools": ["vrcforge_optimization_plan", "vrcforge_optimization_validation_delta", *OPTIMIZATION_GATEWAY_TOOL_NAMES],
+        "recommendedTools": ["vrcforge_optimization_plan", "vrcforge_optimization_validation_delta", *OPTIMIZATION_GATEWAY_TOOL_NAMES],
         "entrypointTool": "vrcforge_optimization_plan",
         "tags": ["builtin", "group", "optimization", "read-only", "plan-only"],
     },
@@ -1011,7 +1011,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Approval request for one optimizer configuration or dependency install step."],
         "sideEffects": "creates approval requests; approved execution can add a delegated optimizer component or install a VPM package through checkpointed package manager flow",
         "backupRestore": "approval, checkpoint, validation, and rollback proof are required before any approved write",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_optimization_plan",
             "vrcforge_optimization_validation_delta",
             *OPTIMIZATION_GATEWAY_TOOL_NAMES,
@@ -1037,7 +1037,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Selected face targets, approved adjustments, visual review, and saved result."],
         "sideEffects": "can write Unity avatar Blendshape values after approval",
         "backupRestore": "approved writes retain their checkpoint and restore path; undo is only performed when requested",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_scan_blendshapes",
             "vrcforge_plan_face_tuning",
             "vrcforge_preview_blendshape_apply",
@@ -1085,7 +1085,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Material inventory, tuning plan, dry-run preview, apply result, and restore result."],
         "sideEffects": "can write Unity material settings after approval",
         "backupRestore": "requires preview, backup, apply, validate, restore path",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_list_directory",
             "vrcforge_find_files",
             "vrcforge_read_text_file",
@@ -1154,7 +1154,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Research packet, lilToon/Poiyomi candidate scan, compatibility-only blocked shader families, and security boundaries."],
         "sideEffects": "none",
         "backupRestore": "not required; this skill never writes Unity assets",
-        "allowedTools": [*AVATAR_ENCRYPTION_READ_TOOL_NAMES, *AVATAR_ENCRYPTION_STATUS_TOOL_NAMES, "vrcforge_scan_materials"],
+        "recommendedTools": [*AVATAR_ENCRYPTION_READ_TOOL_NAMES, *AVATAR_ENCRYPTION_STATUS_TOOL_NAMES, "vrcforge_scan_materials"],
         "disallowedTools": [],
         "entrypointTool": "vrcforge_avatar_encryption_scan",
         "tags": ["builtin", "group", "avatar-encryption", "anti-rip", "shader", "read-only", "liltoon", "poiyomi"],
@@ -1171,7 +1171,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["No-write plan, request readiness, generated mesh/material copy preview, hard-gate blockers, and rollback requirements."],
         "sideEffects": "none",
         "backupRestore": "not required for preview; apply/remove skills require approval, checkpoint, generated manifest, validation, and rollback",
-        "allowedTools": [*AVATAR_ENCRYPTION_READ_TOOL_NAMES, *AVATAR_ENCRYPTION_PLAN_TOOL_NAMES, *AVATAR_ENCRYPTION_STATUS_TOOL_NAMES, "vrcforge_scan_materials"],
+        "recommendedTools": [*AVATAR_ENCRYPTION_READ_TOOL_NAMES, *AVATAR_ENCRYPTION_PLAN_TOOL_NAMES, *AVATAR_ENCRYPTION_STATUS_TOOL_NAMES, "vrcforge_scan_materials"],
         "disallowedTools": [],
         "entrypointTool": "vrcforge_avatar_encryption_plan",
         "tags": ["builtin", "group", "avatar-encryption", "anti-rip", "shader", "preview", "no-direct-apply"],
@@ -1188,7 +1188,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Approval request for a configured private addon connector; direct connector execution stays hidden."],
         "sideEffects": "creates an approval request only; approved execution is handed to the configured private addon after checkpoint",
         "backupRestore": "requires explicit approval, pre-write checkpoint, generated manifest, remove request, validation/visual proof, and rollback",
-        "allowedTools": [
+        "recommendedTools": [
             *AVATAR_ENCRYPTION_READ_TOOL_NAMES,
             *AVATAR_ENCRYPTION_PLAN_TOOL_NAMES,
             *AVATAR_ENCRYPTION_STATUS_TOOL_NAMES,
@@ -1215,7 +1215,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Approval request for a configured private addon connector; direct connector execution stays hidden."],
         "sideEffects": "creates an approval request only; approved execution is handed to the configured private addon after checkpoint",
         "backupRestore": "requires explicit approval, pre-write checkpoint, generated manifest, remove request, validation/visual proof, and rollback",
-        "allowedTools": [
+        "recommendedTools": [
             *AVATAR_ENCRYPTION_READ_TOOL_NAMES,
             *AVATAR_ENCRYPTION_PLAN_TOOL_NAMES,
             *AVATAR_ENCRYPTION_STATUS_TOOL_NAMES,
@@ -1242,7 +1242,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Approval request for configured private addon removal plus checkpoint rollback tools for hard recovery."],
         "sideEffects": "creates an approval request only; approved execution is handed to the configured private addon after checkpoint",
         "backupRestore": "normal cleanup uses the manifest remove request; hard recovery uses vrcforge_restore_checkpoint",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_avatar_encryption_remove_request",
             *AVATAR_ENCRYPTION_STATUS_TOOL_NAMES,
             "vrcforge_request_apply",
@@ -1267,7 +1267,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Approval record, apply result, restore result, and audit trail."],
         "sideEffects": "can apply or restore Unity project changes after approval",
         "backupRestore": "uses stored approval and restore metadata",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_request_apply",
             "vrcforge_apply_approved",
             "vrcforge_restore_last_backup",
@@ -1301,7 +1301,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["FX apply result, parameter apply result, and rollback result."],
         "sideEffects": "can write animator, expression, and generated asset files after approval",
         "backupRestore": "requires backup and rollback metadata",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_request_apply",
             "vrcforge_apply_approved",
             "vrcforge_apply_clothing_fx",
@@ -1323,7 +1323,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Risk classification, shell output, or pending approval."],
         "sideEffects": "host commands run directly; possible Unity-project writes require approval",
         "backupRestore": "Unity-project writes use the existing checkpoint and rollback transaction",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_classify_shell",
             "vrcforge_execute_shell",
             "vrcforge_shell_process",
@@ -1346,7 +1346,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Package install state, component carriers, and integration hints."],
         "sideEffects": "none",
         "backupRestore": "not required",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_scan_modular_avatar",
             "vrcforge_unity_status",
             "vrcforge_list_avatars",
@@ -1367,7 +1367,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Package install state, component carriers, and integration hints."],
         "sideEffects": "none",
         "backupRestore": "not required",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_scan_vrcfury",
             "vrcforge_unity_status",
             "vrcforge_list_avatars",
@@ -1387,7 +1387,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Wardrobe item inventory and toggle results."],
         "sideEffects": "can toggle scene object active state after approval",
         "backupRestore": "uses safe backup snapshot before writes",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_scan_avatar_items",
             "vrcforge_scan_avatar_controls",
             "vrcforge_scan_wardrobe",
@@ -1429,7 +1429,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Read/preview or approved writes for reusable avatar authoring assets."],
         "sideEffects": "can update avatar descriptor, create/edit animation clips, and manage expression parameters, menus, FX controllers, generated clips, and animator transitions after approval",
         "backupRestore": "uses gateway checkpoint before approved writes",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_scan_avatar_controls",
             "vrcforge_scan_fx_animator",
             "vrcforge_scan_parameters",
@@ -1468,7 +1468,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Readiness preview, executed setup result, and added components."],
         "sideEffects": "can run Modular Avatar Setup Outfit on the scene after approval",
         "backupRestore": "uses safe backup snapshot before setup; restore via safe backup restore",
-        "allowedTools": [
+        "recommendedTools": [
             "vrcforge_scan_modular_avatar",
             "vrcforge_scan_avatar_items",
             "vrcforge_create_safe_backup",
@@ -1503,7 +1503,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "outputs": ["Matching package IDs, package manager status, install strategy, approval request, diagnostics, and post-install result."],
         "sideEffects": "can modify the project VPM manifest and Packages after approval/checkpoint through a supported package manager",
         "backupRestore": "requires VRCForge checkpoint before approved package-manager writes",
-        "allowedTools": [
+        "recommendedTools": [
             *VPM_LOOKUP_TOOLS,
             "vrcforge_package_install_request",
             "vrcforge_diagnose_package_install_errors",

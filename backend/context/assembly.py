@@ -254,10 +254,12 @@ def complete_model_information(
         # actual instructions before the next model turn can use them.
         content = {
             key: result[key] for key in (
-                "name", "title", "description", "version", "instructions", "allowedTools", "disallowedTools",
+                "name", "title", "description", "version", "instructions", "recommendedTools", "disallowedTools",
                 "supportFiles", "file", "content", "skills", "count",
             ) if key in result
         }
+        if "recommendedTools" not in content and "allowedTools" in result:
+            content["recommendedTools"] = result["allowedTools"]
         content = observations._sanitize_complete_planner_value(redaction.copy_planner_value(content))
         if native_fields is None:
             fields.append("installedSkillRead=" + json.dumps(
@@ -400,12 +402,12 @@ def complete_model_information(
             "skillContextName="
             + observations.sanitize_planner_observation_text(skill_context.get("name"), None)
         )
-        allowed_tools = skill_context.get("allowedTools")
-        if isinstance(allowed_tools, list) and allowed_tools:
+        recommended_tools = skill_context.get("recommendedTools") or skill_context.get("allowedTools")
+        if isinstance(recommended_tools, list) and recommended_tools:
             fields.append(
-                "skillAllowedTools="
+                "skillRecommendedTools="
                 + observations.sanitize_planner_observation_text(
-                    " | ".join(map(str, allowed_tools)),
+                    " | ".join(map(str, recommended_tools)),
                     None,
                 )
             )
@@ -937,7 +939,7 @@ def complete_runtime_context_parts(inputs, observe: dict[str, object], *,
                 recipe = json.dumps({"block": reader.block, "tools": [reader.name]}, ensure_ascii=False, separators=(",", ":"))
                 lines.append(f"Load the guide reader if needed with {recipe}. Call {reader.name} with name, and file for a declared support file.")
             if exposure_layer == "execution" and project_context_active and not context_instructions._read_only_runtime_constraint(observe):
-                lines.append("Reading a guide keeps the current tools. To adopt an available instruction Skill's tool scope, call its name with activate=true. To leave that scope, call exit_skill with its name and a reason.")
+                lines.append("Reading a guide keeps the current tools. To load an available agentic Skill's domain guidance, call its name with activate=true. Tool recommendations are discovery hints; only explicit read_only or disallowedTools metadata constrains dispatch. To leave an active read-only or deny guard, call exit_skill with its Skill name and a reason.")
     return stable_lines, turn_lines
 
 

@@ -28,4 +28,4 @@ def test_scan_skills_explain_cross_tool_entry_without_gaining_write_permission()
         group = groups[name]
         assert group["permissionMode"] == "read_only"
         assert preview in group["instructions"] and writer in group["instructions"]
-        assert writer not in group["allowedTools"]
+        assert writer not in group["recommendedTools"]

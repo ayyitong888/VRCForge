@@ -268,7 +268,7 @@ def build_llm_plan_prompt(
     )
     scope = context_instructions._runtime_skill_scope(observe, catalog=catalog, selected=selected_tools)
     if policy := scope.get("skillPolicy"):
-        scope["availableToolNames"] = [tool.name for tool in selected_tools if not tool_block_reason(policy, tool.runtime_name)]
+        scope["availableToolNames"] = [tool.name for tool in selected_tools if not tool_block_reason(policy, tool)]
     return prompt + (
         "\n\n" + observe["sessionHandoff"] if observe.get("sessionHandoff") else ""
     ) + (

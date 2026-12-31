@@ -117,6 +117,32 @@ def test_service_has_only_typed_ports_and_production_metadata_has_no_handlers() 
         assert not hasattr(handler, "handler")
 
 
+def test_skill_validation_accumulates_all_warnings_without_downgrading_hard_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, _audits = _service(tmp_path)
+    required_env = "VRCFORGE_REVIEW_REQUIRED_ENV_5A61"
+    monkeypatch.delenv(required_env, raising=False)
+
+    validation = service.validate_skill(
+        {
+            "name": "review-warning-aggregation",
+            "recommendedTools": ["missing_recommended_tool"],
+            "disallowedTools": ["unknown_disallowed_tool"],
+            "entrypointTool": "missing_entrypoint_tool",
+            "requiresEnv": [required_env],
+        },
+        AgentGatewayConfig(enabled=True),
+    )
+
+    assert validation["status"] == "error"
+    assert "recommended runtime tool is unavailable: missing_recommended_tool" in validation["reasons"]
+    assert "unknown disallowed tools: unknown_disallowed_tool" in validation["reasons"]
+    assert "runtime entrypoint is unavailable: missing_entrypoint_tool" in validation["reasons"]
+    assert f"missing env: {required_env}" in validation["reasons"]
+
+
 def test_dynamic_config_path_and_exact_lock_are_preserved() -> None:
     with tempfile.TemporaryDirectory() as first_dir, tempfile.TemporaryDirectory() as second_dir:
         gateway = _gateway(Path(first_dir))

@@ -965,8 +965,8 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
         if loaded_definitions:
             observation["loadedToolDefinitions"] = loaded_definitions
         observation["dispatchPolicy"] = (
-            "Use call_tool for ordinary tools. Put the loaded definition's exact name in call_tool.tool "
-            "and its parameters in call_tool.arguments. Availability is set by the current runtime scope.")
+            "Use call_tool for a single operation or call_batch for compatible steps. Use each loaded definition's "
+            "exact name and arguments within the current runtime scope.")
     if (step.get("tool") == "vrcforge_read_installed_skill" and result.get("ok") is True
             and result.get("schema") == "vrcforge.installed_skill.v1"
             and step.get("status") not in {"failed", "error", "rejected"}

@@ -6,6 +6,7 @@ from typing import Any, Callable, Protocol
 
 from backend.agent.shell_receipts import is_shell_process_observation, shell_stop_outcome
 from backend.diagnostics.doctor import agent_read_receipt
+from backend.skills.scope import tool_block_reason
 from agent_tool_result_contract import normalize_agent_tool_result
 from desktop_operations import (
     DESKTOP_REPLAY_SAFE_OPERATIONS,
@@ -162,6 +163,7 @@ class AgentRuntimeSkillExecutorPorts:
     direct_write_tools: frozenset[str]
     pending_approval: Callable[[str], bool] = lambda _approval_id: False
     request_supervised_write: Callable[[str, dict[str, Any], str], dict[str, Any]] | None = None
+    current_skill_policy: Callable[[], Any] = lambda: {}
 
 
 class AgentRuntimeSkillExecutor:
@@ -171,6 +173,17 @@ class AgentRuntimeSkillExecutor:
 
     def __init__(self, ports: AgentRuntimeSkillExecutorPorts) -> None:
         self._ports = ports
+
+    def _skill_block_reason(self, skill: dict[str, Any], tool: Any, *, is_write: bool | None = None) -> str:
+        current_policy = self._ports.current_skill_policy()
+        skill_policy = {
+            "permissionMode": skill.get("permissionMode"),
+            "disallowedTools": self._ports.ensure_string_list(skill.get("disallowedTools")),
+        }
+        return (
+            tool_block_reason(current_policy, tool, is_write=is_write)
+            or tool_block_reason(skill_policy, tool, is_write=is_write)
+        )
 
     def execute(
         self,
@@ -501,7 +514,10 @@ class AgentRuntimeSkillExecutor:
             return payload
 
         entrypoint = str(skill.get("entrypointTool") or "").strip()
-        if entrypoint:
+        # Explicit activation loads agentic knowledge into the conversation.
+        # Its optional tool entrypoint runs only for a direct call without the
+        # activation marker; deterministic paths above keep their contract.
+        if entrypoint and params.get("activate") is not True:
             entrypoint_result = self._execute_skill_entrypoint(
                 skill,
                 entrypoint,
@@ -616,15 +632,17 @@ class AgentRuntimeSkillExecutor:
             if bool(step.get("writes")) or (
                 registered_tool is not None and bool(registered_tool.write)
             ):
+                # Signed writes may only have an approval handler. Read steps use
+                # the same live policy check as direct entrypoints below.
+                policy_reason = self._skill_block_reason(skill, tool_name, is_write=True)
                 request_write = self._ports.request_supervised_write
                 allowed_tools = self._ports.ensure_string_list(
                     skill.get("allowedTools") or skill.get("tools")
                 )
-                disallowed_tools = self._ports.ensure_string_list(skill.get("disallowedTools"))
                 if (
-                    request_write is None
+                    policy_reason
+                    or request_write is None
                     or read_scope is not None
-                    or tool_name in disallowed_tools
                     or (allowed_tools and tool_name not in allowed_tools)
                 ):
                     payload.update(
@@ -632,7 +650,7 @@ class AgentRuntimeSkillExecutor:
                             "status": "blocked",
                             "failedStep": index,
                             "targetTool": tool_name,
-                            "error": "The signed deterministic write is not authorized by this Skill.",
+                            "error": policy_reason or "The signed deterministic write is not authorized by this Skill.",
                         }
                     )
                     break
@@ -692,6 +710,7 @@ class AgentRuntimeSkillExecutor:
                 owner_id,
                 package_audit_context=audit_context,
                 read_scope=read_scope,
+                enforce_deterministic_allowlist=True,
             )
             completed.append({"index": index, "tool": tool_name, "result": step_result})
             if step_result.get("status") != "executed":
@@ -699,6 +718,7 @@ class AgentRuntimeSkillExecutor:
                     {
                         "status": str(step_result.get("status") or "failed"),
                         "failedStep": index,
+                        "targetTool": tool_name,
                         "error": str(
                             step_result.get("error")
                             or "A deterministic execution step did not complete."
@@ -732,28 +752,33 @@ class AgentRuntimeSkillExecutor:
         *,
         package_audit_context: dict[str, Any] | None = None,
         read_scope: ReadScope | None = None,
+        enforce_deterministic_allowlist: bool = False,
     ) -> dict[str, Any]:
-        allowed_tools = self._ports.ensure_string_list(skill.get("allowedTools") or skill.get("tools"))
-        disallowed_tools = self._ports.ensure_string_list(skill.get("disallowedTools"))
-        if entrypoint in disallowed_tools:
-            return {
-                "status": "blocked",
-                "tool": entrypoint,
-                "error": "Entrypoint tool is disallowed.",
-            }
-        if allowed_tools and entrypoint not in allowed_tools:
-            return {
-                "status": "blocked",
-                "tool": entrypoint,
-                "error": "Entrypoint tool is not allowed.",
-            }
         tool = self._ports.tool_for_name(entrypoint)
+        policy_reason = self._skill_block_reason(skill, tool or entrypoint)
+        if policy_reason:
+            return {
+                "status": "blocked",
+                "tool": entrypoint,
+                "error": (
+                    "Entrypoint tool is disallowed."
+                    if policy_reason == "skill_tool_disallowed" else policy_reason
+                ),
+            }
         if not tool:
             return {
                 "status": "blocked",
                 "tool": entrypoint,
                 "error": "Entrypoint requires approval or is not callable directly.",
             }
+        if enforce_deterministic_allowlist:
+            allowed_tools = self._ports.ensure_string_list(skill.get("allowedTools") or skill.get("tools"))
+            if allowed_tools and entrypoint not in allowed_tools:
+                return {
+                    "status": "blocked",
+                    "tool": entrypoint,
+                    "error": "Entrypoint tool is not allowed.",
+                }
         if (
             tool.effect is None
             or tool.name in self._ports.blocked_skills

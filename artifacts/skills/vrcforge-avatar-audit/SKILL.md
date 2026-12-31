@@ -1,57 +1,44 @@
 ---
 name: vrcforge-avatar-audit
 title: VRChat Avatar 检查与验收
-description: Perform a strictly read-only VRChat avatar inventory and final acceptance audit across Descriptor assets, hierarchy, weighted bones, controls, parameters, FX, animation bindings, wardrobe, compile diagnostics and validation readiness.
+description: 只读盘点 VRChat 头像、定位菜单、服装、材质或构建异常并解释证据范围。需要实际编辑、安装或发布时不适用。
 permission-mode: read_only
 risk-level: low
 entrypoint-tool: vrcforge_list_avatars
-allowed-tools:
-  - vrcforge_list_directory
-  - vrcforge_find_files
-  - vrcforge_read_text_file
-  - vrcforge_find_assets
-  - vrcforge_get_asset_info
-  - vrcforge_inspect_material_properties
+recommended-tools:
   - vrcforge_list_avatars
   - vrcforge_read_avatar_descriptor
   - vrcforge_scan_avatar_items
-  - vrcforge_get_gameobject
-  - vrcforge_inspect_skinned_mesh_bone_usage
   - vrcforge_scan_modular_avatar
   - vrcforge_scan_wardrobe
   - vrcforge_scan_avatar_controls
   - vrcforge_scan_parameters
   - vrcforge_scan_fx_animator
   - vrcforge_scan_animation_bindings
-  - vrcforge_scan_inbound_reference_closure
-  - vrcforge_get_compile_errors
+  - vrcforge_inspect_material_properties
   - vrcforge_get_ndmf_errors
-  - vrcforge_read_vrchat_sdk_builder_alerts
-  - vrcforge_preview_diagnostic_fix
   - vrcforge_run_validation_report
-  - vrcforge_build_test_readiness
 support-files:
-  - workflows/audit.json
   - references/workflow.md
 ---
 
 # VRChat Avatar 检查与验收
 
-## 目标与红线
-1. **严格只读**：只盘点与核验现状，不创建、修改、删除、播放、截图写盘、上传或恢复任何资产，也不把只读请求升级为修复。
-2. **需要修复只在报告说明**：发现缺失配置、报错或需修复项时，在结果中写清对象、现象与建议；需要真正修复时，由用户另行明确授权并退出本只读审计后执行。
-3. **观察边界（A01）**：序列化字段、权重归零、`activeSelf=true`、Renderer 存在、材质属性或静态校验通过，都不等于 GPU/运行态视觉外观完整或实际游戏通过。
+## 机制与常见误判
 
-## 什么时候使用 / 不使用
-- **使用**：只读盘点现有 Avatar，或检查 Descriptor、骨骼、菜单、参数、FX、动画、编译/NDMF/SDK 告警与构建就绪状态。
-- **不使用**：写资产、自动修复、进 Play Mode、重排层级、替换面捕或上传模型。
+- 同名 Prefab、场景实例、预览副本和构建产物可能同时存在。路径、实例、激活状态与 Descriptor 的对应关系决定结论适用的对象。
+- MA 和 VRCFury 可在 NDMF 构建中合并骨架、追加控制器、生成菜单并重命名参数。编辑态 FX 缺少某项，无法单独证明最终缺失。
+- 原生 FX 的动效归属可由层、状态、混合树、曲线和真实 Renderer 交叉定位。只看到一个参数或对象名称不足以判断它控制什么。
+- 资源目录可能同时保留备份、未引用素材和平台变体。工程资产数不能替代实际被头像使用的数量。
+- SDK 报告、性能评级、穿模和动作表现是不同问题，使用当前目标平台和对应的证据解释。
 
-## 按需查阅资料
-- 核对作者预期配置时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。缺资料的观察在审计报告中标注为未核实。
+## 验收标准
 
-## 核心检查范围
-1. 固定 `projectPath` 与目标 Avatar（`vrcforge_list_avatars`、`vrcforge_read_avatar_descriptor`）。
-2. 盘点层级、物体、加权骨骼、Modular Avatar 组件、衣柜与引用闭包；局部查 `.shader`/`.mat`/`.anim`/preset 时用 `vrcforge_find_assets` + `vrcforge_get_asset_info`（`includeText=true` / `textSearch.literal`）或 `vrcforge_inspect_material_properties`，不批量乱读无关大文件。
-3. 核对 `菜单 → 参数 → FX → clip → 实际对象` 闭环，以及编译诊断、`vrcforge_get_ndmf_errors`、`vrcforge_read_vrchat_sdk_builder_alerts`（`vrcforge_preview_diagnostic_fix` 仅作只读解析，不执行修复）。
+- 报告明确工程、场景、目标头像和用户要求的检查范围。每条发现能定位到对象、资产、绑定或实际报错。
+- 对每项风险说明触发条件、影响和证据来源。区分已证实的缺陷、可疑线索、明确不适用和资料缺失。
+- 对构建前后差异或画面问题，说明实际看到的阶段和部位。未读取的资源、被遮挡的部位、未执行的运行测试均保留为未验证。
+- 结论覆盖目标中的例外、默认状态与既有设计。审计本身不改变项目或把推测写成修复结果。
 
-详细步骤见 [操作说明](references/workflow.md) 和 [工作流契约](workflows/audit.json)。
+## 按需参考
+
+- [构建阶段、证据定位与常见误读](references/workflow.md) 适用于判断扫描结果与实际成品是否矛盾。

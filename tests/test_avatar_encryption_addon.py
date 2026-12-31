@@ -479,12 +479,12 @@ def test_avatar_encryption_tools_are_projected_as_request_only_writes() -> None:
     assert groups["avatar-encryption-liltoon-apply-request"]["permissionMode"] == "approval_required"
     assert groups["avatar-encryption-poiyomi-apply-request"]["permissionMode"] == "approval_required"
     assert groups["avatar-encryption-remove-rollback"]["permissionMode"] == "approval_required"
-    assert set(agent_builtin_skill_catalog.AVATAR_ENCRYPTION_READ_TOOL_NAMES) <= set(groups["avatar-encryption-research-scan"]["allowedTools"])
-    assert set(agent_builtin_skill_catalog.AVATAR_ENCRYPTION_PLAN_TOOL_NAMES) <= set(groups["avatar-encryption-plan-preview"]["allowedTools"])
-    assert set(agent_builtin_skill_catalog.AVATAR_ENCRYPTION_STATUS_TOOL_NAMES) <= set(groups["avatar-encryption-research-scan"]["allowedTools"])
-    assert "vrcforge_avatar_encryption_liltoon_apply_request" in groups["avatar-encryption-liltoon-apply-request"]["allowedTools"]
-    assert "vrcforge_avatar_encryption_poiyomi_apply_request" in groups["avatar-encryption-poiyomi-apply-request"]["allowedTools"]
-    assert "vrcforge_avatar_encryption_remove_request" in groups["avatar-encryption-remove-rollback"]["allowedTools"]
+    assert set(agent_builtin_skill_catalog.AVATAR_ENCRYPTION_READ_TOOL_NAMES) <= set(groups["avatar-encryption-research-scan"]["recommendedTools"])
+    assert set(agent_builtin_skill_catalog.AVATAR_ENCRYPTION_PLAN_TOOL_NAMES) <= set(groups["avatar-encryption-plan-preview"]["recommendedTools"])
+    assert set(agent_builtin_skill_catalog.AVATAR_ENCRYPTION_STATUS_TOOL_NAMES) <= set(groups["avatar-encryption-research-scan"]["recommendedTools"])
+    assert "vrcforge_avatar_encryption_liltoon_apply_request" in groups["avatar-encryption-liltoon-apply-request"]["recommendedTools"]
+    assert "vrcforge_avatar_encryption_poiyomi_apply_request" in groups["avatar-encryption-poiyomi-apply-request"]["recommendedTools"]
+    assert "vrcforge_avatar_encryption_remove_request" in groups["avatar-encryption-remove-rollback"]["recommendedTools"]
     assert unity_protection.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL in groups["avatar-encryption-liltoon-apply-request"]["disallowedTools"]
     assert unity_protection.AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL in groups["avatar-encryption-remove-rollback"]["disallowedTools"]
     skill_names = {skill["name"] for skill in skills}

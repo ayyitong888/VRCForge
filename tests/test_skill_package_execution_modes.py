@@ -29,6 +29,7 @@ def make_source(
     execution: str | None = "deterministic",
     steps: list[dict[str, object]] | None = None,
     with_plan: bool = True,
+    permission_mode: str = "read_only",
 ) -> Path:
     source = root / "source"
     (source / "workflows").mkdir(parents=True)
@@ -88,7 +89,7 @@ def make_source(
                 "name: deterministic-skill",
                 "title: Deterministic Skill",
                 "description: Fixed signed atomic execution.",
-                "permission-mode: read_only",
+                f"permission-mode: {permission_mode}",
                 "risk-level: low",
                 "allowed-tools:",
                 "  - vrcforge_first",
@@ -235,7 +236,10 @@ def test_signed_deterministic_sequence_is_exposed_without_eager_registry_content
     assert package["runtimeEnforced"] is True
 
     external = ExternalInstalledSkillRegistryService(gateway.skills)
-    indexed = external.list_installed_skills()["skills"][0]
+    [indexed] = [
+        row for row in external.list_installed_skills()["skills"]
+        if row.get("name") == "deterministic-skill"
+    ]
     assert indexed["execution"] == indexed["executionMode"] == "deterministic"
     assert indexed["workflowDigest"] == digest
     assert "workflowSteps" not in indexed
@@ -287,6 +291,7 @@ def test_runtime_stops_before_write_without_bypassing_approval_or_checkpoint(
             },
             {"tool": "vrcforge_second", "arguments": {}},
         ],
+        permission_mode="approval_required",
     )
     _, gateway, _ = install_signed(tmp_path, source)
     calls: list[str] = []
@@ -318,6 +323,51 @@ def test_runtime_stops_before_write_without_bypassing_approval_or_checkpoint(
     assert result["approvalId"]
     assert result["steps"][1]["result"]["status"] == "pending"
     assert calls == ["read"]
+
+
+@pytest.mark.parametrize(
+    "owner, route",
+    [("skill", "supervised"), ("turn", "supervised"), ("turn", "blacklisted-read"),
+     ("skill", "write-effect"), ("turn", "write-effect")],
+)
+def test_deterministic_steps_respect_skill_and_turn_guards(tmp_path: Path, owner: str, route: str) -> None:
+    from agent_task_loop import AgentTaskLoop
+
+    supervised = route == "supervised"
+    target = "vrcforge_write_target" if supervised else "vrcforge_first"
+    step = {"tool": target, "arguments": {}}
+    if supervised:
+        step.update(writes=True, runtimeApprovalRequired=True)
+    source = make_source(
+        tmp_path, steps=[step], permission_mode="read_only" if owner == "skill" else "approval_required",
+    )
+    _, gateway, _ = install_signed(tmp_path, source)
+    calls = []
+    gateway.register_tool(
+        target, "Fixed step.", "supervised-write" if supervised else "read/debug",
+        lambda _params: calls.append("invoked") or {"ok": True},
+        write=supervised, effect="read" if route == "blacklisted-read" else "write",
+    )
+    if supervised:
+        gateway.approval_transactions.register_write_handler(
+            target, "Approved write.", "low", lambda _params: calls.append("WRITE") or {"ok": True},
+        )
+
+    loop = AgentTaskLoop("Run guarded deterministic Skill", session_id="deterministic-scope")
+    if owner == "turn":
+        loop.activate_skill_policy(
+            name="active-audit",
+            permission_mode="" if route == "blacklisted-read" else "read_only",
+            disallowed_tools=[target] if route == "blacklisted-read" else [],
+        )
+    with gateway.turns.scope._bind_runtime_skill_scope(loop):
+        result = gateway.runtime_skills.execute("deterministic-skill", {}, "test-agent")
+
+    assert result["status"] == "blocked"
+    assert result["failedStep"] == 0 and result["targetTool"] == target
+    assert result["error"] == ("Entrypoint tool is disallowed." if route == "blacklisted-read" else "skill_read_only")
+    assert gateway.approval_transactions.list_approvals() == []
+    assert calls == []
 
 
 @pytest.mark.parametrize(
@@ -360,6 +410,7 @@ def test_allowed_modes_execute_signed_write_through_existing_approval_and_checkp
             },
             {"tool": "vrcforge_second", "arguments": {}},
         ],
+        permission_mode="approval_required",
     )
     _, gateway, _ = install_signed(tmp_path, source)
     reviews: list[str] = []

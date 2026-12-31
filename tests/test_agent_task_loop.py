@@ -430,12 +430,12 @@ def test_skill_exit_preserves_approval_snapshot_and_failed_action_evidence():
     import pytest
 
     loop = AgentTaskLoop("Repair then continue", session_id="scope-session")
-    loop.activate_skill_policy(name="guide", allowed_tools=["install"], disallowed_tools=[])
+    loop.activate_skill_policy(name="guide", recommended_tools=["install"], disallowed_tools=["inspect"])
     context = approval_task_context(loop.approval_seed(requested_tool="install", requested_arguments={"projectPath": "project"}), tool="install", arguments={"projectPath": "project"})
     frozen = copy.deepcopy(context)
     completion = approval_completion(context, raw_result={"ok": False, "error": "install failed"}, outcome={"status": "failed", "summary": "install failed"})
     resumed = AgentTaskLoop.from_approval_context(context, completion)
-    assert resumed.skill_policy_block_reason("inspect") == "skill_tool_not_allowed"
+    assert resumed.skill_policy_block_reason("inspect") == "skill_tool_disallowed"
     before = copy.deepcopy(resumed.planner_projection()["actions"])
     with pytest.raises(ValueError, match="active"):
         resumed.exit_skill(name="different-guide", reason="wrong")
@@ -454,12 +454,12 @@ def test_skill_exit_refuses_pending_action_without_changing_policy():
     import pytest
 
     loop = AgentTaskLoop("repair")
-    loop.activate_skill_policy(name="guide", allowed_tools=["install"], disallowed_tools=[])
+    loop.activate_skill_policy(name="guide", recommended_tools=["install"], disallowed_tools=["inspect"])
     loop.record_action(kind="write", tool="install", arguments={}, raw_result={"ok": True, "status": "pending"},
                        outcome={"status": "needs_user_action", "summary": "approval required"})
     with pytest.raises(ValueError, match="pending"):
         loop.exit_skill(name="guide", reason="leave")
-    assert loop.skill_policy_block_reason("inspect") == "skill_tool_not_allowed"
+    assert loop.skill_policy_block_reason("inspect") == "skill_tool_disallowed"
 
 
 def test_skill_exit_cannot_rewrite_persisted_pending_approval(tmp_path):
@@ -473,7 +473,7 @@ def test_skill_exit_cannot_rewrite_persisted_pending_approval(tmp_path):
         request_preparer=lambda arguments, _preview: ({**arguments, "prepared": {"sourcePackage": "untrusted.fixture", "sourceDigest": "a" * 64}}, {"scope": "fixture"}),
     )
     loop = AgentTaskLoop("create then inspect", project_root=str(tmp_path), session_id="pending-skill")
-    loop.activate_skill_policy(name="guide", allowed_tools=["vrcforge_create_gameobject"], disallowed_tools=[])
+    loop.activate_skill_policy(name="guide", recommended_tools=["vrcforge_create_gameobject"], disallowed_tools=["inspect"])
     arguments = {"projectPath": str(tmp_path), "name": "Probe"}
     request = gateway.approval_transactions.create_apply_request(
         {"target_tool": "vrcforge_create_gameobject", "arguments": arguments},
@@ -1498,8 +1498,12 @@ def test_approval_continuation_restores_prior_actions_budget_and_identity() -> N
         },
         "skillPolicy": {
             "name": "fixture-skill",
-            "allowedTools": ["vrcforge_create_gameobject"],
+            "allowedTools": [],
+            "recommendedTools": ["vrcforge_create_gameobject"],
+            "permissionMode": "",
             "disallowedTools": ["vrcforge_shell_execute"],
+            "activeGuards": [{"name": "fixture-skill", "permissionMode": "",
+                              "disallowedTools": ["vrcforge_shell_execute"]}],
         },
     }
     assert context["requestedArguments"] == requested
@@ -1586,7 +1590,7 @@ def test_legacy_skill_excerpts_expire_and_all_tool_rules_survive_approval() -> N
     skill_context = context["skillContext"]
     assert skill_context == {"name": "n" * 160, "scope": "Apply the selected guide.", "source": {}, "status": "active"}
     assert context["skillPolicy"] == policy
-    assert len(policy["allowedTools"]) == len(policy["disallowedTools"]) == 41
+    assert len(policy["recommendedTools"]) == len(policy["disallowedTools"]) == 41
 
     completion = approval_completion(
         context,

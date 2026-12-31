@@ -19,7 +19,7 @@ from backend.diagnostics.dispatch_timing import included_cost
 from backend.skills.catalog import PROJECTED_SKILL_STATE_NAME
 from backend.skills.package_projection import (
     PROJECTION_DIGEST_DOMAIN, PROJECTION_MAX_ENTRIES, PROJECTION_MAX_FILE_BYTES,
-    PROJECTION_MAX_TOTAL_BYTES, SkillPackageProjectionService,
+    PROJECTION_MAX_TOTAL_BYTES, ModifiedSkillProjection, SkillPackageProjectionService,
 )
 from skill_packages import (
     SkillPackageError, SkillPackageService, _compare_semver,
@@ -57,11 +57,11 @@ def deliver_bundled_packages(
     results = []
     for package in packages:
         package_id = str(package["id"])
+        existing = registry.get(package_id)
         try:
             filename = str(package["file"])
             if Path(filename).name != filename or Path(filename).suffix != ".vsk":
                 raise SkillPackageError("Bundled package must name a .vsk file in its resource directory.")
-            existing = registry.get(package_id)
             if existing and _compare_semver(str(existing["version"]), str(package["version"])) >= 0:
                 results.append({"id": package_id, "status": "retained", "version": existing["version"], "enabled": bool(existing.get("enabled", False))})
                 continue
@@ -75,7 +75,22 @@ def deliver_bundled_packages(
                 projection.project_installed(installed.installed_path, manifest, enabled=enabled)
             results.append({"id": manifest["id"], "status": "updated" if existing else "imported", "version": manifest["version"], "enabled": enabled})
         except Exception as exc:  # One edited/conflicting package must not hide the others.
-            results.append({"id": package_id, "status": "conflict", "error": str(exc)})
+            result = {"id": package_id, "status": "conflict", "error": str(exc)}
+            if existing and isinstance(exc.__cause__, ModifiedSkillProjection):
+                incoming = (installed.preview.governance or {}).get("official") is True
+                previous = incoming and existing.get("signer_fingerprint") == installed.preview.signer_fingerprint
+                result["conflictSources"] = [
+                    {"source": "previous_official" if previous else "previous_package",
+                     "origin": existing.get("source"), "version": existing["version"]},
+                    {
+                        "source": "user_modified_projection",
+                        "version": None, "baseVersion": existing["version"],
+                        "projectionDigest": exc.__cause__.digest,
+                    },
+                    {"source": "new_official" if incoming else "new_package",
+                     "origin": "application-package", "version": manifest["version"]},
+                ]
+            results.append(result)
     return results
 
 

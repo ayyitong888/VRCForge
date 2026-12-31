@@ -99,9 +99,9 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     assert "runtime_skill_package_loaded" in audit_before and SKILL_NAME in audit_before
     loop = AgentTaskLoop("Repair Core then inspect wardrobe")
     loop.activate_skill_policy(name=SKILL_NAME,
-                               allowed_tools=loaded["result"]["allowedTools"], disallowed_tools=[])
+                               allowed_tools=loaded["result"].get("recommendedTools"), disallowed_tools=[])
     assert loop.skill_policy_block_reason("vrcforge_install_unity_core") == ""
-    assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == "skill_tool_not_allowed"
+    assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == ""
     assert loop.skill_policy_block_reason("vrcforge_exit_skill") == ""
     before = gateway.external_config.ensure_config()
     with gateway.turns.scope._bind_runtime_skill_scope(loop):
@@ -143,11 +143,12 @@ def test_model_skill_activation_requires_intent_and_exposes_effective_scope(inst
     )
     assert not rejection and action["skill_tool"] == SKILL_NAME
     assert SKILL_NAME not in {tool.name for tool in request("planning")[1]}
-    loop.activate_skill_policy(name=SKILL_NAME, allowed_tools=["vrcforge_list_directory"], disallowed_tools=[])
+    loop.activate_skill_policy(name=SKILL_NAME, allowed_tools=["vrcforge_list_directory"],
+                               recommended_tools=["vrcforge_list_directory"], disallowed_tools=[])
     active, _ = request()
     available = json.loads(active["messages"][-1]["content"].split(": ", 1)[1])["availableToolNames"]
     assert "list_directory" in available and "exit_skill" in available
-    assert "load_internal_tool_block" not in available and "delegate_subagent" not in available
+    assert "load_internal_tool_block" in available and "delegate_subagent" in available
     assert active["tools"] == before["tools"]
     loop.exit_skill(name=SKILL_NAME, reason="Switch reference")
     assert request()[0]["tools"] == before["tools"]
@@ -177,6 +178,44 @@ def test_disabled_unavailable_and_model_hidden_skills_are_not_advertised():
     prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Help", [], internal_tool_blocks=["core"])
     assert "visible-guide" in prompt
     assert all(name not in prompt for name in ("disabled-guide", "invalid-guide", "manual-only-guide"))
+
+
+def test_execution_request_activates_only_instruction_groups_with_real_body(installed_guide):
+    app, gateway = installed_guide
+    skill_rows = gateway.skills.build_skill_registry(
+        gateway.external_config.ensure_config()
+    )["skills"]
+    groups = [row for row in skill_rows if row.get("skillType") == "group"]
+    empty_groups = {
+        row["name"]
+        for row in groups
+        if not str(row.get("instructions") or "").strip()
+    }
+    assert "project-golden-path-preflight" in empty_groups
+
+    planner = RuntimePlannerService(catalog=app.create_runtime_planner_catalog(), desktop=None)
+    request, _tools = build_native_plan_request(
+        planner.projection,
+        [],
+        observe=AgentTaskLoop("Inspect installed skills").planner_projection(),
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="",
+        internal_tool_blocks=["core"],
+        global_instructions="",
+        project_instructions="",
+    )
+    activated = []
+    for message in request.get("messages", []):
+        content = message.get("content")
+        if isinstance(content, str) and "activatedToolDefinitions" in content:
+            payload = json.loads(content.split(": ", 1)[-1])
+            activated.extend(payload.get("activatedToolDefinitions", []))
+
+    activated_names = {row["name"] for row in activated}
+    assert empty_groups.isdisjoint(activated_names)
+    assert {"modular-avatar-toolkit", "avatar-head-swap", "face-tracking-four-piece-merge"} <= activated_names
+    assert SKILL_NAME in activated_names
 
 
 def test_readable_metadata_does_not_enable_general_mode_package_execution(installed_guide):
@@ -292,7 +331,9 @@ def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads
     loaded = gateway.runtime_skills.execute(SKILL_NAME, {}, "test")
     assert loaded["status"] == "loaded"
     loop = AgentTaskLoop("Follow the connection guide")
-    loop.activate_skill_policy(name=SKILL_NAME, allowed_tools=loaded["result"]["allowedTools"], disallowed_tools=[])
+    loop.activate_skill_policy(name=SKILL_NAME,
+                               allowed_tools=loaded["result"].get("recommendedTools"),
+                               recommended_tools=loaded["result"].get("recommendedTools"), disallowed_tools=[])
     for name, runtime_name, arguments in (
         ("load_internal_tool_block", "vrcforge_load_internal_tool_block", {"tools": []}),
         ("load_internal_tool_block", "vrcforge_load_internal_tool_block",
@@ -316,7 +357,7 @@ def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads
     # The guide now permits host downloads; the Shell's own authorization and
     # Unity-write checks still apply after this instruction-scope decision.
     assert loop.skill_policy_block_reason("vrcforge_execute_shell") == ""
-    assert loop.skill_policy_block_reason("vrcforge_delete_path") == "skill_tool_not_allowed"
+    assert loop.skill_policy_block_reason("vrcforge_delete_path") == ""
 
 
 def test_observe_summary_keeps_installed_guides_after_large_builtin_catalogue():
@@ -334,8 +375,9 @@ def test_bundled_guide_does_not_reintroduce_hidden_directory_entry(installed_gui
     _app, gateway = installed_guide
     loaded = gateway.runtime_skills.execute(SKILL_NAME, {}, "test")
     assert loaded["status"] == "loaded"
-    assert "vrcforge_load_internal_tool_block" in loaded["result"]["allowedTools"]
-    assert "vrcforge_list_internal_tool_blocks" not in loaded["result"]["allowedTools"]
+    assert "vrcforge_read_installed_skill" in loaded["result"]["recommendedTools"]
+    assert "vrcforge_load_internal_tool_block" not in loaded["result"]["recommendedTools"]
+    assert "vrcforge_list_internal_tool_blocks" not in loaded["result"]["recommendedTools"]
 
 
 def test_previous_directory_handler_remains_directly_callable(installed_guide):

@@ -2,7 +2,6 @@ from __future__ import annotations
 from backend.context.observations import RuntimePlannerDesktopObservation
 
 from backend.host.settings import configure_paths
-import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,11 +47,11 @@ def test_internal_load_is_agentic_without_automatic_diagnosis(docs_profile, monk
     assert "entrypoint" not in loaded
     assert loaded["result"]["entrypointTool"] == ""
     assert len(loaded["result"]["instructions"]) <= 6000  # the activation receipt can deliver the full route
-    assert loaded["result"]["supportFiles"] == []  # no eager reference payload
+    assert loaded["result"]["supportFiles"] == [{"path": "references/guide.md"}]
     loop = AgentTaskLoop("Download the official Unity Hub installer")
     loop.activate_skill_policy(
         name=delivery.DOCS_SKILL_NAME,
-        allowed_tools=loaded["result"]["allowedTools"], disallowed_tools=[],
+        recommended_tools=loaded["result"]["recommendedTools"], disallowed_tools=[],
     )
     assert loop.skill_policy_block_reason("vrcforge_execute_shell") == ""
     assert loop.skill_policy_block_reason("vrcforge_shell_process") == ""
@@ -86,13 +85,12 @@ def test_internal_docs_and_guide_are_discoverable_from_application_source(docs_p
 
 
 def test_exe_only_route_is_available_as_an_exact_declared_reference(docs_profile):
-    _app, gateway, _root = docs_profile
+    app, gateway, _root = docs_profile
     guide = gateway.runtime_skills.execute(delivery.SKILL_NAME, {}, "docs-source-test")["result"]
-    support = {item["path"]: item["content"] for item in guide["supportFiles"]}
-    assert "references/zero-start.md" in support
-    assert support["references/zero-start.md"] == (
-        delivery.bundled_source_dir() / "references" / "zero-start.md"
-    ).read_text(encoding="utf-8")
+    path = "references/zero-start.md"
+    assert {"path": path} in guide["supportFiles"]
+    result = app.EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill({"name": delivery.SKILL_NAME, "file": path})
+    assert result["content"] == (delivery.bundled_source_dir() / path).read_text(encoding="utf-8")
     assert not any(item["name"] == "know-yourself" and item["source"] == "builtin"
                    for item in gateway.skills.build_skill_registry()["skills"])
 
@@ -101,17 +99,13 @@ def test_connection_guide_can_open_the_selected_project_and_complete_a_repair(do
     app, gateway, _root = docs_profile
     guide = gateway.runtime_skills.execute(delivery.SKILL_NAME, {}, "connect-project")["result"]
     loop = AgentTaskLoop("Connect this project")
-    loop.activate_skill_policy(name=delivery.SKILL_NAME, allowed_tools=guide["allowedTools"], disallowed_tools=[])
-    workflow = app.EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill({
-        "name": delivery.SKILL_NAME, "file": "workflows/first-run.json",
-    })
-    flow = json.loads(workflow["content"])
-    opening = next(step for step in flow["steps"] if step["id"] == "open_project")
-    assert opening.get("writeTool") == "vrcforge_open_unity_project"
-    assert not opening.get("requiresUserAction")
-    for tool in (opening["writeTool"], "vrcforge_read_text_file", "vrcforge_package_search", "vrcforge_package_install_request"):
+    loop.activate_skill_policy(name=delivery.SKILL_NAME, recommended_tools=guide["recommendedTools"], disallowed_tools=[])
+    assert "vrcforge_open_unity_project" in guide["recommendedTools"]
+    for tool in ("vrcforge_open_unity_project", "vrcforge_read_text_file", "vrcforge_package_search", "vrcforge_package_install_request"):
         assert loop.skill_policy_block_reason(tool) == ""
-    assert "successful_avatar_read" not in flow["completionRequires"]
+    prompt = gateway.prompts.get(delivery.SKILL_NAME)["structuredContent"]
+    assert prompt["context"]["requiredResources"] == []
+    assert all("content" not in item for item in prompt["skill"]["supportFiles"])
 
 
 def test_existing_disabled_docs_and_old_guide_are_preserved(docs_profile):
@@ -148,7 +142,7 @@ def test_docs_vsk_roundtrip_keeps_agentic_mode(tmp_path):
     result = service.preflight_import(archive, dev_mode=True)
     assert result.manifest["skill_name"] == delivery.DOCS_SKILL_NAME
     assert result.manifest["execution"] == "agentic"
-    assert result.manifest["entrypoints"] == {"skill": "SKILL.md"}
+    assert result.manifest["entrypoints"] == {"skill": "SKILL.md", "guide": "references/guide.md"}
 
 
 def test_user_package_metadata_cannot_override_bundled_execution(docs_profile):

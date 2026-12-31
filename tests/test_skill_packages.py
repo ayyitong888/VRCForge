@@ -130,11 +130,168 @@ def test_read_only_avatar_audit_example_exports_and_preflights(tmp_path: Path) -
     preview = service.preflight_import(package).as_dict()
 
     assert preview["manifest"]["id"] == "community.examples.read-only-avatar-audit"
-    assert preview["manifest"]["entrypoints"]["workflow"] == "workflows/read-only-avatar-audit.json"
+    assert preview["manifest"]["entrypoints"] == {
+        "skill": "SKILL.md", "guide": "references/guide.md",
+    }
     assert preview["risk_level"] == "low"
     assert preview["governance"]["importAllowed"] is True
     assert preview["dryRun"]["willWrite"] is False
     assert "read_project" in preview["permissions"]
+
+
+@pytest.mark.parametrize("declare_skill", [True, False], ids=["explicit-entrypoint", "root-SKILL.md"])
+def test_signed_agentic_skill_requires_manifest_safety_and_declared_permission_mode(
+    tmp_path: Path, declare_skill: bool,
+) -> None:
+    service = SkillPackageService(tmp_path / "store", vrcforge_version="1.0.0")
+    key_pair = service.generate_signing_keypair()
+    source = make_skill_source(tmp_path, permissions=["read_project", "write_project_files"])
+    (source / "SKILL.md").write_text(
+        "---\nname: example-skill\npermission-mode: approval_required\n---\nDo the task.\n",
+        encoding="utf-8",
+    )
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["execution"] = "agentic"
+    if declare_skill:
+        manifest["entrypoints"]["skill"] = "SKILL.md"
+    manifest["safety"] = {
+        "runtimeApprovalRequired": True,
+        "checkpointRequired": True,
+        "rollbackRequiresSeparateApproval": True,
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    package = service.export_release(source, tmp_path / "agentic.vsk", key_pair.private_key_pem)
+
+    assert package.signature_status == "signed"
+    manifest.pop("safety")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ManifestValidationError, match="safety"):
+        service.export_release(source, tmp_path / "missing-safety.vsk", key_pair.private_key_pem)
+
+
+def test_signed_read_only_agentic_skill_uses_explicit_mode_without_write_permissions(tmp_path: Path) -> None:
+    service = SkillPackageService(tmp_path / "store", vrcforge_version="1.0.0")
+    key_pair = service.generate_signing_keypair()
+    source = make_skill_source(tmp_path, permissions=["read_project", "unity_scan_scene"])
+    (source / "SKILL.md").write_text(
+        "---\nname: read-only-example\npermission-mode: read_only\n---\nInspect only.\n",
+        encoding="utf-8",
+    )
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["execution"] = "agentic"
+    manifest["entrypoints"]["skill"] = "SKILL.md"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    exported = service.export_release(source, tmp_path / "read-only.vsk", key_pair.private_key_pem)
+
+    assert exported.signature_status == "signed"
+    manifest["permissions"].append("write_project_files")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ManifestValidationError, match="read_only"):
+        service.export_release(source, tmp_path / "read-only-writer.vsk", key_pair.private_key_pem)
+
+
+def test_agentic_release_defaults_missing_skill_entrypoint_to_root_skill_md(tmp_path: Path) -> None:
+    service = SkillPackageService(tmp_path / "store", vrcforge_version="1.0.0")
+    key_pair = service.generate_signing_keypair()
+    source = make_skill_source(tmp_path, permissions=["read_project"])
+    skill = source / "SKILL.md"
+    skill.write_text(
+        "---\nname: root-skill\npermission-mode: approval_required\n---\nInspect only.\n",
+        encoding="utf-8",
+    )
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["execution"] = "agentic"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ManifestValidationError, match="safety"):
+        service.export_release(source, tmp_path / "missing-root-safety.vsk", key_pair.private_key_pem)
+
+
+@pytest.mark.parametrize("explicit_execution", [True, False], ids=["agentic", "legacy-default"])
+def test_agentic_write_without_skill_entrypoint_or_root_file_requires_safety(
+    tmp_path: Path, explicit_execution: bool,
+) -> None:
+    service = SkillPackageService(tmp_path / "store", vrcforge_version="1.0.0")
+    key_pair = service.generate_signing_keypair()
+    source = make_skill_source(tmp_path, permissions=["read_project", "write_project_files"])
+    if explicit_execution:
+        manifest_path = source / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["execution"] = "agentic"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ManifestValidationError, match="safety"):
+        service.export_release(source, tmp_path / "missing-safety.vsk", key_pair.private_key_pem)
+
+
+def test_agentic_write_with_safety_but_no_skill_entrypoint_requires_root_file(tmp_path: Path) -> None:
+    service = SkillPackageService(tmp_path / "store", vrcforge_version="1.0.0")
+    key_pair = service.generate_signing_keypair()
+    source = make_skill_source(tmp_path, permissions=["read_project", "write_project_files"])
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["execution"] = "agentic"
+    manifest["safety"] = {
+        "runtimeApprovalRequired": True,
+        "checkpointRequired": True,
+        "rollbackRequiresSeparateApproval": True,
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ManifestValidationError, match="entrypoint"):
+        service.export_release(source, tmp_path / "missing-root-skill.vsk", key_pair.private_key_pem)
+
+
+@pytest.mark.parametrize(
+    "derived_from,match",
+    [
+        ({"packageId": "invalid", "baseVersion": "1.0.0", "mergedVersion": "1.0.1"}, "package id"),
+        ({"packageId": "com.example.base", "baseVersion": "1.1.0", "mergedVersion": "1.0.1"}, "cannot precede"),
+        ({"packageId": "com.example.base", "baseVersion": "1.0.0", "mergedVersion": "1.0.1", "official": True}, "derivedFrom"),
+    ],
+)
+def test_derived_from_is_optional_and_validated_without_official_inheritance(
+    tmp_path: Path, derived_from: dict[str, object], match: str,
+) -> None:
+    service = SkillPackageService(tmp_path / "store", vrcforge_version="1.0.0")
+    source = make_skill_source(tmp_path)
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["derivedFrom"] = derived_from
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ManifestValidationError, match=match):
+        service.validate_manifest(manifest, package_root=source)
+
+
+def test_signed_custom_skill_keeps_lineage_without_inheriting_its_parent_signer(tmp_path: Path) -> None:
+    service = SkillPackageService(tmp_path / "store", vrcforge_version="1.0.0")
+    parent = service.generate_signing_keypair()
+    custom = service.generate_signing_keypair()
+    service.designate_official_signer(parent.fingerprint)
+    service.trust_signer(custom.fingerprint)
+    lineage = {"packageId": "com.example.base", "baseVersion": "1.0.0", "mergedVersion": "1.2.0"}
+    base = make_skill_source(tmp_path, skill_id=lineage["packageId"], version=lineage["mergedVersion"])
+    signed_base = service.export_release(base, tmp_path / "base.vsk", parent.private_key_pem)
+    service.install(signed_base.package_path)
+    source = make_skill_source(tmp_path, skill_id="com.example.custom")
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["derivedFrom"] = lineage
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    package = service.export_release(source, tmp_path / "custom.vsk", custom.private_key_pem)
+    installed = service.install(package.package_path)
+    assert installed.preview.manifest["derivedFrom"] == lineage
+    identities = {row["id"]: row for row in service.list_installed()}
+    assert identities[lineage["packageId"]]["official"] is True
+    entry = identities[manifest["id"]]
+    assert entry["signer_fingerprint"] == custom.fingerprint
+    assert not entry["official"] and not entry["officialPublisher"]
 
 
 def test_signed_release_roundtrip_filters_assets_and_installs_atomically(tmp_path: Path) -> None:
@@ -143,6 +300,20 @@ def test_signed_release_roundtrip_filters_assets_and_installs_atomically(tmp_pat
     source = make_skill_source(
         tmp_path,
         permissions=["read_project", "unity_modify_materials", "execute_shell"],
+    )
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["execution"] = "agentic"
+    manifest["entrypoints"]["skill"] = "SKILL.md"
+    manifest["safety"] = {
+        "runtimeApprovalRequired": True,
+        "checkpointRequired": True,
+        "rollbackRequiresSeparateApproval": True,
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (source / "SKILL.md").write_text(
+        "---\nname: avatar-helper\npermission-mode: approval_required\n---\n",
+        encoding="utf-8",
     )
     (source / ".env").write_text("API_KEY=do-not-package", encoding="utf-8")
     (source / "avatar.fbx").write_bytes(b"paid-avatar")

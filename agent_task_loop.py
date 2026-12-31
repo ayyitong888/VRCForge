@@ -50,7 +50,7 @@ from backend.agent.child_results import SUB_AGENT_TASK_TOOLS
 from backend.agent.shell_receipts import (
     finished_shell_failure, observe_process, pending_shell_approvals, record_process_exit, shell_not_executed,
 )
-from backend.skills.scope import tool_block_reason
+from backend.skills.scope import bounded_skill_policy as _bounded_skill_policy, tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
 from checkpoint_user_policy import (
     checkpoint_skip_authority_for_context,
@@ -845,30 +845,6 @@ def _bounded_requirement(value: Mapping[str, Any]) -> dict[str, Any] | None:
         "verificationProfile": profile,
         **({"target": copy.deepcopy(dict(value["target"]))}
            if isinstance(value.get("target"), Mapping) and value["target"] else {}),
-    }
-
-
-def _bounded_skill_policy(value: Any) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        return {}
-    name = _bounded_text(value.get("name"), 160)
-    # Keep every rule: the same policy enforces tool admission after resume.
-    allowed = [
-        bounded
-        for item in value.get("allowedTools") or []
-        if (bounded := _bounded_text(item, 160))
-    ]
-    disallowed = [
-        bounded
-        for item in value.get("disallowedTools") or []
-        if (bounded := _bounded_text(item, 160))
-    ]
-    if not (name or allowed or disallowed):
-        return {}
-    return {
-        "name": name,
-        "allowedTools": list(dict.fromkeys(allowed)),
-        "disallowedTools": list(dict.fromkeys(disallowed)),
     }
 
 
@@ -1971,7 +1947,7 @@ class AgentTaskLoop:
             "managedVisualCaptureActionIds": list(
                 self._managed_visual_capture_action_ids
             ),
-            "skillPolicy": dict(self._skill_policy),
+            "skillPolicy": self.skill_policy_snapshot(),
             "skillContext": dict(self._skill_context),
             "history": _approval_history(self.history),
             "requestedTool": effective_tool,
@@ -1995,7 +1971,7 @@ class AgentTaskLoop:
                     "status": "loaded",
                     "synthetic": True,
                     "skillContext": dict(self._skill_context),
-                    "skillPolicy": dict(self._skill_policy),
+                    "skillPolicy": self.skill_policy_snapshot(),
                 }
             )
         observations.extend(
@@ -2443,18 +2419,28 @@ class AgentTaskLoop:
         *,
         name: str,
         scope: Any = "",
-        allowed_tools: Any,
-        disallowed_tools: Any,
+        allowed_tools: Any = None,
+        disallowed_tools: Any = None,
+        recommended_tools: Any = None,
+        permission_mode: Any = "",
         source: Any = None,
     ) -> dict[str, Any]:
         self._skill_context = _bounded_skill_context({"name": name, "scope": scope, "source": source})
+        guard = {"name": name, "permissionMode": permission_mode, "disallowedTools": disallowed_tools}
         self._skill_policy = _bounded_skill_policy({
-            "name": name, "allowedTools": allowed_tools, "disallowedTools": disallowed_tools,
+            "name": name, "permissionMode": permission_mode,
+            "recommendedTools": recommended_tools or allowed_tools,
+            "activeGuards": [*self._skill_policy.get("activeGuards", ()), guard],
         })
-        return dict(self._skill_policy)
+        return self.skill_policy_snapshot()
 
-    def skill_policy_block_reason(self, tool: str) -> str:
-        return tool_block_reason(self._skill_policy, _bounded_text(tool, 160))
+    def skill_policy_snapshot(self) -> dict[str, Any]:
+        return copy.deepcopy(self._skill_policy)
+
+    def skill_policy_block_reason(self, tool: Any, *, is_write: bool | None = None) -> str:
+        if isinstance(tool, str):
+            tool = _bounded_text(tool, 160)
+        return tool_block_reason(self._skill_policy, tool, is_write=is_write)
 
     def exit_skill(self, *, name: str, reason: str) -> dict[str, Any]:
         active = str(self._skill_policy.get("name") or "")
@@ -2462,18 +2448,26 @@ class AgentTaskLoop:
             return {"ok": True, "skillScopeStatus": "inactive", "name": "",
                     "reason": _bounded_text(reason, 600), "completionVerified": False,
                     "message": "当前没有激活的Skill，无需退出，可继续收尾。"}
-        if name != active:
+        guards = self._skill_policy.get("activeGuards", ())
+        current = self._skill_context.get("name")
+        if name != current and not any(guard["name"] == name for guard in guards):
             raise ValueError("The exact active Skill name is required.")
         reason = _bounded_text(reason, 600)
         if not reason:
             raise ValueError("A Skill exit reason is required.")
         if any(action.get("status") in {"running", "needs_user_action"} for action in self._actions.values()):
             raise ValueError("Resolve the pending task action before leaving Skill scope.")
-        self._skill_context = {"status": "inactive"}
-        self._skill_policy = {}
-        return {"ok": True, "skillScopeStatus": "exited", "name": active,
+        remaining = [guard for guard in guards if guard["name"] != name]
+        if current == name:
+            self._skill_context = _bounded_skill_context(remaining[-1]) if remaining else {"status": "inactive"}
+        self._skill_policy = _bounded_skill_policy({
+            "name": self._skill_context.get("name"),
+            "recommendedTools": self._skill_policy.get("recommendedTools") if current != name else [],
+            "activeGuards": remaining,
+        })
+        return {"ok": True, "skillScopeStatus": "exited", "name": name,
                 "reason": reason, "completionVerified": False,
-                "message": "Instruction scope exited; existing task evidence and permissions remain unchanged. This does not verify completion."}
+                "message": "Left the named Skill. Other guards, permissions and task evidence remain in effect."}
 
     def planner_projection(self) -> dict[str, Any]:
         return {
@@ -2482,7 +2476,7 @@ class AgentTaskLoop:
             "objective": _bounded_text(self.objective, None),
             "actions": [dict(item) for item in self._actions.values()],
             "requirements": [dict(item) for item in self._requirements.values()],
-            "skillPolicy": dict(self._skill_policy),
+            "skillPolicy": self.skill_policy_snapshot(),
             "skillContext": dict(self._skill_context) or {"status": "inactive"},
         }
 

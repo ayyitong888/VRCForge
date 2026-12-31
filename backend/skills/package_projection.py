@@ -21,6 +21,14 @@ PROJECTION_MAX_FILE_BYTES = 8 * 1024 * 1024
 PROJECTION_MAX_TOTAL_BYTES = 64 * 1024 * 1024
 
 
+class ModifiedSkillProjection(SkillPackageError):
+    """The owned projection has local edits. Keep its observed identity for conflict reporting."""
+
+    def __init__(self, name: str, digest: str) -> None:
+        super().__init__(f"Projected skill was modified outside its owning package: {name}")
+        self.digest = digest
+
+
 @dataclass(frozen=True, slots=True)
 class _PreparedProjection:
     target_name: str
@@ -488,15 +496,14 @@ class SkillPackageProjectionService:
                 f"User skill path belongs to another owner: {target_dir.name}"
             )
         expected_digest = str(state.get("projectionDigest") or "")
-        if not isinstance(state.get("enabled"), bool):
+        if not isinstance(state.get("enabled"), bool) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
             raise self._ports.make_conflict_error(
                 f"Projected skill ownership state is invalid: {target_dir.name}"
             )
         current_digest = self._projection_digest(target_dir)
-        if not re.fullmatch(r"[0-9a-f]{64}", expected_digest) or current_digest != expected_digest:
-            raise self._ports.make_conflict_error(
-                f"Projected skill was modified outside its owning package: {target_dir.name}"
-            )
+        if current_digest != expected_digest:
+            conflict = ModifiedSkillProjection(target_dir.name, current_digest)
+            raise self._ports.make_conflict_error(str(conflict)) from conflict
         return package_id, current_digest, bool(state["enabled"]), False
 
     def _capture_state(

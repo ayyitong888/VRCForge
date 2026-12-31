@@ -1050,21 +1050,21 @@ def test_optimizer_apply_requests_are_stable_request_tools_without_direct_apply(
     )
 
 
-def test_avatar_optimization_skill_group_contains_stable_request_tools_only() -> None:
+def test_avatar_optimization_skill_group_recommends_stable_request_tools() -> None:
     skills = composition.AGENT_GATEWAY.skills.build_skill_registry()["skills"]
     group = next(skill for skill in skills if skill["name"] == "avatar-optimization-skills")
-    allowed = set(group["allowedTools"])
+    recommended = set(group["recommendedTools"])
 
-    assert set(STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES) <= allowed
-    assert "vrcforge_optimization_validation_delta" in allowed
-    assert "vrcforge_optimization_ttt_atlas_apply_request" in allowed
-    assert "vrcforge_optimization_meshia_simplify_apply_request" in allowed
-    assert "vrcforge_scan_thry_avatar_performance" in allowed
-    assert "vrcforge_package_install_plan" in allowed
-    assert "vrcforge_package_install_request" in allowed
-    assert "vrcforge_diagnose_package_install_errors" in allowed
-    assert "vrcforge_configure_optimizer_component" not in allowed
-    assert "vrcforge_install_vpm_package" not in allowed
+    assert set(STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES) <= recommended
+    assert "vrcforge_optimization_validation_delta" in recommended
+    assert "vrcforge_optimization_ttt_atlas_apply_request" in recommended
+    assert "vrcforge_optimization_meshia_simplify_apply_request" in recommended
+    assert "vrcforge_scan_thry_avatar_performance" in recommended
+    assert "vrcforge_package_install_plan" in recommended
+    assert "vrcforge_package_install_request" in recommended
+    assert "vrcforge_diagnose_package_install_errors" in recommended
+    assert "vrcforge_configure_optimizer_component" not in recommended
+    assert "vrcforge_install_vpm_package" not in recommended
 
 
 def test_optimization_validation_delta_reports_improvement_and_rollback_match() -> None:

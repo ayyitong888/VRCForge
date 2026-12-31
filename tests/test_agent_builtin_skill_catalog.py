@@ -43,7 +43,7 @@ def test_avatar_visual_feedback_and_author_material_guidance_are_scoped():
 
     by_name = {item["name"]: item for item in catalog.BUILTIN_SKILL_GROUPS}
     face = by_name["face-tuning-workflow"]
-    assert "vrcforge_call_user" in face["allowedTools"]
+    assert "vrcforge_call_user" in face["recommendedTools"]
     assert "kind=visual_checkpoint" in face["instructions"]
     assert "Only explicit user approval passes" in face["instructions"]
     assert "awaiting GM confirmation" in face["instructions"]
@@ -51,7 +51,7 @@ def test_avatar_visual_feedback_and_author_material_guidance_are_scoped():
     material = by_name["shader-material-workflow"]
     assert {
         "vrcforge_list_directory", "vrcforge_find_files", "vrcforge_read_text_file"
-    } <= set(material["allowedTools"])
+    } <= set(material["recommendedTools"])
     assert "body or clothing" in material["instructions"]
     assert "simple color or" in material["instructions"]
 
@@ -60,7 +60,7 @@ def test_author_material_workflow_can_read_product_instructions_and_source_pixel
     from agent_builtin_skill_catalog import BUILTIN_SKILL_GROUPS
 
     material = next(item for item in BUILTIN_SKILL_GROUPS if item['name'] == 'shader-material-workflow')
-    assert {'vrcforge_web_search', 'vrcforge_web_fetch', 'vrcforge_read_local_image'} <= set(material['allowedTools'])
+    assert {'vrcforge_web_search', 'vrcforge_web_fetch', 'vrcforge_read_local_image'} <= set(material['recommendedTools'])
     assert 'BOOTH' in material['instructions']
     assert 'not evidence of having read' in material['instructions']
     assert 'base, overlay, decal, alpha, or mask' in material['instructions']

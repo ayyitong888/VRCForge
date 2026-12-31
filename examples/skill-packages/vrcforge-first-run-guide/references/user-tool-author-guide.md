@@ -4,7 +4,7 @@ This guide describes the existing VRCForge user-tool contract. A user tool is an
 
 ## Package and descriptor
 
-First check `vrcforge_list_user_unity_tools` for an available tool in the selected project. Reuse it with new arguments when it fits. Create source only for an explicit tool development request.
+The project catalog distinguishes an available tool from one whose package is only imported. An existing tool can accept new arguments without a new source package.
 
 Create a normal `.vsk` package through the existing Skill package service. The package must be imported and enabled before a Unity-tool install can be prepared. Its manifest declares `entrypoints.unityTools` for the descriptor and a second C# entrypoint whose value is the descriptor's `source` (for example, `entrypoints.unitytoolsource: "AssetNoteCreateTool.cs"`). The descriptor at `unityTools` uses schema `vrcforge.user_unity_tools.v1`:
 
@@ -136,10 +136,11 @@ Put `VRCForgeInput` attributes on the request object's public fields or properti
 
 ## Install and readback
 
-1. For an authorized authoring task, exit the first-run Skill with `vrcforge_exit_skill` before using tools outside its scope. Export the declared package with the Skill package service. The public `vrcforge_export_skill_package` takes an installed user Skill name and a new output path. Import the verified `.vsk` with `vrcforge_import_skill_package` and enable it with `vrcforge_set_skill_package_enabled`.
-2. Request `vrcforge_install_user_unity_tools` for the exact project and package. Installation requires approval and a Unity checkpoint. It writes verified package files under `Assets/VRCForgeUserTools/<packageId>/Editor/` and already requests an AssetDatabase refresh. For a source revision, import and enable the new version and use `operation=update` for the same tool and source path.
-3. Check `fileProjectionStatus` and `compilation.verification.state` separately. Files may be committed even if compilation fails. Follow the returned job action for a pending refresh. Do not repeat the refresh or infer success from `pendingCompile=false`. A passed compilation still leaves catalog availability unchecked.
-4. Read `vrcforge_list_user_unity_tools` for the project. Check both package and tool availability. Use the package's `packageId` and `packageDigest`, the tool's `toolId`, and an `arguments` object matching its `inputSchema` with `vrcforge_invoke_user_unity_tool` in that project. Obtain separate approval for each requested write and verify its result. For another input to the same available version, change only `arguments`. The Core-facing `vrc_list_user_tools` / `vrc_invoke_user_tool` calls are internal to the Gateway.
+A user Skill exported through `vrcforge_export_skill_package` is a package source. Import and enablement determine the installed version. They do not establish that the selected project contains the tool.
+
+The project installation owns the files under `Assets/VRCForgeUserTools/<packageId>/Editor/` and requests the refresh. An update to the same tool preserves its source path. The file projection, compiler result and running catalog answer separate questions. A pending refresh can outlive the file write.
+
+The project catalog returned by `vrcforge_list_user_unity_tools` identifies package and tool availability. A call through `vrcforge_invoke_user_unity_tool` uses that package ID and digest, the tool ID and arguments matching its input schema. The Core-facing registry is internal to the Gateway.
 
 The generated `tool-package.json` uses schema `vrcforge.user_unity_tool_install.v1`. Its tool record includes `source`, `sourceSha256`, `description` and `inputSchema`; its generated `stampType` binds the package digest. The installed source and record are checked again before invocation, so source edits, package digest changes, disabled packages and duplicate or missing loaded types make the tool unavailable.
 
@@ -163,5 +164,3 @@ Replace every placeholder with the values read from the selected project's curre
 - Official Core owns the fixed official tool registry, Core installation and Core upgrades.
 - User packages own their declared tool source, descriptor and package digest. They cannot add official tools, load arbitrary assemblies, compile Roslyn code at runtime, or bypass the approval/checkpoint path.
 - Repair evidence owns the exact disk-source baseline for the selected project. It does not authorize a user tool, silently restore files, or replace the running Core.
-
-When reporting completion, include the approval result, checkpoint/write receipt, refresh/compile result, catalog availability and an independent readback. Do not claim a user tool is ready from package import, copied files, a listening Unity process or a stale catalog alone.

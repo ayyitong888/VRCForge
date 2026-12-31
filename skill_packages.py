@@ -23,12 +23,19 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Mapping, Sequence
 
 from backend.approval import local_state_publish
+from backend.skills.package_contract import (
+    PackageContractError,
+    has_agentic_write_permission,
+    validate_agentic_skill_contract as _validate_agentic_skill_contract,
+    validate_deterministic_plan,
+)
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
+from skill_frontmatter import parse_frontmatter_block
 
 
 LOCK_NAME = "skill.lock.json"
@@ -776,6 +783,37 @@ class SkillPackageService:
                 "A deterministic Skill requires one fixed executionPlan entrypoint."
             )
 
+        safety = normalized.get("safety")
+        if safety is not None:
+            required_safety = {
+                "runtimeApprovalRequired",
+                "checkpointRequired",
+                "rollbackRequiresSeparateApproval",
+            }
+            if not isinstance(safety, dict) or set(safety) != required_safety or any(
+                safety.get(field) is not True for field in required_safety
+            ):
+                raise ManifestValidationError(
+                    "Agentic Skill safety must require runtime approval, checkpoints, and separately approved rollback."
+                )
+
+        derived_from = normalized.get("derivedFrom")
+        if derived_from is not None:
+            expected_lineage = {"packageId", "baseVersion", "mergedVersion"}
+            if not isinstance(derived_from, dict) or set(derived_from) != expected_lineage:
+                raise ManifestValidationError(
+                    "derivedFrom must contain packageId, baseVersion, and mergedVersion."
+                )
+            package_id = derived_from.get("packageId")
+            if not isinstance(package_id, str) or len(package_id) > 128 or not SKILL_ID_RE.fullmatch(package_id):
+                raise ManifestValidationError("derivedFrom.packageId must be a package id.")
+            base_version = derived_from.get("baseVersion")
+            merged_version = derived_from.get("mergedVersion")
+            _parse_semver(base_version, "derivedFrom.baseVersion")
+            _parse_semver(merged_version, "derivedFrom.mergedVersion")
+            if _compare_semver(base_version, merged_version) > 0:
+                raise ManifestValidationError("derivedFrom.mergedVersion cannot precede baseVersion.")
+
         dependencies = normalized.get("skill_dependencies")
         if dependencies is not None:
             if not isinstance(dependencies, list) or any(not isinstance(item, str) for item in dependencies):
@@ -813,6 +851,41 @@ class SkillPackageService:
         return normalized
 
     @staticmethod
+    def validate_agentic_skill_contract(
+        manifest: Mapping[str, Any], package_root: str | os.PathLike[str]
+    ) -> dict[str, Any]:
+        """Validate a preflighted agentic Skill's permission and safety metadata."""
+        entrypoints = manifest.get("entrypoints")
+        skill_path = entrypoints.get("skill") if isinstance(entrypoints, Mapping) else None
+        skill_path = skill_path or "SKILL.md"
+        if not isinstance(skill_path, str):
+            raise ManifestValidationError("Agentic Skill entrypoint must be a path string.")
+        root = Path(package_root).resolve()
+        candidate = root / _safe_relative_path(skill_path, label="skill entrypoint")
+        if _path_contains_symlink_like(candidate, root):
+            raise ManifestValidationError("Agentic Skill entrypoint cannot use symlinks or junctions.")
+        path = candidate.resolve()
+        try:
+            path.relative_to(root)
+        except ValueError as exc:
+            raise ManifestValidationError("Agentic Skill entrypoint escapes its package.") from exc
+        try:
+            raw = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            metadata = None
+        else:
+            if not raw.startswith("---"):
+                raise ManifestValidationError("A signed agentic Skill requires explicit permission-mode metadata.")
+            pieces = raw.split("---", 2)
+            if len(pieces) != 3:
+                raise ManifestValidationError("Agentic Skill frontmatter is incomplete.")
+            metadata = parse_frontmatter_block(pieces[1])
+        try:
+            return _validate_agentic_skill_contract(manifest, metadata)
+        except PackageContractError as exc:
+            raise ManifestValidationError(str(exc)) from exc
+
+    @staticmethod
     def _validate_deterministic_workflow(value: bytes) -> dict[str, Any]:
         try:
             document = _load_json_bytes(value, "deterministic workflow")
@@ -820,79 +893,10 @@ class SkillPackageService:
             raise ManifestValidationError(
                 "A deterministic workflow must contain valid JSON."
             ) from exc
-        if not isinstance(document, dict):
-            raise ManifestValidationError("A deterministic workflow must contain a JSON object.")
-        if document.get("schema") != "vrcforge.deterministic_execution_plan.v1":
-            raise ManifestValidationError(
-                "A deterministic execution plan requires the vrcforge.deterministic_execution_plan.v1 schema."
-            )
-        dynamic_fields = {
-            "branch", "branches", "branchSelector", "loop", "loops", "dynamicTools", "toolSelector",
-        }
-        if dynamic_fields.intersection(document):
-            raise ManifestValidationError(
-                "A deterministic workflow cannot branch, loop, or select tools dynamically."
-            )
-        steps = document.get("steps")
-        if not isinstance(steps, list) or not steps or len(steps) > 256:
-            raise ManifestValidationError(
-                "A deterministic workflow requires 1 to 256 fixed ordered atomic steps."
-            )
-        blocked_tools = {
-            "vrcforge_request_apply", "vrcforge_apply_approved", "vrcforge_restore_checkpoint",
-            "vrcforge_restore_last_backup",
-        }
-        normalized_steps: list[dict[str, Any]] = []
-        contains_write = False
-        for index, step in enumerate(steps):
-            if not isinstance(step, dict):
-                raise ManifestValidationError(f"Deterministic workflow step {index} must be an object.")
-            tool = step.get("tool")
-            if not isinstance(tool, str) or re.fullmatch(r"vrcforge_[a-z][a-z0-9_]{0,120}", tool) is None:
-                raise ManifestValidationError(
-                    f"Deterministic workflow step {index} requires one fixed VRCForge atomic tool."
-                )
-            if (
-                tool in blocked_tools
-                or tool.startswith("vrcforge_rollback_")
-                or {"tools", "conditional", "conditionalRoutes", "branch", "branches", "loop", "when"}.intersection(step)
-            ):
-                raise ManifestValidationError(
-                    f"Deterministic workflow step {index} cannot branch or bypass supervised approval."
-                )
-            arguments = step.get("arguments", {})
-            if not isinstance(arguments, dict):
-                raise ManifestValidationError(
-                    f"Deterministic workflow step {index} arguments must be an object."
-                )
-            writes = step.get("writes", False)
-            if not isinstance(writes, bool):
-                raise ManifestValidationError(
-                    f"Deterministic workflow step {index} writes must be a boolean."
-                )
-            if writes and (
-                step.get("runtimeApprovalRequired") is not True
-                and step.get("runtimePermissionGateRequired") is not True
-            ):
-                raise ManifestValidationError(
-                    f"Deterministic workflow write step {index} requires runtime approval or permission gating."
-                )
-            contains_write = contains_write or writes
-            normalized_steps.append(dict(step))
-        if contains_write:
-            approval = document.get("approval")
-            checkpoint = document.get("checkpoint")
-            rollback = document.get("rollback")
-            if (
-                not isinstance(approval, dict) or approval.get("required") is not True
-                or not isinstance(checkpoint, dict) or checkpoint.get("required") is not True
-                or not isinstance(rollback, dict)
-                or rollback.get("required") is not True
-                or rollback.get("requiresSeparateApproval") is not True
-            ):
-                raise ManifestValidationError(
-                    "Deterministic write workflows require approval, checkpoint, and separately approved rollback."
-                )
+        try:
+            normalized_steps, _contains_write = validate_deterministic_plan(document)
+        except PackageContractError as exc:
+            raise ManifestValidationError(str(exc)) from exc
         return {
             "execution": "deterministic",
             "executionMode": "deterministic",
@@ -2471,6 +2475,15 @@ class SkillPackageService:
         if not isinstance(manifest_value, dict):
             raise ManifestValidationError("manifest.json must contain an object.")
         manifest = self.validate_manifest(manifest_value)
+        has_explicit_execution = any(
+            key in manifest for key in ("execution", "executionMode", "execution_mode")
+        )
+        if (
+            package_mode == "release"
+            and self._manifest_execution(manifest) == "agentic"
+            and (has_explicit_execution or has_agentic_write_permission(manifest))
+        ):
+            self.validate_agentic_skill_contract(manifest, source)
         manifest_bytes = canonical_json_bytes(manifest)
         if self._contains_sensitive_content(manifest_bytes):
             raise PackageSecurityError("manifest.json contains secret or binary material and cannot be exported.")

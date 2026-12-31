@@ -2068,7 +2068,7 @@ def test_verified_loaded_skill_context_is_explicit_and_bounded_for_the_next_plan
 
     assert "skillContextName=fixture-guidance" in observation
     assert "skillInstructions=Call vrcforge_health" in observation
-    assert "skillAllowedTools=vrcforge_health" in observation
+    assert "skillRecommendedTools=vrcforge_health" in observation
     assert "skillDisallowedTools=vrcforge_shell_execute" in observation
 
 

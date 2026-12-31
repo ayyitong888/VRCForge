@@ -4,13 +4,14 @@
   "skill_name": "read-only-avatar-audit",
   "version": "1.0.0",
   "author": "VRCForge Examples",
-  "description": "Read-only avatar scan and reporting skill package example.",
+  "description": "Summarize avatar identity, renderers, parameters and materials without editing Unity. Excludes repairs, package installation and optimization writes.",
   "min_vrcforge_version": "0.9.0-beta",
   "permissions": [
     "read_project"
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/read-only-avatar-audit.json"
-  }
+    "guide": "references/guide.md"
+  },
+  "execution": "agentic"
 }

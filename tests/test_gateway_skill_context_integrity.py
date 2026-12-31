@@ -96,12 +96,6 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     monkeypatch.setenv("NO_PROXY", "*")
     installed = tmp_path / "skills" / name
     shutil.copytree(source, installed)
-    if wardrobe:
-        # Preserve the actual body and support files; exercise the instruction-only
-        # branch by removing the Unity entrypoint from this isolated projection.
-        skill_file = installed / "SKILL.md"
-        skill_file.write_text(skill_file.read_text(encoding="utf-8").replace(
-            "entrypoint-tool: vrcforge_list_avatars\n", "", 1), encoding="utf-8")
     skill_file = installed / "SKILL.md"
     assert parse_skill_markdown(skill_file)["body"] == instructions
     if paged:
@@ -131,17 +125,11 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
             read = gateway.turns.run_turn({**params, "message": f"Only read the installed {name} Skill.",
                 "sessionId": f"ordinary-read-{name}", "clientTurnId": "read"})
 
-    # The naming helper excludes browsing. Rejected calls retain the model name.
-    browse_tool = "vrcforge_load_internal_tool_block" if wardrobe else "load_internal_tool_block"
+    browse_tool = "vrcforge_load_internal_tool_block"
     assert [step["tool"] for step in activated["steps"]] == [name, browse_tool]
     assert activated["steps"][0]["status"] == "loaded"
     browse_step = activated["steps"][1]
-    if wardrobe:
-        assert browse_step["status"] == "executed"
-    else:
-        assert browse_step["kind"] == "planner_validation" and browse_step["status"] == "failed"
-        assert browse_step["issues"][0]["code"] == "tool_not_visible"
-        assert browse_step["toolRoutingStarted"] is False
+    assert browse_step["status"] == "executed"
     assert [step["tool"] for step in read["steps"]] == ["vrcforge_load_internal_tool_block", "vrcforge_read_installed_skill"]
     assert read["steps"][-1]["status"] == "executed"
     assert len(records) == len(responses)
@@ -160,10 +148,8 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     first_scope, later_scope = scope(records[1]), scope(records[2])
     for current in (first_scope, later_scope):
         assert current["skillPolicy"]["name"] == name
-        if wardrobe:
-            assert current["skillPolicy"]["allowedTools"] == []
-        else:
-            assert current["skillPolicy"]["allowedTools"]
+        assert current["skillPolicy"]["allowedTools"] == []
+        assert isinstance(current["skillPolicy"]["recommendedTools"], list)
         context = current["skillContext"]
         assert context["status"] == "active" and context["name"] == name
         assert context["scope"] == parse_skill_markdown(skill_file)["description"]
@@ -178,7 +164,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     later = observation(records[2], "call-1")["observation"]
     ordinary = observation(records[-1], "call-5")
     if paged:
-        marker = "交付外观确实依赖尚未明确的默认选择时"
+        marker = "默认穿搭取自用户选择"
         assert "modelInformationPage=" in first
         page_text = first.split("modelInformationPage=", 1)[1]
         page, _ = json.JSONDecoder().raw_decode(page_text)
@@ -194,7 +180,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
         assert first.replace("\r\n", "\n") == instructions.replace("\r\n", "\n")
         assert instructions.replace("\r\n", "\n") in later.replace("\r\n", "\n")
         if wardrobe:
-            assert "交付外观确实依赖尚未明确的默认选择时" in json.dumps(ordinary, ensure_ascii=False)
+            assert "默认穿搭取自用户选择" in json.dumps(ordinary, ensure_ascii=False)
         else:
             ordinary_text = ordinary["observation"].split("installedSkillRead=", 1)[1]
             ordinary_body, _ = json.JSONDecoder().raw_decode(ordinary_text)

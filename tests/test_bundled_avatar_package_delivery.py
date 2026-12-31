@@ -124,11 +124,11 @@ def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, 
     monkeypatch.setattr(executor, "_ports", replace(executor._ports, invoke_tool=observe_entrypoint))
     wardrobe = "vrcforge-avatar-wardrobe"
     read = executor.execute("vrcforge_read_installed_skill", {"name": wardrobe}, "test")
-    assert read["status"] == "executed" and not read["result"]["allowedTools"]
+    assert read["status"] == "executed" and "allowedTools" not in read["result"]
     assert "vrcforge_add_outfit" in read["result"]["recommendedTools"]
-    assert "同轮声明" in read["result"]["instructions"]
+    assert read["result"]["instructions"] == parse_skill_markdown(ROOT / "artifacts/skills" / wardrobe / "SKILL.md")["body"]
     active = executor.execute("vrcforge-avatar-head-transplant", {"activate": True}, "test")
-    assert active["status"] == "loaded" and active["result"]["allowedTools"]
+    assert active["status"] == "loaded" and active["result"]["recommendedTools"]
     assert dispatched == []
     direct = executor.execute(wardrobe, {}, "test")
     assert direct["status"] == "executed"
@@ -175,8 +175,8 @@ def test_builder_stages_inline_support_metadata_with_common_file_and_manifest(tm
     skill_path = source / "SKILL.md"
     skill_text = skill_path.read_text(encoding="utf-8")
     skill_text = skill_text.replace(
-        "support-files:\n  - workflows/audit.json\n  - references/workflow.md\n",
-        "support_files: [workflows/audit.json, references/workflow.md]\n",
+        "support-files:\n  - references/workflow.md\n",
+        "support_files: [references/workflow.md]\n",
     )
     skill_path.write_text(skill_text, encoding="utf-8", newline="")
     common_rules = staged_root / "shared/common-avatar-rules.md"
@@ -202,7 +202,7 @@ def test_builder_stages_inline_support_metadata_with_common_file_and_manifest(tm
     skill_copy = tmp_path / "packaged-SKILL.md"
     skill_copy.write_text(packaged_skill, encoding="utf-8", newline="")
     assert parse_skill_markdown(skill_copy)["supportFiles"] == [
-        COMMON_SUPPORT, "workflows/audit.json", "references/workflow.md",
+        COMMON_SUPPORT, "references/workflow.md",
     ]
 
 
@@ -265,12 +265,29 @@ def test_signed_upgrade_keeps_switch_and_existing_signer(profile, tmp_path, enab
     shutil.copytree(ROOT / "artifacts/skills/vrcforge-avatar-audit", source)
     key = service.generate_signing_keypair()
     service.trust_signer(key.fingerprint, reason="temporary replay signer")
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    guide = source / "SKILL.md"
+    current = guide.read_text(encoding="utf-8")
+    legacy = "workflows/audit.json"
+    (source / "workflows").mkdir(exist_ok=True)
+    (source / legacy).write_text('{"steps":[]}', encoding="utf-8")
+    manifest["entrypoints"]["workflow"] = legacy
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    guide.write_text(current.replace("recommended-tools:", "allowed-tools:").replace(
+        "support-files:", f"support-files:\n  - {legacy}"
+    ), encoding="utf-8")
     row = publish(service, resources, [source], key)[0]
     assert deliver(app, gateway, service)[0]["status"] == "imported"
     app.SKILL_PACKAGES.controller.set_enabled({"id": row["id"], "enabled": enabled})
-    manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    projected = gateway.skills.user_skills_dir / manifest["skill_name"]
+    assert (projected / legacy).is_file()
+
+    guide.write_text(current, encoding="utf-8")
+    (source / legacy).unlink()
+    del manifest["entrypoints"]["workflow"]
     manifest["version"] = "1.0.99"
-    (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     publish(service, resources, [source], key)
     result = deliver(app, gateway, service)
     assert result == [{"id": row["id"], "status": "updated", "version": "1.0.99", "enabled": enabled}]
@@ -278,6 +295,8 @@ def test_signed_upgrade_keeps_switch_and_existing_signer(profile, tmp_path, enab
     assert installed["signature_status"] == "signed" and installed["signer_fingerprint"] == key.fingerprint
     skill = gateway.skills.find_user_skill("vrcforge-avatar-audit")
     assert skill["enabled"] == enabled
+    assert not (projected / legacy).exists()
+    assert (projected / "SKILL.md").read_text(encoding="utf-8") == current
 
 
 @pytest.mark.parametrize("source_path", [path for path in SOURCES if path.name != "vrcforge-avatar-slime"])
@@ -313,12 +332,17 @@ def test_upgrade_read_installed_skill_exposes_new_package_body(profile, tmp_path
     assert "OLD-BODY" not in read_after_upgrade["instructions"]
 
 
-@pytest.mark.parametrize("edited_tree", ["projection", "package"])
-def test_edited_old_package_or_projection_stays_untouched(profile, tmp_path, edited_tree):
+@pytest.mark.parametrize(("edited_tree", "designated"), [
+    ("projection", True), ("projection", False), ("package", True),
+])
+def test_edited_old_package_or_projection_stays_untouched(profile, tmp_path, edited_tree, designated):
     app, gateway, service, resources = profile
     source = tmp_path / "source"
     shutil.copytree(ROOT / "artifacts/skills/vrcforge-avatar-slime", source)
-    row = publish(service, resources, [source])[0]
+    key = service.generate_signing_keypair()
+    if designated:
+        service.designate_official_signer(key.fingerprint)
+    row = publish(service, resources, [source], key)[0]
     assert deliver(app, gateway, service)[0]["status"] == "imported"
     edited = (gateway.skills.user_skills_dir / "vrcforge-avatar-slime/SKILL.md" if edited_tree == "projection"
               else service.skill_store / row["id"] / "versions" / row["version"] / "SKILL.md")
@@ -328,9 +352,20 @@ def test_edited_old_package_or_projection_stays_untouched(profile, tmp_path, edi
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
     manifest["version"] = "1.0.99"
     (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    publish(service, resources, [source])
+    publish(service, resources, [source], key)
     result = deliver(app, gateway, service)
     assert result[0]["status"] == "conflict", result
+    if edited_tree == "projection":
+        previous, local, incoming = result[0]["conflictSources"]
+        source_type = "official" if designated else "package"
+        assert previous == {"source": f"previous_{source_type}", "origin": "application-package",
+                            "version": row["version"]}
+        assert local["source"] == "user_modified_projection"
+        assert local["version"] is None and local["baseVersion"] == row["version"]
+        assert local["projectionDigest"] == app.SKILL_PACKAGES.projection._projection_digest(edited.parent)
+        assert incoming == {"source": f"new_{source_type}", "origin": "application-package", "version": "1.0.99"}
+    else:
+        assert "conflictSources" not in result[0]
     assert edited.read_bytes() == before
     assert service.registry_path.read_bytes() == registry_before
     assert not (service.skill_store / row["id"] / "versions/1.0.99").exists()

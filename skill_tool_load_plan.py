@@ -40,12 +40,12 @@ def skill_read_loads(result, catalog, *, retained_tool_definitions=None, executi
     if not isinstance(names, list):
         return []
     denied = result.get("disallowedTools") or ()
-    policy = result if recommendations is not None else {"disallowedTools": denied}
+    policy = {"disallowedTools": denied, "permissionMode": result.get("permissionMode")}
     operations = list(model_operations([
         tool for tool in catalog.visible_tools
         if (not tool.write or execution and recommendations is not None)
         and not tool.advanced and not tool.requires_user_activation and tool.name not in denied
-        and not tool_block_reason(policy, tool.runtime_name)
+        and not tool_block_reason(policy, tool)
     ]))
     for name in names:
         if not isinstance(name, str):

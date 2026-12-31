@@ -72,6 +72,39 @@ def add_support_file(skill_text: str, support_path: str) -> str:
     return bom + "".join(lines)
 
 
+def stage_source(relative: str, destination: Path, *, root: Path | None = None) -> Path:
+    root = root or ROOT
+    source = root / relative
+    staged_source = destination / source.name
+    shutil.copytree(source, staged_source)
+    if relative in COMMON_RULES_SOURCES:
+        shared_rules = (
+            COMMON_RULES
+            if root == ROOT
+            else root / "artifacts" / "skills" / "_shared" / COMMON_RULES.name
+        )
+        shared_target = staged_source / "references" / shared_rules.name
+        shared_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(shared_rules, shared_target)
+        manifest_path = staged_source / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entrypoints = dict(manifest.get("entrypoints") or {})
+        entrypoints["common_rules"] = "references/" + shared_rules.name
+        manifest["entrypoints"] = entrypoints
+        skill_path = staged_source / str(entrypoints["skill"])
+        with skill_path.open("r", encoding="utf-8", newline="") as stream:
+            skill_text = stream.read()
+        skill_path.write_text(
+            add_support_file(skill_text, "references/" + shared_rules.name),
+            encoding="utf-8",
+            newline="",
+        )
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    return staged_source
+
+
 def build(output: Path, signing_key: Path, app_version: str) -> dict:
     if not signing_key.is_file():
         raise ValueError("The existing Avatar Skill signing key is required to preserve signed-package upgrades. Pass --signing-key or VRCFORGE_SKILL_SIGNING_KEY_PATH; no new key is generated.")
@@ -81,28 +114,9 @@ def build(output: Path, signing_key: Path, app_version: str) -> dict:
         service = SkillPackageService(Path(temporary) / "store", vrcforge_version=app_version)
         for relative in SOURCES:
             source = ROOT / relative
-            staged_source = Path(temporary) / source.name
-            shutil.copytree(source, staged_source)
+            staged_source = stage_source(relative, Path(temporary))
             manifest_path = staged_source / "manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if relative in COMMON_RULES_SOURCES:
-                shared_target = staged_source / "references" / COMMON_RULES.name
-                shared_target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(COMMON_RULES, shared_target)
-                entrypoints = dict(manifest.get("entrypoints") or {})
-                entrypoints["common_rules"] = "references/" + COMMON_RULES.name
-                manifest["entrypoints"] = entrypoints
-                skill_path = staged_source / str(entrypoints["skill"])
-                with skill_path.open("r", encoding="utf-8", newline="") as stream:
-                    skill_text = stream.read()
-                skill_path.write_text(
-                    add_support_file(skill_text, "references/" + COMMON_RULES.name),
-                    encoding="utf-8",
-                    newline="",
-                )
-                manifest_path.write_text(
-                    json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-                )
             filename = source.name + "-" + manifest["version"] + ".vsk"
             result = service.export_release(staged_source, output / filename, signing_key)
             packages.append({"id": result.manifest["id"], "version": result.manifest["version"], "file": result.package_path.name})

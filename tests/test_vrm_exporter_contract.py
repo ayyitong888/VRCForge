@@ -83,7 +83,8 @@ def test_vrm_export_is_registered_as_a_medium_risk_approved_static_unity_write()
     assert skill["permissionMode"] == "approval_required"
     assert skill["riskLevel"] == "medium"
     assert skill["entrypointTool"] == "vrcforge_export_vrm"
-    assert skill["allowedTools"] == [
+    assert skill["allowedTools"] == []
+    assert skill["recommendedTools"] == [
         "vrcforge_request_apply",
         "vrcforge_apply_approved",
         "vrcforge_export_vrm",

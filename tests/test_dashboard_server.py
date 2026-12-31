@@ -9158,7 +9158,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertIn("runtime-diagnostics", builtin_names)
             runtime_skill = next(skill for skill in initial_payload["skills"] if skill["name"] == "runtime-diagnostics")
             self.assertEqual(runtime_skill["skillType"], "group")
-            self.assertIn("vrcforge_skill_check", runtime_skill["allowedTools"])
+            self.assertIn("vrcforge_skill_check", runtime_skill["recommendedTools"])
 
             created = client.post(
                 "/api/app/skills",
@@ -11652,7 +11652,7 @@ class DashboardServerTests(unittest.TestCase):
         tool_names = {tool["name"] for tool in payload["tools"]}
         write_targets = {item["name"] for item in payload["writeTargets"]}
         wardrobe_skill = next(skill for skill in payload["skills"] if skill["name"] == "wardrobe-control")
-        allowed_tools = set(wardrobe_skill["allowedTools"])
+        recommended_tools = set(wardrobe_skill["recommendedTools"])
         # Previews are directly callable read/plan tools, never approval-gated writes.
         self.assertIn("vrcforge_preview_add_outfit_part", tool_names)
         self.assertNotIn("vrcforge_preview_add_outfit_part", write_targets)
@@ -11669,10 +11669,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("vrcforge_add_outfit_part", tool_names)
         self.assertIn("vrcforge_add_modular_avatar_component", write_targets)
         self.assertNotIn("vrcforge_add_modular_avatar_component", tool_names)
-        self.assertIn("vrcforge_preview_add_outfit_part", allowed_tools)
-        self.assertIn("vrcforge_add_outfit_part", allowed_tools)
-        self.assertIn("vrcforge_preview_add_modular_avatar_component", allowed_tools)
-        self.assertIn("vrcforge_add_modular_avatar_component", allowed_tools)
+        self.assertIn("vrcforge_preview_add_outfit_part", recommended_tools)
+        self.assertIn("vrcforge_add_outfit_part", recommended_tools)
+        self.assertIn("vrcforge_preview_add_modular_avatar_component", recommended_tools)
+        self.assertIn("vrcforge_add_modular_avatar_component", recommended_tools)
 
     @patch("backend.host.composition.invoke_unity_mcp")
     @patch("backend.host.composition.load_dashboard_settings")
@@ -11970,15 +11970,15 @@ class DashboardServerTests(unittest.TestCase):
         skill = next(item for item in payload["skills"] if item["name"] == "face-tuning-workflow")
         tool_names = {item["name"] for item in payload["tools"]}
         self.assertNotIn("vrcforge_refresh_execution_target", tool_names)
-        self.assertNotIn("vrcforge_refresh_execution_target", skill["allowedTools"])
+        self.assertNotIn("vrcforge_refresh_execution_target", skill["recommendedTools"])
         runtime_skill = build_runtime_skill_payload(skill, {})
-        self.assertNotIn("vrcforge_refresh_execution_target", runtime_skill["allowedTools"])
+        self.assertNotIn("vrcforge_refresh_execution_target", runtime_skill["recommendedTools"])
 
         observed_registry = summarize_skill_registry(
             composition.AGENT_GATEWAY.skills.build_skill_registry()
         )
         observed_skill = next(item for item in observed_registry["skills"] if item["name"] == "face-tuning-workflow")
-        self.assertNotIn("vrcforge_refresh_execution_target", observed_skill["allowedTools"])
+        self.assertNotIn("vrcforge_refresh_execution_target", observed_skill["recommendedTools"])
 
         planner_catalog = composition.create_runtime_planner_catalog().read(
             "execution", project_context_active=True
@@ -12000,7 +12000,7 @@ class DashboardServerTests(unittest.TestCase):
         tool_names = {tool["name"] for tool in payload["tools"]}
         write_targets = {item["name"] for item in payload["writeTargets"]}
         authoring_skill = next(skill for skill in payload["skills"] if skill["name"] == "avatar-authoring-primitives")
-        allowed_tools = set(authoring_skill["allowedTools"])
+        recommended_tools = set(authoring_skill["recommendedTools"])
         for name in (
             "vrcforge_read_avatar_descriptor",
             "vrcforge_preview_write_avatar_descriptor",
@@ -12011,7 +12011,7 @@ class DashboardServerTests(unittest.TestCase):
         ):
             self.assertIn(name, tool_names)
             self.assertNotIn(name, write_targets)
-            self.assertIn(name, allowed_tools)
+            self.assertIn(name, recommended_tools)
         for name in (
             "vrcforge_write_avatar_descriptor",
             "vrcforge_write_animation_curve",
@@ -12021,7 +12021,7 @@ class DashboardServerTests(unittest.TestCase):
         ):
             self.assertIn(name, write_targets)
             self.assertNotIn(name, tool_names)
-            self.assertIn(name, allowed_tools)
+            self.assertIn(name, recommended_tools)
 
         external_tools = {
             item["name"]: item

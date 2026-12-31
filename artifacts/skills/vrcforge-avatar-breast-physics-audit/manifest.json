@@ -5,7 +5,7 @@
   "version": "1.0.9",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "Read-only audit of existing VRChat breast PhysBones, Marshmallow setup, left/right weighted bones, collider or constraint references and NDMF-generated evidence boundaries; never modify physics assets or claim unsupported generated output.",
+  "description": "只读诊断 VRChat 胸部 PhysBone、Marshmallow 预设、衣装跟随和碰撞异常。创建或修改骨骼、约束、预设及物理参数时不适用。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
@@ -15,7 +15,6 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/breast-physics-audit.json",
     "guide": "references/workflow.md"
   },
   "targets": {

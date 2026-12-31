@@ -1,4 +1,3 @@
-import json
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock
@@ -124,13 +123,14 @@ def test_write_defaults_read_distinguishes_conventions_and_missing_states(values
 
 def test_wardrobe_fx_contract_requires_owner_mode_and_different_exit_checks():
     root = Path(__file__).resolve().parents[1] / "artifacts/skills/vrcforge-avatar-wardrobe"
-    workflow = json.loads((root / "workflows/wardrobe-authoring.json").read_text(encoding="utf-8"))
-    rule = workflow["communityWardrobeContract"]["fx"]["writeDefaults"]
-    assert {"avatar_fx_controller", "affected_fx_states", "relevant_ma_merge_animator_source_and_target",
-            "matchAvatarWriteDefaults"} == set(rule["readBeforeEditing"])
-    assert rule["preserveVerifiedAvatarMode"] and not rule["introduceMixedModes"]
-    assert rule["off"] == "explicitly_configure_each_affected_animated_property_and_restore_it_in_the_responsible_state_or_layer"
-    assert rule["on"] == "verify_relevant_hierarchy_defaults_and_read_back_affected_animated_properties_after_switch"
+    guide = (root / "references/workflow.md").read_text(encoding="utf-8")
+    for subject in ("Avatar FX", "受影响状态", "MA Merge Animator", "源控制器", "目标层",
+                    "matchAvatarWriteDefaults", "延续已核实的模式", "混用"):
+        assert subject in guide
+    off = next(line for line in guide.splitlines() if "WD Off" in line)
+    on = next(line for line in guide.splitlines() if "WD On" in line)
+    assert "赋值与恢复" in off and "状态或层" in off
+    assert "层级默认值" in on and "切换后读回" in on
 
 @pytest.mark.parametrize(("options", "author_result"), [
     pytest.param({"authorDefaultsBlendshapeNames": ["Size"]},

@@ -5,7 +5,7 @@
   "version": "1.0.7",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "Perform a strictly read-only VRChat avatar inventory and final acceptance audit across Descriptor assets, hierarchy, weighted bones, controls, parameters, FX, animation bindings, wardrobe, compile diagnostics and validation readiness.",
+  "description": "只读盘点 VRChat 头像、定位菜单、服装、材质或构建异常并解释证据范围。需要实际编辑、安装或发布时不适用。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
@@ -15,7 +15,6 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/audit.json",
     "guide": "references/workflow.md"
   },
   "targets": {

@@ -397,13 +397,14 @@ def _capability_projection(
             "permissionMode": str(skill.get("permissionMode") or "read_only"),
             "riskLevel": str(skill.get("riskLevel") or "low"),
             "whenToUse": str(skill.get("whenToUse") or ""),
-            "allowedTools": sorted(
+            "recommendedTools": sorted(
                 {
                     str(name).strip()
-                    for name in _as_list(skill.get("allowedTools") or skill.get("tools"))
+                    for name in _as_list(skill.get("recommendedTools") or skill.get("allowedTools") or skill.get("tools"))
                     if str(name).strip()
                 }
             ),
+            "availabilityReasons": _as_list(skill.get("availabilityReasons")),
         }
         groups.append(group)
         if not group["available"]:

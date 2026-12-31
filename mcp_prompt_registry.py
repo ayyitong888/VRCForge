@@ -129,9 +129,8 @@ class McpPromptRegistry:
         entrypoint = str(skill.get("entrypointTool") or "").strip()
         if entrypoint:
             names.append(entrypoint)
-        allowed = _string_list(skill.get("allowedTools"))
         denied = _string_list(skill.get("disallowedTools"))
-        return sorted(name for name in set(names) if (not allowed or name in allowed) and name not in denied)
+        return sorted(set(names).difference(denied))
 
     @staticmethod
     def _version(skill: Mapping[str, Any], content_hash: str) -> tuple[str, str]:
@@ -149,7 +148,7 @@ class McpPromptRegistry:
             "id": skill_id,
             "instructions": skill.get("instructions"),
             "steps": skill.get("steps"),
-            "allowedTools": self._skill_tools(skill),
+            "recommendedTools": self._skill_tools(skill),
             "source": skill.get("source"),
             "packageId": skill.get("packageId"),
             "supportFiles": _string_list(skill.get("supportFiles")),
@@ -184,7 +183,7 @@ class McpPromptRegistry:
                 "contentHash": content_hash,
                 "hashScope": "prompt-and-support-declarations",
                 "supportFilePaths": material["supportFiles"],
-                "supportContentSource": "Call prompts/get for the declared support file contents.",
+                "supportContentSource": "Read a declared reference with vrcforge_read_installed_skill using name and file.",
                 "source": str(skill.get("source") or "builtin"),
                 "packageId": str(skill.get("packageId") or ""),
                 "permissionMode": str(skill.get("permissionMode") or "instruction_only"),
@@ -279,13 +278,17 @@ class McpPromptRegistry:
                 raise McpPromptError("Session context must be captured operation or Unity state, not catalog metadata")
         elif session_context_uri:
             missing.append("sessionContextUri")
-        support_files = self._load_support_files(skill)
-        checkpoint_policy = self._checkpoint_policy(skill, support_files)
+        # Keep validated references addressable without presenting their bodies as already read.
+        support_files = [
+            {"path": row["path"]} if row["path"].startswith("references/") else row
+            for row in self._load_support_files(skill)
+        ]
+        read_only = skill.get("permissionMode") == "read_only"
         all_tools = {str(item.get("name") or ""): item for item in self._tool_source("execution")}
         planning_names = {str(item.get("name") or "") for item in self._tool_source("planning")}
         skill_tools = self._skill_tools(skill)
         planning_tools = [name for name in skill_tools if name in planning_names]
-        write_tools = [name for name in skill_tools if name in all_tools and name not in planning_names]
+        write_tools = [] if read_only else [name for name in skill_tools if name in all_tools and name not in planning_names]
         write_blocks = sorted(
             {
                 str((all_tools[name].get("_meta") or {}).get("toolBlock") or "")
@@ -309,15 +312,15 @@ class McpPromptRegistry:
             "requiredResources": required_resources,
             "missingRequiredResources": missing,
             "pausePoints": _string_list(skill.get("pausePoints")) or [
-                "Before loading or calling any write Tool, confirm execution scope and checkpoint timing.",
+                "Respect the current mode, target and authorization scope.",
                 "After a user-adjustment handoff prepare, stop with awaiting_user; do not poll, scan, save, capture or resume in the same turn.",
                 "Before game-only acceptance, report what remains for the user to verify in VRChat.",
             ],
             "gmCases": _string_list(skill.get("gmCases")) or (
                 [
-                    "Enter Play Mode for the exact Avatar and poll until Gesture Manager is ready.",
-                    "Set exact parameters, read back parameters/Animator/active objects/components, wait for PhysBone settle, and capture only if requested.",
-                    "Restore defaults and exit Play Mode; record gmValidated separately from gameValidated.",
+                    "Runtime observations identify the evaluated Avatar and state.",
+                    "A configured parameter alone cannot prove the visible result or settled physics.",
+                    "Temporary parameters and Play state must be restored. Distinguish local observations from in-game evidence.",
                 ]
                 if gm_relevant
                 else []
@@ -332,7 +335,10 @@ class McpPromptRegistry:
             "planningTools": planning_tools,
             "executionWriteTools": write_tools,
             "writeToolBlocksToLoad": write_blocks,
-            "checkpointPolicy": checkpoint_policy,
+            "checkpointPolicy": (
+                "Read-only audit. Writes are unavailable." if read_only else
+                "Checkpoint required for approved writes unless explicitly waived by the user. Rollback needs separate approval."
+            ),
             "awaitingUserHardStop": True,
             "status": "awaiting_resources" if missing else "ready_for_planning",
         }
@@ -349,7 +355,7 @@ class McpPromptRegistry:
                 **({"entries": entries} if entries is not None else {}),
                 presented=[{"name": name, "version": skill.get("version") or skill.get("packageVersion"),
                             "file": path, "bodyVisible": True}
-                           for path in ["SKILL.md", *(row["path"] for row in support_files)]],
+                           for path in ["SKILL.md", *(row["path"] for row in support_files if "content" in row)]],
             )
             if knowledge:
                 prompt_context["relatedContext"] = knowledge
@@ -371,8 +377,8 @@ class McpPromptRegistry:
             "provenance": descriptor["_meta"],
             "rules": [
                 "Read required Resources before acting; if unavailable, request an explicit read Tool and do not guess.",
-                "Prompt visibility never grants write authority. Planning may use only listed read/preview Tools.",
-                "In execution, load only the listed write Tool Blocks and preserve approval and checkpoint requirements.",
+                "Tool suggestions are for discovery. Use any equivalent tools available in the current mode. Planning is read-only.",
+                "The host enforces permissions, approval, checkpoints and recovery. A Skill never grants write authority.",
                 "Use the selected Tool's canonical input schema for target identity and arguments. Keep the project, scene and target object consistent with the requested scope.",
             ],
         }
@@ -409,27 +415,6 @@ class McpPromptRegistry:
         if len(files) != len(declared):
             raise McpPromptError("Declared Skill support files are missing")
         return [files[path] for path in declared]
-
-    @staticmethod
-    def _checkpoint_policy(skill: Mapping[str, Any], support_files: Sequence[Mapping[str, Any]]) -> str:
-        """Project a required checkpoint from the signed workflow contract."""
-        for item in support_files:
-            path = str(item.get("path") or "")
-            if not path.startswith("workflows/") or not path.lower().endswith(".json"):
-                continue
-            try:
-                workflow = json.loads(str(item.get("content") or ""))
-            except (TypeError, ValueError):
-                continue
-            checkpoint = workflow.get("checkpoint") if isinstance(workflow, Mapping) else None
-            if not isinstance(checkpoint, Mapping) or checkpoint.get("required") is not True:
-                continue
-            boundaries = _string_list(checkpoint.get("boundaries"))
-            policy = "Checkpoint required before approved writes."
-            if boundaries:
-                policy += " Boundaries: " + ", ".join(boundaries) + "."
-            return policy
-        return str(skill.get("backupRestore") or "Checkpoint before the first approved write and before destructive transitions.")
 
 __all__ = [
     "McpPromptError", "McpPromptRegistry", "PROMPT_CONTEXT_SCHEMA", "PROMPT_SCHEMA",

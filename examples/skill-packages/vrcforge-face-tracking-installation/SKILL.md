@@ -1,36 +1,43 @@
 ---
 name: vrcforge-face-tracking-installation
 title: VRChat 面捕安装与配置
-description: Install ordinary VRChat face tracking from the author's supplied Patch and documentation, reusing an existing Scene or Variant without routing into full head transplant.
+description: 依据作者 Patch、Scene 或 Variant 为已有 VRChat 头像安装面捕并核对配置。完整换头、从零制作表情网格或仅调脸型不适用。
 permission-mode: approval_required
 risk-level: medium
 entrypoint-tool: vrcforge_list_directory
-allowed-tools:
+recommended-tools:
   - vrcforge_list_directory
-  - vrcforge_find_files
   - vrcforge_read_text_file
   - vrcforge_get_asset_info
-  - vrcforge_list_execution_targets
   - vrcforge_read_avatar_descriptor
   - vrcforge_scan_blendshapes
   - vrcforge_scan_parameters
+  - vrcforge_scan_avatar_controls
   - vrcforge_scan_fx_animator
   - vrcforge_scan_animation_bindings
   - vrcforge_instantiate_prefab
-  - vrcforge_preview_unpack_prefab
-  - vrcforge_unpack_prefab
   - vrcforge_scene_save
-  - vrcforge_set_property
+support-files:
+  - references/guide.md
 ---
 
-# 普通面捕安装
+# VRChat 面捕安装与配置
 
-仅处理作者已经提供 Scene、Variant、安装说明或其他可读依据的普通面捕安装。按需读取随包 README、PDF、图片说明；如果作者另有 FT Patch，再先读取并核对该 Patch。文件缺失或不可读时只报告该项能力缺口。脚本、删除、外部命令和作者要求的额外操作仍需当前用户明确授权。
+## 机制与常见误判
 
-作者要求 Patch 时，Patch 必须先被实际读取并验证，再使用作者说明中的现成 Scene 或 Variant。仅看到同名文件、路径或资产存在，不证明 Patch 已应用或面捕已配置。已有 Variant 已满足作者约定时，按其作者路径执行必要的 instantiate，场景中仍是 Prefab instance 时先调只读 `vrcforge_preview_unpack_prefab` 核对身份，再经审批和 checkpoint 调用 `vrcforge_unpack_prefab`（`mode=completely`，不给写工具传 `preview=true`），完成身份重绑定、读对象和 scene save；不重新制作完整 Mesh/FX/Parameters/Menu 四件套。
+- 作者提供的 Scene、Variant 和补丁通常已经处理了网格与控制器配套。保留 Prefab 连接和现有覆盖能减少重复配置，文件同名无法证明补丁已生效。
+- 面捕网格、FX、Expression Parameters 和 Menu 是相互关联的配置。单独替换控制器可能丢失身体动作、衣柜或手势回退。
+- 模块化安装可由 MA Merge Animator、Parameters 和 Menu Installer 或 VRCFury Full Controller 在构建时合并。原生 FX 则直接依赖活动层、绑定路径和类型一致的参数。
+- Descriptor 口型模式决定需要哪种 Renderer、BlendShape、下颌骨或参数消费方。备用脸和禁用副本上存在同名表情无法证明运行目标正确。
+- 同步开销与本地追踪功能不同。预算超限、缺失引用和设备未连接应分别说明。
 
-这是编辑态配置路径：按实际说明读取 Descriptor、BlendShapes、Parameters、FX、绑定和目标字段；每个获批写入都要 checkpoint、精确回读，并将 serialized configuration 与 Play/Gesture Manager、视觉或 NDMF 运行验收分开报告。默认不进入 Play Mode，不调用 Gesture Manager，不做全换头，不加载完整换头指南。
+## 验收标准
 
-## 安装成功的判定
+- 安装范围内，作者版本与所选实例匹配。所需补丁有实际应用依据，配置已保存，最终 Descriptor 的 FX、参数、菜单和口型引用正确。
+- 相关动画指向活动 Renderer，形态可用，既有身体控制保持连接，核实同步预算及任何超限影响。尚未观察的构建结果如实列出。
+- 仅安装时报告“运行效果未验证”，无需为证明安装而进入 Play。文件存在、工具执行成功和配置读回都不能证明表情效果。
+- 用户要求运行效果或任务包含完整换头时，真实动态表情、手势回退、身体驱动兼容与临时状态恢复均需证据。编辑器仿真不代表已接入真实硬件。
 
-作者明确写了适配所选模型时，按随包说明选对目标、正确安装并保存，过程无报错，就判定安装成功。不要额外做整套兼容性审计、逐项枚举 BlendShape 或动画目标来卡安装验收。只有出现实际报错或安装结果不符合作者说明时，才针对具体问题排查；运行和硬件测试按用户要求另做，不作为普通安装成功的前提。
+## 按需参考
+
+- [作者补丁与运行目标](references/guide.md) 适用于安装后未触发、表情绑错网格或配置互相覆盖。

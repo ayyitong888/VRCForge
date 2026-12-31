@@ -692,6 +692,11 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                         internal_runtime=True,
                     )
                 ),
+                current_skill_policy=lambda: (
+                    loop.skill_policy_snapshot()
+                    if (loop := self._runtime_skill_scope.get()) is not None
+                    else {}
+                ),
             )
         )
 
@@ -790,7 +795,9 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         )
         self.register_tool(
             "vrcforge_exit_skill",
-            "When to use: explicitly leave the exact active instruction Skill before returning to the original task or another Skill. Give its name and exit reason. When NOT to use: pending approvals/jobs, claiming a failed repair succeeded, or changing task permissions. Negative example: exiting cannot approve a write or complete the user's task.",
+            "When to use: end one audit or restriction. Give its exact name from skillPolicy.activeGuards and a reason. "
+            "Other guards stay active. When NOT to use: switching knowledge Skills or interrupting pending approvals or jobs. "
+            "Negative example: exiting cannot approve a write or prove completion.",
             "plan/preview", self.turns.scope._exit_runtime_skill,
             effect="session",
         )

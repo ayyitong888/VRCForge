@@ -40,7 +40,7 @@ class InternalToolBlocks:
         )
         loop = self.skill_scope.get()
         visible = [tool for tool in catalog.visible_tools
-                   if loop is None or not loop.skill_policy_block_reason(tool.runtime_name)]
+                   if loop is None or not loop.skill_policy_block_reason(tool)]
         return replace(catalog, visible_tools=tuple(model_operations(visible)))
 
     def _available_names(self, catalog):

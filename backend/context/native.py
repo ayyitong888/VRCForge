@@ -191,18 +191,18 @@ def build_native_plan_request(
             skills = inputs.catalog.read(exposure_layer, project_context_active=project_context_active).skills
         selected.extend(tool_contracts.PlannerTool(
             skill.name,
-            "When to use: set activate=true to work under this Skill's tool restrictions. "
-            "When NOT to use: to consult guidance; use read_installed_skill with its name and optional file. "
-            "Negative example: activating this Skill does not authorize writes. " + skill.description,
+            "When to use: activate to load this Skill's domain guidance for the task; when NOT to use: "
+            "for unrelated tasks, use read_installed_skill for a reference. Recommendations are hints; "
+            "Harness enforces explicit read_only and disallowedTools. Activation never authorizes writes. "
+            + skill.description,
             "runtime/skill", effect=ToolEffect.SESSION, input_schema=ACTIVATION_SCHEMA,
         ) for skill in skills if skill.instruction_only and skill.enabled and skill.available
             and not skill.disable_model_invocation and skill.name not in occupied)
-    # Calls from an earlier batch retain their identities for rejection at dispatch.
-    # The model's current inventory reflects the same policy as that dispatch.
+    # Earlier batch calls retain identities for dispatch rejection; current inventory mirrors that policy.
     history_selection = selected
     policy = observe.get("skillPolicy")
     if policy:
-        selected = [tool for tool in selected if not tool_block_reason(policy, tool.runtime_name)]
+        selected = [tool for tool in selected if not tool_block_reason(policy, tool)]
     detailed = {tool.name for tool in selected}
     dispatch_tools = [*selected, *(tool for tool in directory or () if tool.name not in detailed)]
     control_actions = tool_selection.control_actions(inputs.catalog.profile, observe)
@@ -295,7 +295,7 @@ def build_native_plan_request(
     state["allowedRuntimeActions"] = (["reply", "correct"] if mode_constraint or "shell" not in control_actions else
         ["reply", "shell", "correct", "enter_execution"] if exposure_layer == EXPOSURE_LAYER_PLANNING else
         ["reply", "shell", "correct"])
-    if tool_block_reason(policy, "vrcforge_execute_shell"):
+    if tool_block_reason(policy, "vrcforge_execute_shell", is_write=True):
         state["allowedRuntimeActions"] = [action for action in state["allowedRuntimeActions"] if action != "shell"]
     if observe.get("planMode") is True:
         state["planMode"] = True
@@ -387,7 +387,7 @@ def build_native_plan_request(
     memory_projection = {"memoryProjection": "user"} if stable_context_text.lstrip().startswith("Cross-conversation memory.") else {}
     stable_context = ({"runtimeContextInformation": stable_context_text, **memory_projection, **skill_scope}
                       if stable_context_text or skill_scope else {})
-    active_navigation = [tool for tool in navigation if not tool_block_reason(policy, tool.runtime_name)]
+    active_navigation = [tool for tool in navigation if not tool_block_reason(policy, tool)]
     web_guidance, search_allowed = web_research_tools(catalog, selected, active_navigation, dispatch_tools)
     turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text, "webResearch": web_guidance}
     if search_allowed:

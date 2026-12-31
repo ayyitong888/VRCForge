@@ -65,7 +65,7 @@ def test_next_build_observes_registration_removal_and_permission_changes(tmp_pat
     assert "read-0" not in second
     assert "write-fixture" not in second
     assert second["replacement-read"]["available"] is False
-    assert "entrypoint tool is unavailable: replacement-read" in second["replacement-read"]["validation"]["reasons"]
+    assert "recommended runtime tool is unavailable: replacement-read" in second["replacement-read"]["validation"]["reasons"]
 
     state["visible"] = True
     third = {row["name"]: row for row in service.build_skill_registry(exposure_layer="planning")["skills"]}

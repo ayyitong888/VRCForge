@@ -1,14 +1,11 @@
 ---
 name: vrcforge-avatar-expression-menu
 title: VRChat 菜单制作
-description: Inspect or author only the user-requested VRChat expression-menu path, submenu, page or control while preserving unrelated avatar structure and respecting VRChat's eight-control limit.
+description: 编辑或排查 VRChat 表情菜单、子菜单、翻页、参数和控件。仅改动画曲线或整套换装时按相应领域判断。
 permission-mode: approval_required
 risk-level: high
 entrypoint-tool: vrcforge_list_avatars
-allowed-tools:
-  - vrcforge_list_directory
-  - vrcforge_find_files
-  - vrcforge_read_text_file
+recommended-tools:
   - vrcforge_list_avatars
   - vrcforge_read_avatar_descriptor
   - vrcforge_get_asset_info
@@ -16,41 +13,30 @@ allowed-tools:
   - vrcforge_scan_parameters
   - vrcforge_scan_fx_animator
   - vrcforge_scan_inbound_reference_closure
-  - vrcforge_preview_manage_expression_menu
   - vrcforge_manage_expression_menu
-  - vrcforge_preview_ensure_expression_menu_control
   - vrcforge_ensure_expression_menu_control
-  - vrcforge_preview_ensure_expression_parameter
   - vrcforge_ensure_expression_parameter
-  - vrcforge_preview_manage_expression_parameters
-  - vrcforge_manage_expression_parameters
-  - vrcforge_preview_manage_fx_animator
-  - vrcforge_manage_fx_animator
-  - vrcforge_run_validation_report
-  - vrcforge_build_test_readiness
 support-files:
-  - workflows/expression-menu.json
   - references/workflow.md
 ---
 
 # VRChat 菜单制作
 
-## 目标与红线
-1. **按用户指定范围改**：只改目标菜单分类、子菜单、翻页或控件，保留范围外的根菜单顺序、名称、图标、alias 与参数。
-2. **不预设固定结构**：以当前 Avatar 证据与用户要求为准，不预设固定分类顺序，也不无请求地重排或暴露隐藏参数。每页最多 8 项（含翻页占位）。
-3. **观察边界**：序列化读取或扫描通过只证明配置存在，不替代实际运行态切换与外观验收。
+## 机制与常见误判
 
-## 什么时候使用 / 不使用
-- **使用**：单独检查、创建或调整 expression menu 分类、子菜单、翻页或控件。
-- **不使用**：完整制作衣柜时不另装本 Skill；不擅自重建根菜单、批量重排或顺手创建动画。
+- Descriptor 的根菜单决定入口。未挂接的同名菜单、复用的子菜单和构建时生成的控件可能出现在不同位置。
+- 新功能可由 MA Menu Installer 把菜单并入指定分支，或让 MA Menu Item、VRCFury Toggle 提供控件。原生菜单已有布局时，局部增改能保留排序、图标和既有链接。
+- SDK 每页最多八个控件，翻页入口也占位置。MA 可在合并时自动分页，编辑态资产长度与成品页数可能不同。
+- Button、Toggle、Sub Menu、Puppet 对参数保持、复位和子参数的语义不同。菜单负责发值，动作仍取决于接收该值的驱动。
+- 参数的类型、默认值、是否保存和是否同步相互独立。菜单标签、参数名和构建后的重命名也不能混用。
 
-## 按需研究与能力边界
-- 查阅作者说明或处理贴图时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。
+## 验收标准
 
-## 核心实操
-1. **局部定位**：只读时优先从 Descriptor 取根菜单引用，用 `vrcforge_get_asset_info`（`includeText=true`）沿指定分支局部读取；不强制展开整棵菜单树（仅在无法定位目标或用户明确要求全树审计时再调用 `vrcforge_scan_avatar_controls`）。
-2. **参数设计由 Agent 负责**：控件确实需要新增或变更参数时，由 Agent 根据工程证据与用户意图拟定精确参数名、类型与行为并放入 preview 批准，不要求用户预先手写 Unity 参数字段；再调用 `vrcforge_preview_ensure_expression_parameter` / `vrcforge_ensure_expression_parameter`。
-3. **双向关联清理**：删除菜单或参数时按 [双向关联清理](references/workflow.md#linked-removal) 一起处理——删菜单清理不再使用的 Expression Parameters 与 Animator 参数，删参数同步处理引用它的菜单控件及驱动；保留仍服务其他功能的共享引用，不留下悬空引用或顺手删除共享动画。
-4. **写后回读与审批**：写后精确回读目标菜单控件和关联参数。每笔写入经过当前权限策略、精确 preview 与 checkpoint，回滚需单独确认。
+- 用户指定分支可从实际根菜单到达。新增、改名、重排或删除的内容与预期相符，原有链接、图标和其他分支没有误改。
+- 控件和相关参数能对应到实际消费方，类型和值域相容。变更后没有悬空引用，共享控件、动画和参数仍有完整用途。
+- 对影响发布的分页或同步预算问题说明具体范围。未运行时只报告菜单与参数的静态结果。
+- 要求验证操作效果时，实际选择、退出、切回与关联状态符合预期，临时参数已复位。能点到菜单无法单独证明动画效果。
 
-详细步骤见 [操作说明](references/workflow.md) 和 [工作流契约](workflows/expression-menu.json)。
+## 按需参考
+
+- [控件值、同步开销与引用关系](references/workflow.md) 适用于无法触发、误删共享参数或菜单意外分裂。

@@ -409,6 +409,13 @@ def test_merged_inner_tool_not_authorized_by_outer_transaction(group):
     assert not group["preview"] and not group["review"] and not group["apply"]
 
 
+def test_read_only_skill_blocks_the_transaction_before_any_preview(group):
+    group["context"]["skillPolicy"] = {"permissionMode": "read_only"}
+    result = group["run"]()
+    assert result["status"] in {"denied", "not_executed"}
+    assert not group["preview"] and not group["review"] and not group["checkpoint"] and not group["apply"]
+
+
 def test_relabelled_inner_operation_cannot_reuse_approval(group):
     from backend.tools.contracts import AgentGatewayError
     row = group["args"]["steps"][1]

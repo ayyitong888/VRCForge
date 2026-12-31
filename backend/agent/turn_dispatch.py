@@ -65,6 +65,8 @@ def activate_skill(task_loop, loop_step, step_payload, *, turn_id, steps, native
         name=name,
         scope=loaded_skill.get("description") or step_payload.get("summary"),
         allowed_tools=loaded_skill.get("allowedTools"),
+        recommended_tools=loaded_skill.get("recommendedTools") or loaded_skill.get("allowedTools"),
+        permission_mode=loaded_skill.get("permissionMode"),
         disallowed_tools=loaded_skill.get("disallowedTools"),
         source=source,
     )

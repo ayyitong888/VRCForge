@@ -1,77 +1,42 @@
 ---
 name: vrcforge-avatar-accessory-switch
 title: VRChat 饰品安装与开关
-description: Install or maintain one VRChat accessory switch using the user's confirmed design for new work and preserving existing Avatar parameters, menu paths, animation timing and proven attachment structure.
+description: 为 VRChat 头像增加饰品开关、互斥道具或可拆装挂件，诊断关不掉、跟错骨和状态串联。整套换装或只读盘点另有对应知识。
 permission-mode: approval_required
 risk-level: high
 entrypoint-tool: vrcforge_list_avatars
-allowed-tools:
-  - vrcforge_list_directory
-  - vrcforge_find_files
-  - vrcforge_read_text_file
+recommended-tools:
   - vrcforge_list_avatars
   - vrcforge_read_avatar_descriptor
   - vrcforge_get_gameobject
-  - vrcforge_get_property
-  - vrcforge_preview_unpack_prefab
-  - vrcforge_unpack_prefab
   - vrcforge_inspect_skinned_mesh_bone_usage
   - vrcforge_scan_modular_avatar
-  - vrcforge_scan_inbound_reference_closure
-  - vrcforge_scan_parameters
+  - vrcforge_scan_avatar_controls
   - vrcforge_scan_fx_animator
   - vrcforge_scan_animation_bindings
-  - vrcforge_scan_avatar_controls
-  - vrcforge_preview_add_modular_avatar_component
   - vrcforge_add_modular_avatar_component
-  - vrcforge_preview_ensure_expression_parameter
-  - vrcforge_ensure_expression_parameter
-  - vrcforge_preview_manage_expression_parameters
-  - vrcforge_manage_expression_parameters
-  - vrcforge_preview_ensure_animator_state
-  - vrcforge_ensure_animator_state
-  - vrcforge_preview_write_animation_curve
-  - vrcforge_write_animation_curve
-  - vrcforge_preview_ensure_expression_menu_control
   - vrcforge_ensure_expression_menu_control
-  - vrcforge_preview_constraint_sources
-  - vrcforge_set_constraint_sources
-  - vrcforge_preview_unity_constraint_conversion
-  - vrcforge_convert_unity_constraint
-  - vrcforge_capture_screenshot
-  - vrcforge_call_user
-  - vrcforge_select_scene_object
-  - vrcforge_preview_manage_fx_animator
-  - vrcforge_manage_fx_animator
-  - vrcforge_preview_manage_expression_menu
-  - vrcforge_manage_expression_menu
-  - vrcforge_run_validation_report
-  - vrcforge_build_test_readiness
 support-files:
-  - workflows/accessory-switch.json
   - references/workflow.md
 ---
 
 # VRChat 饰品安装与开关
 
-## 目标与红线
-1. **现状优先**：维护已有 Avatar 时按现场证据保留原有参数、菜单路径、动画时序和有效挂载结构，不强制套用独立 Bool、固定菜单路径或 `time=0`。
-2. **新建按设计**：新建开关采用用户确认的参数、菜单与动画方案；不和跨 Avatar 提取/移植配件混为一谈。
-3. **观察边界**：对象启用（`activeSelf=true`）、Renderer 存在、权重归零或静态读回成功，都不等于视觉外观完整或运行态正常。
+## 机制与常见误判
 
-## 什么时候使用 / 不使用
-- **使用**：给目标 Avatar 安装或调整用户指定的饰品开关。
-- **不使用**：整套服装 Setup Outfit、盲目替换已经有效的 constraint、未经授权的外部资源、暴露隐藏参数或跨 Avatar 批量复制。
+- 单个刚性道具可以锚在目标骨骼上，也可用 Modular Avatar（MA）Bone Proxy 在构建时挂接。带权重的网格依赖实际骨骼与绑定姿势，单改父级无法换骨。
+- 新开关可用 MA Menu Item 配合 Object Toggle，或 VRCFury Toggle。已有原生 FX 的选择器可以沿用原参数和开关曲线，避免两个来源争用同一属性。
+- 挂件的显示对象与驱动入口可以分开。关闭承载控制组件的父节点，可能让其他开关和动态骨一起失效。
+- 菜单名称相同不代表参数共用。多个开关引用同一参数，或同时控制同一对象时，互斥和独立显隐的结果不同。
+- Prefab 覆盖和构建期重挂会改变最终路径。工程里能找到源挂件，无法证明成品仍指向它。
 
-## 观察、验收与按需研究
-- 按参考图与接触点对齐，自查正面与能看清接触面的斜侧近景。取景、验收和提问时机见[公共约定](references/common-avatar-rules.md#观察验收与提问时机)。
-- 需要用户手调位置时用 `vrcforge_select_scene_object` 选中目标并写明部位，交回后读回变换和绑定。
-- 查阅作者说明或处理贴图时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。
+## 验收标准
 
-## 核心实操
-1. **Prefab 解包**：修改场景中 Prefab instance 前，先调用只读 `vrcforge_preview_unpack_prefab` 核对 `globalObjectId`、源 `prefabGuid`、`dependencyHash` 与 `scenePath`，再经正式审批和 checkpoint 调用 `vrcforge_unpack_prefab`（`mode=completely`，不给写工具传 `preview=true`）；解包后重绑定并持久读回新对象身份。保留源 prefab、作者 MA 组件、骨架、动画与约束引用（普通材质字段写入按材质工具契约处理）。
-2. **挂载分型**：按真实结构区分 MA Bone Proxy、Unity ParentConstraint、VRChat VRCParentConstraint、已有 MA constraint 或受权重骨骼，不因习惯替换有效约束。
-3. **双向关联清理**：删菜单时同步清理不再使用的 Expression Parameters 和 Animator 参数；删参数时同步处理引用它的菜单控件与驱动；保留仍服务其他功能的共享用途，不顺手删饰品对象、共享动画或源资产。FX 行为改变时只复查受影响开关与恢复路径。
-4. **面捕与审批边界**：普通面捕编辑态配置读回与 Play 运行验收分开报告。每笔写入经过当前权限策略、精确 preview 与 checkpoint 并写后读回；回滚需单独批准。
+- 确认目标是用户所指的头像实例、挂件与挂点。入口、初始可见性、保存和同步符合用户选择。
+- 开启、关闭及与相邻开关组合时，实际改变的是目标部件。其他饰品、原套装和控制入口仍可使用，恢复后的状态有依据。
+- 有动态要求时，能看清挂点和轮廓的运动画面证明跟随正确，未漂移、重复跟随或残留副本。静态层级只能证明配置。
+- 交付说明区分已保存、构建后可达和实际运行的范围。看不到的背面或未测试的状态组合明确列出。
 
-详细步骤见 [操作说明](references/workflow.md) 和 [工作流契约](workflows/accessory-switch.json)。
+## 按需参考
+
+- [挂接、状态冲突与驱动归属](references/workflow.md) 适用于道具会消失、回弹或越过预期层级的情况。

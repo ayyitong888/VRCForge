@@ -5,7 +5,7 @@
   "version": "1.0.9",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "Inspect or author only the user-requested VRChat expression-menu path, submenu, page or control while preserving unrelated avatar structure and respecting VRChat's eight-control limit.",
+  "description": "编辑或排查 VRChat 表情菜单、子菜单、翻页、参数和控件。仅改动画曲线或整套换装时按相应领域判断。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
@@ -18,7 +18,6 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/expression-menu.json",
     "guide": "references/workflow.md"
   },
   "targets": {
@@ -28,5 +27,10 @@
       "external-mcp"
     ],
     "avatarType": "VRChat"
+  },
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
   }
 }

@@ -67,11 +67,13 @@ def test_registered_alias_needs_unique_current_route_and_uses_the_same_schema(qu
     assert decode(tools, PREVIEW.runtime_name, {"mode": "apply"})[0] is None
     assert decode(tools, WRITE.runtime_name, {"mode": "apply"})[0]["action"] == "write"
     assert decode(tools, "read", {"key": "x"})[0] is None
-    for observe in ({"unloadedToolBlocks": [LEAF]}, {"skillPolicy": {"allowedTools": [PREVIEW.runtime_name]}}):
-        limited = project(queued=queued, **observe)[1]
-        for name in (READ.name, READ.runtime_name):
-            assert decode(limited, name, {"key": "x"})[0] is None
-        assert decode(limited, WRITE.runtime_name, {"mode": "apply"})[0] is None
+    limited = project(queued=queued, unloadedToolBlocks=[LEAF])[1]
+    for name in (READ.name, READ.runtime_name):
+        assert decode(limited, name, {"key": "x"})[0] is None
+    assert decode(limited, WRITE.runtime_name, {"mode": "apply"})[0] is None
+    unlocked = project(queued=queued, skillPolicy={"allowedTools": [PREVIEW.runtime_name]})[1]
+    assert decode(unlocked, READ.runtime_name, {"key": "x"})[0]["action"] == "skill"
+    assert decode(unlocked, WRITE.runtime_name, {"mode": "apply"})[0]["action"] == "write"
     revoked = replace(LIVE, visible_tools=(PREVIEW,))
     restricted = list(current_authority(tools, revoked, ()))
     assert decode(restricted, WRITE.runtime_name, {"mode": "apply"}, revoked)[0] is None

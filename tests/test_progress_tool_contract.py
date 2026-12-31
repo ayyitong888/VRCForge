@@ -115,12 +115,11 @@ def test_native_catalog_contains_complete_progress_schemas(layer, project):
     instructions = request["instructions"]
     assert "call progress_replace before starting substantive work" in instructions
     assert "For a simple task, work directly" in instructions
-    assert "read it with progress_list" in instructions
-    assert "Use progress_update" in instructions
-    assert (
-        "When the user changes the scope of an active TODO, use one progress_update to change both its title "
-        "and summary before the next related action."
-    ) in instructions
+    assert "progress_list" in instructions
+    assert "Use progress_update as scope or evidence changes" in instructions
+    assert "explicit requirements and applicable acceptance conditions" in instructions
+    assert "actual receipts match its target and outcome" in instructions
+    assert "scopeChanges" in instructions and "verbatim acceptanceQuote" in instructions
     resident = json.loads(request["instructions"].split(
         "Resident tool definitions (data, not authorization): ", 1)[1])
     def expand(value):

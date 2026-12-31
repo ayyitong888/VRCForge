@@ -51,14 +51,21 @@ def test_fresh_normal_profile_loads_complete_guide_internally_and_external_promp
     assert skill["enabled"] and skill["available"]
     assert skill["packageId"] == delivery.PACKAGE_ID
     assert skill["validation"]["status"] != "error"
-    assert {
+    assert not skill["allowedTools"]
+    assert set(skill["recommendedTools"]) == {
+        "vrcforge_know_yourself",
         "vrcforge_doctor_report",
+        "vrcforge_project_lifecycle_status",
+        "vrcforge_open_unity_project",
+        "vrcforge_unity_status",
+        "vrcforge_core_upgrade_status",
+        "vrcforge_install_unity_core",
+        "vrcforge_get_compile_errors",
+        "vrcforge_package_search",
+        "vrcforge_package_install_plan",
         "vrcforge_list_user_unity_tools",
-        "vrcforge_install_user_unity_tools",
-        "vrcforge_invoke_user_unity_tool",
-        "vrcforge_refresh_asset_database",
-        "vrcforge_exit_skill",
-    }.issubset(set(skill["allowedTools"]))
+        "vrcforge_read_installed_skill",
+    }
     result = gateway.runtime_skills.execute(delivery.SKILL_NAME, {}, "test")
     assert result["status"] == "loaded", result
     assert result["execution"] == "agentic"
@@ -71,15 +78,14 @@ def test_fresh_normal_profile_loads_complete_guide_internally_and_external_promp
     assert context["signerFingerprint"] is None
     assert not (root / "skill-packages" / "registry.json").exists()
 
-    support = {item["path"]: item["content"] for item in result["result"]["supportFiles"]}
-    assert set(support) == {
+    support = {item["path"] for item in result["result"]["supportFiles"]}
+    assert support == {
         "references/zero-start.md",
-        "workflows/first-run.json",
         "references/repair-guide.md",
         "references/user-tool-author-guide.md",
     }
-    for relative, content in support.items():
-        assert content == (delivery.bundled_source_dir() / relative).read_bytes().decode("utf-8")
+    assert all((delivery.bundled_source_dir() / relative).is_file() for relative in support)
+    assert all(set(item) == {"path"} for item in result["result"]["supportFiles"])
     assert all(item["source"] == "builtin" for item in gateway.skills.build_skill_registry()["skills"] if item["name"] in {delivery.SKILL_NAME, delivery.DOCS_SKILL_NAME})
     assert not (root / "skill-packages" / "registry.json").exists()
 
@@ -139,7 +145,7 @@ def test_app_upgrade_uses_new_source_and_preserves_owned_old_projection(app_prof
     assert replay["status"] == "loaded" and "Upgrade-only instruction." in replay["result"]["instructions"]
     assert replay["result"]["supportFiles"]
     assert all(
-        item["content"] == (upgraded / item["path"]).read_text(encoding="utf-8")
+        set(item) == {"path"} and (upgraded / item["path"]).is_file()
         for item in replay["result"]["supportFiles"]
     )
 

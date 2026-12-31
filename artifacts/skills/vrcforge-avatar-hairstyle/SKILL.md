@@ -1,14 +1,11 @@
 ---
 name: vrcforge-avatar-hairstyle
 title: VRChat 发型切换
-description: Create or maintain one VRChat hairstyle switch by preserving existing Avatar parameters, menu paths and animation timing, or proposing a default selector design for new work.
+description: 制作或诊断 VRChat 发型切换、发束叠戴、头发跟随及默认发型恢复。整头移植或全身衣柜不属于单独换发。
 permission-mode: approval_required
 risk-level: high
 entrypoint-tool: vrcforge_list_avatars
-allowed-tools:
-  - vrcforge_list_directory
-  - vrcforge_find_files
-  - vrcforge_read_text_file
+recommended-tools:
   - vrcforge_list_avatars
   - vrcforge_read_avatar_descriptor
   - vrcforge_scan_avatar_controls
@@ -17,46 +14,29 @@ allowed-tools:
   - vrcforge_scan_animation_bindings
   - vrcforge_inspect_skinned_mesh_bone_usage
   - vrcforge_scan_modular_avatar
-  - vrcforge_preview_add_modular_avatar_component
   - vrcforge_add_modular_avatar_component
-  - vrcforge_preview_manage_expression_parameters
-  - vrcforge_manage_expression_parameters
-  - vrcforge_preview_manage_fx_animator
-  - vrcforge_manage_fx_animator
-  - vrcforge_preview_write_animation_curve
-  - vrcforge_write_animation_curve
-  - vrcforge_preview_manage_expression_menu
-  - vrcforge_manage_expression_menu
-  - vrcforge_preview_ensure_expression_parameter
-  - vrcforge_ensure_expression_parameter
-  - vrcforge_preview_ensure_animator_state
-  - vrcforge_ensure_animator_state
-  - vrcforge_preview_ensure_expression_menu_control
-  - vrcforge_ensure_expression_menu_control
-  - vrcforge_run_validation_report
-  - vrcforge_build_test_readiness
+  - vrcforge_start_runtime_observation
 support-files:
-  - workflows/hairstyle.json
   - references/workflow.md
 ---
 
 # VRChat 发型切换
 
-## 目标与红线
-1. **沿用已有结构**：维护已有 Avatar 时，先读现有菜单、参数、FX 和恢复路径，保留原有的参数类型、菜单位置、动画时序与独立/互斥语义；不因选项数量变化自动迁移 Bool/Int（显式授权迁移走 `hair_int_migration`）。
-2. **从零新建时的默认建议**：仅在从零新建互斥发型切换且用户未指定技术结构时，参考 VRC School 的省参数建议（少于 8 个互斥选项可用 Bool，8 个及以上用单组 Int）。这是新建时的项目默认建议，不是平台强制规则，也不是“所有用户已确认”的预设偏好；用户只需要选实际效果（如互斥还是可叠戴），具体参数类型与实现由 Agent 拟定并放进 preview。
-3. **观察边界**：配置读回、对象启用或验证报告通过，都不替代实际视图检查与运行态切换效果。
+## 机制与常见误判
 
-## 什么时候使用 / 不使用
-- **使用**：新增、调整或检查一个独立发型切换。
-- **不使用**：整套服装、独立饰品、跨 Avatar 配件移植、面捕替换或未经单独允许的整组参数迁移。
+- 刚性发件可通过 MA Bone Proxy 锚到 Head。蒙皮发型要看实际权重和绑定姿势，发梢独立链、碰撞体与作者 Prefab 根通常有各自用途。
+- MA Menu Item 与 Object Toggle、VRCFury Toggle 的互斥标签都可表达发型组。现有原生 FX 的选择器和恢复曲线同样有效。
+- 整顶互斥和刘海、侧发、发饰叠戴是不同需求。选项数量本身不足以决定迁移 Bool、Int 或 Float。
+- 旧发型可能分布在多个对象、材质槽或 BlendShape 上。仅关闭顶层同名物体可能保留发片，或同时关闭共用头饰。
+- OFF 状态的空 Motion 是否能复原，取决于 Write Defaults、初始值以及其他层对同一属性的写入。
 
-## 按需研究与能力边界
-- 查阅作者说明或处理贴图时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。
+## 验收标准
 
-## 核心实操
-1. **骨骼与物理保护**：实际绑定是 Head Bone Proxy 时才使用对应 MA 组件原子；保留发型局部骨链、PhysBone、collider 与 prefab 根，不把独立头发骨骼盲目合并进主骨架。
-2. **动画与 OFF Motion**：按现场 Write Defaults、默认头发恢复路径与动画证据判断 OFF 空 Motion 是否有效（有效则保留，确认错误且获批准才修），不强制 `time=0`。
-3. **写后回读**：每笔写入经过当前权限策略、精确 preview 与 checkpoint，写后回读完整 `菜单 → 参数 → FX → 动画 → 发型对象` 链；回滚需单独确认。
+- 目标头像、头部挂点和发件身份清楚。保留原有参数语义、菜单位置、切换时序、默认发型与用户要求保留的独立配件。
+- 实际切换时能辨认每种目标发型和允许的叠戴组合。恢复后没有多出旧发、意外秃发、残留变形或错误材质。
+- 需要跟随验收时，能看清发际、后脑和长发接触区的真实动作支持结论。没有脱离、重复跟随、明显穿插或意外丢失的物理链。
+- 保存、构建和运行观察分别注明。受遮挡区域与没有覆盖的动作仍属未验证，试调状态有复位依据。
 
-详细步骤见 [操作说明](references/workflow.md) 和 [工作流契约](workflows/hairstyle.json)。
+## 按需参考
+
+- [头部挂点、发梢物理与恢复](references/workflow.md) 适用于漂发、残影和切回失败。

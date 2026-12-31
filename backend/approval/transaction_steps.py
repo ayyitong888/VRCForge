@@ -59,7 +59,7 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
             raise _write_rejection(NAME, "The write group no longer matches its bound project or steps.", 409)
         if not config.auto_checkpoints_enabled:
             raise _write_rejection(NAME, "A batch transaction requires a checkpoint. No write was started.", 409)
-        if (tool_block_reason(context.get("skillPolicy"), NAME)
+        if (tool_block_reason(context.get("skillPolicy"), NAME, is_write=True)
                 or (allowed and not allowed(NAME, context.get("sessionId")))):
             raise _write_rejection(NAME, "Transaction writer outside active tool scope.", 403)
     steps = []
@@ -67,8 +67,8 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
     operations = ((row["tool"], row["arguments"]) for row in rows) if composed else policies(rows)
     for index, (name, values) in enumerate(operations):
         step_id = rows[index].get("id", index)
-        if not external and (tool_block_reason(context.get("skillPolicy"), name)
-                             or (allowed and not allowed(name, context.get("sessionId")))):
+        if (tool_block_reason(context.get("skillPolicy"), name, is_write=True)
+                or (not external and allowed and not allowed(name, context.get("sessionId")))):
             raise _write_rejection(name, f"{step_id}.tool: Transaction step outside active tool scope: {name}", 403)
         handler = ports.state.write_handlers.get(name)
         if not handler or not ports.write_handler_visible(handler, config) or (

@@ -8,7 +8,6 @@ import secrets
 import sys
 import tempfile
 import urllib.error
-import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -19,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from dashboard_foundation import read_vrcforge_version
 from backend.skills.catalog import RUNTIME_SKILL_SUPPORT_MAX_FILES, parse_skill_markdown
 from skill_packages import SigningKeyPair, SkillPackageService
 from skill_signing_key_migration import SkillSigningKeyMigrationService
@@ -48,8 +48,8 @@ PACKAGES = (
     ("com.vrcforge.skills.avatar_animation", ROOT / "artifacts" / "skills" / "vrcforge-avatar-animation", "vrcforge-avatar-animation-official.vsk"),
     ("com.vrcforge.skills.avatar_breast_physics_audit", ROOT / "artifacts" / "skills" / "vrcforge-avatar-breast-physics-audit", "vrcforge-avatar-breast-physics-audit-official.vsk"),
     ("com.vrcforge.skills.avatar_audit", ROOT / "artifacts" / "skills" / "vrcforge-avatar-audit", "vrcforge-avatar-audit-official.vsk"),
+    ("community.vrcforge-avatar-slime", ROOT / "artifacts" / "skills" / "vrcforge-avatar-slime", "vrcforge-avatar-slime-official.vsk"),
 )
-LEGACY_PACKAGE_ID = "community.personal.avatar-authoring-workflow"
 PACKAGE_TITLES = {
     "com.vrcforge.workflows.avatar_head_transplant": "VRChat 换头",
     "com.vrcforge.workflows.avatar_part_transplant": "VRChat 配件移植",
@@ -60,74 +60,53 @@ PACKAGE_TITLES = {
     "com.vrcforge.skills.avatar_animation": "VRChat 动画与体型补偿",
     "com.vrcforge.skills.avatar_breast_physics_audit": "VRChat 胸部动态骨骼检查",
     "com.vrcforge.skills.avatar_audit": "VRChat Avatar 检查与验收",
+    "community.vrcforge-avatar-slime": "半透明 Slime Avatar 制作",
 }
 
 
 def signer() -> SigningKeyPair:
-    if PRIVATE_KEY_PATH.is_file():
-        private_pem = PRIVATE_KEY_PATH.read_bytes()
-        private = serialization.load_pem_private_key(private_pem, password=None)
-        if not isinstance(private, Ed25519PrivateKey):
-            raise TypeError("The existing official signing key is not Ed25519.")
-        public = private.public_key().public_bytes(
-            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    if not PRIVATE_KEY_PATH.is_file():
+        raise FileNotFoundError(
+            "The existing official Skill signing key is required. No replacement key is generated."
         )
-        pair = SigningKeyPair(private_pem, public, hashlib.sha256(public).hexdigest())
-        if not PUBLIC_KEY_PATH.is_file():
-            SkillPackageService.save_signing_keypair(pair, PRIVATE_KEY_PATH, PUBLIC_KEY_PATH)
-        return pair
-
-    pair = SkillPackageService.generate_signing_keypair()
-    SkillPackageService.save_signing_keypair(pair, PRIVATE_KEY_PATH, PUBLIC_KEY_PATH)
-    return pair
+    private_pem = PRIVATE_KEY_PATH.read_bytes()
+    private = serialization.load_pem_private_key(private_pem, password=None)
+    if not isinstance(private, Ed25519PrivateKey):
+        raise TypeError("The existing official signing key is not Ed25519.")
+    public = private.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    return SigningKeyPair(private_pem, public, hashlib.sha256(public).hexdigest())
 
 
 def prepare() -> dict[str, object]:
     pair = signer()
     package_root = ARTIFACT_ROOT / "packages"
     package_root.mkdir(parents=True, exist_ok=True)
-    service = SkillPackageService(ARTIFACT_ROOT / "signing-build-store", vrcforge_version="1.7.10")
+    service = SkillPackageService(
+        ARTIFACT_ROOT / "signing-build-store", vrcforge_version=read_vrcforge_version()
+    )
     packages: list[dict[str, object]] = []
     for package_id, source, filename in PACKAGES:
         source_manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
         service.validate_manifest(source_manifest, package_root=source)
-        workflow_relative = str(source_manifest.get("entrypoints", {}).get("workflow") or "")
         skill = parse_skill_markdown(source / "SKILL.md")
         support_files = skill.get("supportFiles", [])
+        declared_support = {
+            relative for key, relative in source_manifest.get("entrypoints", {}).items() if key != "skill"
+        }
         if (
             source_manifest.get("execution") != "agentic"
             or source_manifest.get("name") != PACKAGE_TITLES[package_id]
             or skill.get("title") != PACKAGE_TITLES[package_id]
-            or not workflow_relative
-            or workflow_relative not in support_files
+            or declared_support != set(support_files)
             or len(support_files) > RUNTIME_SKILL_SUPPORT_MAX_FILES
             or "executionPlan" in source_manifest.get("entrypoints", {})
         ):
             raise RuntimeError(f"Agentic official Skill source verification failed: {package_id}")
-        source_workflow_bytes = (source / workflow_relative).read_bytes()
-        source_workflow = json.loads(source_workflow_bytes)
-        write_steps = [step for step in source_workflow.get("steps", []) if step.get("writes") is True]
-        read_only = skill.get("permissionMode") == "read_only"
-        if (
-            source_workflow.get("schema") != "vrcforge.skill-package.workflow.v1"
-            or not source_workflow.get("steps")
-            or not all(
-                step.get("tool") in (skill.get("recommendedTools") or skill.get("allowedTools", []))
-                for step in source_workflow["steps"]
-            )
-            or (read_only and bool(write_steps))
-            or (not read_only and not write_steps)
-            or any(step.get("runtimeApprovalRequired") is not True for step in write_steps)
-            or (not read_only and source_workflow.get("approval", {}).get("required") is not True)
-            or (not read_only and source_workflow.get("checkpoint", {}).get("required") is not True)
-            or (
-                not read_only
-                and source_workflow.get("rollback", {}).get("requiresSeparateApproval") is not True
-            )
-        ):
-            raise RuntimeError(f"Agentic official Skill workflow is unsafe: {package_id}")
         output = package_root / filename
-        exported = service.export_release(source, output, PRIVATE_KEY_PATH)
+        # The release exporter enforces the manifest and Skill permission contract.
+        service.export_release(source, output, pair.private_key_pem)
         preview = service.inspect_package(output)
         if (
             preview.manifest["id"] != package_id
@@ -139,14 +118,13 @@ def prepare() -> dict[str, object]:
         ):
             raise RuntimeError(f"Signed package verification failed: {package_id}")
         with zipfile.ZipFile(output, "r") as archive:
-            signed_workflow_bytes = archive.read(workflow_relative)
-            lock = json.loads(archive.read("skill.lock.json"))
-        workflow_sha256 = hashlib.sha256(signed_workflow_bytes).hexdigest()
-        if (
-            signed_workflow_bytes != source_workflow_bytes
-            or lock.get("files", {}).get(workflow_relative) != workflow_sha256
-        ):
-            raise RuntimeError(f"Signed community-workflow lock verification failed: {package_id}")
+            archive_names = set(archive.namelist())
+            if any(name.startswith("workflows/") for name in archive_names):
+                raise RuntimeError(f"Agentic Skill package retained a serial workflow: {package_id}")
+            # inspect_package has verified every locked file and the signature.
+            for relative in source_manifest["entrypoints"].values():
+                if archive.read(relative) != (source / relative).read_bytes():
+                    raise RuntimeError(f"Signed Skill content readback failed: {package_id}:{relative}")
         packages.append(
             {
                 "id": package_id,
@@ -156,10 +134,8 @@ def prepare() -> dict[str, object]:
                 "sha256": preview.package_sha256,
                 "signerFingerprint": pair.fingerprint,
                 "execution": "agentic",
-                "workflowSha256": workflow_sha256,
-                "workflowStepCount": len(source_workflow["steps"]),
                 "supportFileCount": len(support_files),
-                "readOnly": read_only,
+                "readOnly": skill.get("permissionMode") == "read_only",
             }
         )
     return {
@@ -195,7 +171,7 @@ def request(method: str, path: str, payload: dict[str, object] | None = None) ->
 
 def install() -> dict[str, object]:
     pair = signer()
-    service = SkillPackageService(STORE, vrcforge_version="1.7.10")
+    service = SkillPackageService(STORE, vrcforge_version=read_vrcforge_version())
     service.designate_official_signer(
         pair.fingerprint,
         reason="Explicitly designated by the VRCForge project developer",
@@ -205,34 +181,13 @@ def install() -> dict[str, object]:
         str(item["id"]): item
         for item in request("GET", "/api/app/skill-packages").get("installed", [])
     }
-    reports: list[dict[str, object]] = []
     for package_id, _source, filename in PACKAGES:
         output = ARTIFACT_ROOT / "packages" / filename
-        if package_id in existing:
-            request(
-                "DELETE",
-                "/api/app/skill-packages/" + urllib.parse.quote(package_id, safe=""),
-                {"removeProjectedSkill": True},
-            )
         result = request(
             "POST", "/api/app/skill-packages/import", {"packagePath": str(output)}
         )
         if not result.get("ok"):
             raise RuntimeError(f"Package import failed: {package_id}")
-        request(
-            "PUT",
-            "/api/app/skill-packages/" + urllib.parse.quote(package_id, safe=""),
-            {"enabled": True, "syncProjectedSkill": True},
-        )
-        reports.append({"id": package_id, "path": str(output), "enabled": True})
-    if LEGACY_PACKAGE_ID in existing:
-        removed = request(
-            "DELETE",
-            "/api/app/skill-packages/" + urllib.parse.quote(LEGACY_PACKAGE_ID, safe=""),
-            {"removeProjectedSkill": True},
-        )
-        if not removed.get("ok"):
-            raise RuntimeError("Legacy whole-avatar Skill could not be removed safely.")
     installed = request("GET", "/api/app/skill-packages")
     selected = [
         item
@@ -241,17 +196,22 @@ def install() -> dict[str, object]:
     ]
     if len(selected) != len(PACKAGES):
         raise RuntimeError("One or more official workflow packages were not installed.")
-    if any(item.get("id") == LEGACY_PACKAGE_ID for item in installed.get("installed", [])):
-        raise RuntimeError("The legacy whole-avatar Skill is still installed.")
+    expected_versions = {
+        package_id: str(json.loads((source / "manifest.json").read_text(encoding="utf-8"))["version"])
+        for package_id, source, _filename in PACKAGES
+    }
     for entry in selected:
+        package_id = str(entry.get("id") or "")
+        previously_enabled = bool(existing.get(package_id, {}).get("enabled", entry.get("enabled")))
+        expected_enabled = previously_enabled and not bool(entry.get("safe_mode_disabled"))
         if (
             entry.get("official") is not True
-            or entry.get("name") != PACKAGE_TITLES[str(entry.get("id"))]
+            or entry.get("name") != PACKAGE_TITLES[package_id]
             or entry.get("officialPublisher") != "VRCForge"
             or entry.get("signature_status") != "signed"
             or entry.get("signer_fingerprint") != pair.fingerprint
-            or entry.get("version") != "1.0.1"
-            or entry.get("enabled") is not True
+            or entry.get("version") != expected_versions[package_id]
+            or entry.get("enabled") is not expected_enabled
             or (entry.get("execution") or entry.get("executionMode")) != "agentic"
             or entry.get("runtimeEnforced") is True
         ):
@@ -266,7 +226,6 @@ def install() -> dict[str, object]:
         if (
             not skill
             or skill.get("available") is not True
-            or skill.get("enabled") is not True
             or len(skill.get("supportFiles") or []) > RUNTIME_SKILL_SUPPORT_MAX_FILES
         ):
             raise RuntimeError(f"Official Skill runtime projection is unavailable: {package_id}")
@@ -289,7 +248,7 @@ def install() -> dict[str, object]:
         ):
             raise RuntimeError("Encrypted official signing-key backup verification failed.")
         destination_service = SkillPackageService(
-            Path(temp_root) / "destination-store", vrcforge_version="1.7.10"
+            Path(temp_root) / "destination-store", vrcforge_version=read_vrcforge_version()
         )
         migrated = SkillSigningKeyMigrationService(
             destination_service, Path(temp_root) / "destination-signing"

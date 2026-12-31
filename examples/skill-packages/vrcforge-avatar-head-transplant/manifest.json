@@ -5,7 +5,7 @@
   "version": "1.0.12",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "Approval-gated head transplant workflow with separate face-tracked and gesture-only branches.",
+  "description": "把一个 VRChat 头像的头部移植到另一身体，保留手势或面捕并验证接缝与动态兼容。普通面捕安装、局部捏脸或单独挂件不适用。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
@@ -18,7 +18,11 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/avatar-head-transplant.json",
     "guide": "references/workflow.md"
+  },
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
   }
 }

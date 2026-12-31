@@ -1,79 +1,43 @@
 ---
 name: vrcforge-avatar-part-transplant
 title: VRChat 配件移植
-description: Copy one bounded hair, ear, tail, accessory, mesh, or supporting branch from a source VRChat avatar into a target avatar; use when dependencies and attachment motion must be preserved, not for whole-avatar copying or donor deletion.
+description: 跨 VRChat 头像移植耳朵、尾巴、刚性配件或带权重部件，定位挂点、摆动与贴合异常。完整换头或只修改菜单不适用。
 permission-mode: approval_required
 risk-level: high
-allowed-tools:
-  - vrcforge_list_directory
-  - vrcforge_find_files
-  - vrcforge_read_text_file
+recommended-tools:
   - vrcforge_list_avatars
   - vrcforge_read_avatar_descriptor
   - vrcforge_get_gameobject
-  - vrcforge_get_property
   - vrcforge_scan_inbound_reference_closure
   - vrcforge_inspect_skinned_mesh_bone_usage
-  - vrcforge_inspect_skinned_mesh_deformation
   - vrcforge_scan_animation_bindings
-  - vrcforge_scan_avatar_controls
-  - vrcforge_scan_parameters
-  - vrcforge_scan_fx_animator
-  - vrcforge_preview_scene_object_duplicate
-  - vrcforge_duplicate_scene_object
-  - vrcforge_reparent_gameobject
-  - vrcforge_set_property
-  - vrcforge_set_gameobject_active
-  - vrcforge_preview_setup_outfit
-  - vrcforge_setup_outfit
-  - vrcforge_preview_atomic_reference_rename
-  - vrcforge_atomic_reference_rename
-  - vrcforge_preview_add_modular_avatar_component
+  - vrcforge_scan_modular_avatar
   - vrcforge_add_modular_avatar_component
-  - vrcforge_preview_ensure_expression_parameter
-  - vrcforge_preview_ensure_animator_state
-  - vrcforge_preview_ensure_expression_menu_control
-  - vrcforge_ensure_expression_parameter
-  - vrcforge_ensure_animator_state
-  - vrcforge_ensure_expression_menu_control
-  - vrcforge_gesture_manager_enter_play_mode
-  - vrcforge_gesture_manager_set_parameter
-  - vrcforge_capture_status
-  - vrcforge_capture_screenshot
-  - vrcforge_build_test_readiness
-  - vrcforge_build_test_avatar
+  - vrcforge_capture_multi_screenshot
+  - vrcforge_start_runtime_observation
+  - vrcforge_get_runtime_observation
 support-files:
-  - workflows/avatar-part-transplant.json
   - references/workflow.md
 ---
 
 # VRChat 配件移植
 
-## 目标与红线
-1. **授权与默认路线**：仅操作用户合法拥有且许可改作的源模型。默认全程在 Unity 内完成（复制准确分支 → 挂载定位 → 闭合引用 → Play 态验证）；Blender、MochiFitter 或 Module Creator 仅在证实有网格形状、异体权重或导出需求时才作为外部后备。VRCForge 无 Module Creator 导出原子，若确实需要，返回 `capabilityGap=true`、`ready=false` 及 `failureCause=module_creator_export_atom_unavailable`。
-2. **版本与隔离**：需要 VRCForge 1.7.9+（底部视角与因果契约，低于则返回 `ready=false`）。先复制到未启用的目标暂存分支，核对闭环通过后再启用；绝不修改或删除来源模型，也**绝不缩放目标身体或骨架**，不复制来源 Avatar Descriptor、Pipeline Manager 或全身 Animator。
-3. **时间盒与观察边界**：单步超过 20 分钟仍无可见候选时停下截图问方向。权重归零、对象启用（`activeSelf=true`）、Renderer 存在、静态读回或 Build 成功，都不等于视觉外观完整或运行态正常（本配置是 VRCForge 项目验收标准，not a VRChat or Unity standard）。
+## 机制与常见误判
 
-## 观察、验收时机与按需研究
-- 根据挂载部位与遮挡补拍能看清边界的角度；底部遮挡时使用真实 Bottom 视角。取景、验收和提问时机见[公共约定](references/common-avatar-rules.md#观察验收与提问时机)。
-- 查阅作者说明或处理贴图时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。
+- 刚性部件只需要正确挂点与偏移，可直接挂骨或使用 MA Bone Proxy。眼镜、武器和发卡的外观名称无法确定它们是否真的没有蒙皮。
+- 猫耳、尾巴等独立摇摆链通常需要完整根到梢骨骼。外层容器可处理位置与统一缩放，链内应保留作者静息姿势与物理关系。
+- 兼容的蒙皮件可用 MA Setup Outfit 配置 Merge Armature 或用 VRCFury Armature Link。异体件若权重、比例或绑定姿势不相容，单纯重命名骨骼不能完成适配。
+- 局部开关可用 MA Menu Item 与 Object Toggle、VRCFury Toggle，或沿用原生 FX。移动对象会改变动画路径和约束来源。
+- Collider、Root Transform、Probe Anchor、Contact 和约束源可能仍指向来源头像，静息时不一定能看出问题。
 
-## 先分型，再选路线
-写入前先根据实际蒙皮、骨链与引用盘点分清以下五类之一，**严禁张冠李戴**：
-1. **`rigid`（刚性配件：眼镜/耳环/发卡/武器/刚性翼）**：无来源身体蒙皮。直接挂载到精确目标骨或添加 `MA Bone Proxy`（用户已手调好位置时用 `As child keep world pose`），微调局部 TRS；**Never run Setup Outfit or Merge Armature**。不做权重转移或矩阵分析。
-2. **`independent_skeleton_physbone`（独立摇摆骨链：猫耳/尾巴等）**：连同完整根到梢摇摆链移动。分设 `installContainer`（负责统一大小缩放与位置；猫耳硬性用 `MA Bone Proxy` `target=Head` 或直接挂到目标 `Head`，尾巴挂 `Hips`）和 `swayChainRoot`（及所有子骨保持 Rest local scale `(1,1,1)`）。闭合 PhysBone Root Transform、全部消耗的 Collider、Probe Anchor、Constraint Source、Contact 及所有外部引用（零来源引用），闭合非零权重骨骼；**不要跨骨架重映射局部摇摆骨**，也**Never run Setup Outfit or Merge Armature**。
-3. **`same_skeleton_smr` / `foreign_skeleton_smr`（兼容/异体服装或贴身加权件）**：只有这两类适用加权 SMR（`bones`、`rootBone`、`bindposes`、非零权重索引与混合链闭合）检查；`nullBoneCount` 仅作信息项不阻断。兼容服装放进目标下跑 `MA Setup Outfit` 并使用作者文档身体 BlendShape；异体服装有双向 profile 时优先外部 MochiFitter，否则外部 Blender 缩放对位并转权重后再回 Unity 跑 Setup Outfit；禁止 Unity C# 权重转移或顶点对齐脚本。
-4. **`animator_menu`（可选开关）**：在挂载完成之后，再按需补全 Parameter、Animator State 与 Menu 闭环。
+## 验收标准
 
-## 按路线收敛的验收与可选诊断
-- **必需验收按路线收敛**：
-  - `rigid`：验证实际附着角度（至少 2 个有效视角）、局部 TRS 读回，以及仅在该部位确有移动时核对相关动作；**不扩成五视角、全身动作或身体/面捕极限测试**。
-  - `same_skeleton_smr` / `foreign_skeleton_smr`：验证加权贴合变形、相关姿势及对应四视角。
-  - `independent_skeleton_physbone`：验证 Rest/AFK 根部贴合、自然摆动不冻结不穿模与全引用闭合；猫耳另需无遮挡正/背/左/右及底部近根视角核对 Rest/AFK/head-down/左右转头（1–2 m 正常视距）。
-  - **局部返工收敛**：返工或恢复只复查本次改动与受影响部位和动作，不机械重跑无关全身极限测试。
-- **可选诊断（不计入必需验收）**：`vrcforge_inspect_skinned_mesh_deformation`（含猫耳/尾巴有限顶点、Rest/world AABB 与 skin-matrix 指标）、PhysBone A/B 隔离和矩阵/bindpose 分析默认不执行；仅在遇真实疑难且获另行明确授权时用于诊断，绝不作为视觉验收通过/失败依据。
+- 来源原件保持不变。目标实例、附着位置、方向和尺寸符合要求。活动网格用到的骨骼、根骨、动画和物理引用均有归属，不依赖来源场景对象。
+- 刚性件的真实运动能证明挂点正确。蒙皮件在相关关节活动时无脱离、异常拉伸或重复跟随。独立链在静息与摆动时根部贴合，末端可动且无意外穿插。
+- 真实稳定无遮挡的画面能辨清接缝和根部下沿。清晰斜下视角可证明实际可见部分，集中观测可以覆盖多个状态。遮挡、开缝或只用静态照证明动态效果均不得通过。
+- 原有身体与控制保持可用。涉及开关时，切换和切回均符合目标。临时参数、显隐及测试状态未复位不得通过。
+- 对工具无法处理的异体重新蒙皮或未能验证的动态区域，明确缺口与影响，保留其他已验证结论。
 
-## 监督写入与因果契约
-- 每步保留独立的 `step`、`tool`、嵌套 `result`、`success`、`status`、`ready`、`error`、`failureCause`、`rootCause`、`causeChain`、`failedStep`、`diagnostics`（内外入口一致），首错即停不降级报错；commit 未知时先读回不重放；回滚需另行批准。
+## 按需参考
 
-详细操作清单见 [操作说明](references/workflow.md) 和 [工作流契约](workflows/avatar-part-transplant.json)。
+- [挂点、独立链与加权网格](references/workflow.md) 适用于部件错位、根部脱离或摆动失效。

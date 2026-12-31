@@ -227,7 +227,7 @@ def test_core_members_in_wrong_leaf_remain_callable_without_loading():
         scope.allowed.reset(token)
 
 
-def test_core_owner_guidance_respects_current_skill_and_unknown_turn():
+def test_core_owner_guidance_uses_recommendations_and_preserves_explicit_deny():
     block = "project_environment/files"
     names = ["find_files", "list_directory", "read_text_file", ITEMS]
     loop = AgentTaskLoop("Find files", session_id="skill-core", turn_id="turn")
@@ -237,8 +237,10 @@ def test_core_owner_guidance_respects_current_skill_and_unknown_turn():
                                disallowed_tools=["vrcforge_list_directory"])
     with _model_turn(loop, ("core", HIERARCHY)) as available:
         result = _load(loop.session_id, block, names)
-    assert result["alreadyAvailableTools"] == [name for name in names if name in available] == ["find_files", ITEMS]
-    assert result["unavailableTools"] == ["list_directory", "read_text_file"]
+    assert result["alreadyAvailableTools"] == [name for name in names if name in available] == [
+        "find_files", "read_text_file", ITEMS,
+    ]
+    assert result["unavailableTools"] == ["list_directory"]
 
     outside = _load("", block, ["find_files"])
     assert outside["expectedBlock"] == "core"

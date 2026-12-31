@@ -121,6 +121,7 @@ def _write_package_source(
     entrypoints: dict[str, str] | None = None,
     support_files: tuple[str, ...] = ("workflows/workflow.json",),
     permissions: tuple[str, ...] = ("read_project",),
+    permission_mode: str = "read_only",
 ) -> Path:
     source = root / "source"
     source.mkdir(parents=True)
@@ -139,6 +140,12 @@ def _write_package_source(
         "permissions": list(permissions),
         "entrypoints": package_entrypoints,
     }
+    if permission_mode == "approval_required":
+        manifest["safety"] = {
+            "runtimeApprovalRequired": True,
+            "checkpointRequired": True,
+            "rollbackRequiresSeparateApproval": True,
+        }
     (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     support_lines = ["support-files:", *(f"  - {relative}" for relative in support_files)] if support_files else []
     (source / "SKILL.md").write_text(
@@ -147,8 +154,8 @@ def _write_package_source(
                 "---",
                 f"name: {skill_name}",
                 "title: Projection Transaction Fixture",
-                "permission-mode: read_only",
-                "risk-level: low",
+                f"permission-mode: {permission_mode}",
+                "risk-level: low" if permission_mode == "read_only" else "risk-level: high",
                 "allowed-tools:",
                 "  - vrcforge_health",
                 "entrypoint-tool: vrcforge_health",
@@ -576,6 +583,7 @@ def test_safe_mode_projection_failure_restores_all_registry_and_projection_state
             package_id=package_id,
             skill_name=skill_name,
             permissions=("execute_shell",),
+            permission_mode="approval_required",
         )
         package = service.export_release(
             source,

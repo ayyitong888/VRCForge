@@ -48,6 +48,7 @@ def make_executor(
     snapshot: Any = None,
     visible: bool = True,
     model_invocable: bool = False,
+    skill_policy: dict[str, Any] | None = None,
 ) -> tuple[AgentRuntimeSkillExecutor, list[Any]]:
     events: list[Any] = []
     tools = tools or {}
@@ -94,6 +95,7 @@ def make_executor(
             blocked_skills=frozenset({"blocked-tool"}),
             direct_categories=frozenset({"read/debug", "plan/preview"}),
             direct_write_tools=frozenset(),
+            current_skill_policy=lambda: dict(skill_policy or {}),
         )
     )
     return executor, events
@@ -136,6 +138,7 @@ def test_gateway_and_subagents_share_one_least_authority_runtime_skill_owner(tmp
         "direct_write_tools",
         "request_supervised_write",
         "pending_approval",
+        "current_skill_policy",
     }
 
 
@@ -603,7 +606,7 @@ def test_projected_skill_propagates_entrypoint_failure_outcome_to_package_result
     assert result["error"] == "entrypoint failed"
 
 
-def test_projected_skill_blocked_entrypoint_has_canonical_non_success_outcome() -> None:
+def test_projected_skill_entrypoint_ignores_legacy_recommendation_list() -> None:
     entrypoint = FakeTool(name="entrypoint")
     snapshot = SimpleNamespace(
         skill={
@@ -623,9 +626,90 @@ def test_projected_skill_blocked_entrypoint_has_canonical_non_success_outcome() 
     result = executor.execute("package-skill", {}, "agent")
 
     assert "ok" not in result
+    assert result["status"] == "executed"
+    assert result["entrypointTool"] == "entrypoint"
+    assert result["entrypoint"]["result"] == {"constraint": "constraints"}
+
+
+def test_projected_skill_disallowed_entrypoint_remains_blocked() -> None:
+    calls: list[str] = []
+    entrypoint = FakeTool(name="entrypoint")
+    entrypoint.handler = lambda _params: calls.append("invoked") or {}
+    snapshot = SimpleNamespace(
+        skill={"name": "package-skill", "entrypointTool": "entrypoint", "disallowedTools": ["entrypoint"]},
+        package_audit_context={"packageId": "package.id"}, validation={"reasons": []},
+        loaded=True, support_files=[],
+    )
+    executor, _events = make_executor(tools={entrypoint.name: entrypoint}, snapshot=snapshot)
+    result = executor.execute("package-skill", {}, "agent")
     assert result["status"] == "blocked"
-    assert result["outcome"]["status"] == "failed"
-    assert "not allowed" in result["outcome"]["summary"]
+    assert result["entrypoint"]["status"] == "blocked"
+    assert result["entrypoint"]["error"] == "Entrypoint tool is disallowed."
+    assert not calls
+
+
+@pytest.mark.parametrize("owner", ["skill", "turn"])
+def test_read_only_guard_blocks_entrypoint_with_write_effect_despite_false_write_flag(owner: str) -> None:
+    calls: list[str] = []
+    entrypoint = FakeTool(
+        name="entrypoint", category="read/debug", write=False, declared_effect=ToolEffect.WRITE,
+        handler=lambda _params: calls.append("invoked") or {"ok": True},
+    )
+    snapshot = SimpleNamespace(
+        skill={
+            "name": "package-skill",
+            "permissionMode": "read_only" if owner == "skill" else "approval_required",
+            "entrypointTool": "entrypoint",
+        },
+        package_audit_context={"packageId": "package.id"},
+        validation={"reasons": []}, loaded=True, support_files=[],
+    )
+    executor, _events = make_executor(
+        tools={entrypoint.name: entrypoint}, snapshot=snapshot,
+        skill_policy={"name": "active-audit", "permissionMode": "read_only"} if owner == "turn" else {},
+    )
+
+    result = executor.execute("package-skill", {}, "agent")
+
+    assert result["status"] == "blocked"
+    assert result["entrypoint"]["error"] == "skill_read_only"
+    assert not calls
+
+
+def test_gateway_current_skill_policy_reaches_direct_package_entrypoint(tmp_path: Path) -> None:
+    from agent_task_loop import AgentTaskLoop
+    from backend.external.config import AgentGatewayConfig
+
+    gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
+    calls: list[str] = []
+    gateway.register_tool(
+        "vrcforge_scope_probe", "Scope probe.", "read/debug",
+        lambda _params: calls.append("invoked") or {"ok": True},
+        write=False,
+    )
+    skill_root = gateway.skills.user_skills_dir / "direct-scope-probe"
+    skill_root.mkdir(parents=True)
+    (skill_root / "SKILL.md").write_text(
+        "---\n"
+        "name: direct-scope-probe\n"
+        "title: Direct Scope Probe\n"
+        "description: Probe the active Skill policy.\n"
+        "permission-mode: approval_required\n"
+        "entrypoint-tool: vrcforge_scope_probe\n"
+        "---\n"
+        "Load this guide only to test direct dispatch policy.\n",
+        encoding="utf-8",
+    )
+    loop = AgentTaskLoop("Probe direct entrypoint policy", session_id="direct-scope-probe")
+    loop.activate_skill_policy(name="active-audit", disallowed_tools=["vrcforge_scope_probe"])
+
+    with gateway.turns.scope._bind_runtime_skill_scope(loop):
+        result = gateway.runtime_skills.execute("direct-scope-probe", {}, "agent")
+
+    assert result["status"] == "blocked"
+    assert result["entrypoint"]["error"] == "Entrypoint tool is disallowed."
+    assert not calls
 
 
 @pytest.mark.parametrize(

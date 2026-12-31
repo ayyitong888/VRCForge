@@ -109,8 +109,8 @@ def test_recommendations_use_the_live_public_operations_and_never_grant_authorit
     result = planner.projection.observe_result(step, project_context_active=True)
     expected = ["edit_clip", *(["write"] if layer == "execution" else []), "descriptor"]
     assert result["skillReadLoads"] == [{"tool": "load_internal_tool_block", "arguments": {"tools": expected}}]
-    assert not result["installedSkillRead"]["allowedTools"]
-    assert "recommendedTools" not in result["installedSkillRead"]
+    assert "allowedTools" not in result["installedSkillRead"]
+    assert result["installedSkillRead"]["recommendedTools"] == step["result"]["recommendedTools"]
     restricted = planner.projection.observe_result(
         step, project_context_active=True, admitted_tool_names={"load_internal_tool_block", "descriptor"})
     assert "edit_clip" not in restricted["skillReadLoads"][0]["arguments"]["tools"]
@@ -118,7 +118,9 @@ def test_recommendations_use_the_live_public_operations_and_never_grant_authorit
         step, project_context_active=True, admitted_tool_names={"descriptor"})
     step["result"].update(allowedTools=["vrcforge_descriptor", "write"], disallowedTools=["write"])
     limited = planner.projection.observe_result(step, project_context_active=True)
-    assert limited["skillReadLoads"][0]["arguments"]["tools"] == ["descriptor"]
+    # A legacy recommendation cannot suppress the clip operation. The explicit
+    # denial still removes "write" even when the execution catalog contains it.
+    assert limited["skillReadLoads"][0]["arguments"]["tools"] == ["edit_clip", "descriptor"]
 
 
 @pytest.mark.parametrize("active", [True, False])

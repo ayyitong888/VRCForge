@@ -4,7 +4,7 @@
   "skill_name": "outfit-naming-helper",
   "version": "1.1.0",
   "author": "VRCForge Examples",
-  "description": "Approval-gated outfit naming example using the existing atomic reference-migration channel.",
+  "description": "Rename a specific outfit object or parameter with its references intact. Excludes broad cleanup, asset-file renames and changes without an identified target.",
   "min_vrcforge_version": "1.4.0",
   "permissions": [
     "read_project",
@@ -13,6 +13,12 @@
   ],
   "entrypoints": {
     "skill": "SKILL.md",
-    "workflow": "workflows/outfit-naming-helper.json"
+    "guide": "references/guide.md"
+  },
+  "execution": "agentic",
+  "safety": {
+    "runtimeApprovalRequired": true,
+    "checkpointRequired": true,
+    "rollbackRequiresSeparateApproval": true
   }
 }
