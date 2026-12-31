@@ -25,7 +25,7 @@ from tool_discovery_search import QUERY_MAX_CHARS, search_tool_leaves
 DEFAULT_DISCOVERY_TOOLS = frozenset({
     "vrcforge_bridge_preflight", "vrcforge_list_tool_blocks", "vrcforge_load_tool_block",
     "vrcforge_unload_tool_block", "vrcforge_invoke_loaded_read_tool", "vrcforge_invoke_loaded_write_tool",
-    "vrcforge_list_execution_targets",
+    "vrcforge_list_execution_targets", "vrcforge_query_engram",
 })
 HIDDEN_EXTERNAL_TOOLS = {
     "vrcforge_agent_message",

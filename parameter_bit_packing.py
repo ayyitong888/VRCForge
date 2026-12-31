@@ -223,7 +223,6 @@ _ALLOWED_EXCLUSION_REASONS = {
     "float_or_int",
     "puppet",
     "osc_or_unmapped",
-    "face_tracking",
     "not_toggle_only",
     "not_network_synced",
 }

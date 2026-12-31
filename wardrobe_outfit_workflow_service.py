@@ -314,10 +314,10 @@ class WardrobeArtifactReadService:
             "candidateSemantics": {
                 "grouping": "parent_control_value_equals_parameter",
                 "ordering": "unordered_matches_not_playback_sequence",
-                "completeTransitionConditionsIncluded": False,
+                "completeTransitionConditionsIncluded": (payload.get("scanScope") or {}).get("includesTransitionConditions") is True,
                 "clipAssociation": "destination_state_motion_not_transition_duration",
                 "animatorEvidenceScope": {
-                    "fxTransitionCount": "equals_matches_for_this_parameter_in_first_matching_layer",
+                    "fxTransitionCount": "equals_matches_for_this_parameter_across_matching_layers",
                     "fxStateCount": "distinct_resolved_destination_states_of_those_matches",
                     "isWholeLayerInventory": False,
                 },
@@ -1457,12 +1457,6 @@ def finalize_add_modular_avatar_component_verification(
         if read_property is None:
             return failed("Independent Modular Avatar readback cannot verify fields.")
         for property_path, expected in fields.items():
-            if (updating and property_path == "Bindings"
-                    and inspected.get("type") == "nadena.dev.modular_avatar.core.ModularAvatarBlendshapeSync"):
-                retained = source.get("retainedBindings")
-                if not isinstance(retained, list) or not isinstance(expected, list):
-                    return failed("Missing pre-write Blendshape Sync bindings for independent verification.")
-                expected = retained + expected
             max_items = max(50, len(expected)) if isinstance(expected, list) else 50
             field_result = read_field({
                 **request,

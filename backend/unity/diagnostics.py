@@ -41,8 +41,13 @@ def invoke(name, arguments):
     call = invoke_unity_mcp(settings, "vrc_" + name, core_args(arguments), preserve_tool_error=True)
     result = ensure_dict_payload(extract_tool_result_payload(call), name)
     failed = result.get("ok") is False or call.exit_code
-    if failed or (name in {"get_world_observation", "observe_world_batch"} and
-                  (result.get("status") != "completed" or result.get("verified") is not True or result.get("finalPlayMode") is not False)):
+    visual = result.get("visualCoverage") or {}
+    mixed = (name == "get_world_observation" and not call.exit_code and result.get("status") == "partial"
+             and result.get("finalPlayMode") is False and result.get("finalScenePath") == arguments["scenePath"]
+             and (result.get("fieldCoverage") or {}).get("verified") is False and visual.get("verified") is True
+             and visual.get("requestedFrames") == len(result.get("frames") or []) > 0)
+    if not mixed and (failed or (name in {"get_world_observation", "observe_world_batch"} and
+                  (result.get("status") != "completed" or result.get("verified") is not True or result.get("finalPlayMode") is not False))):
         frames = result.get("frames")
         if isinstance(frames, list):
             result["capturedCount"] = len(frames)
@@ -61,8 +66,10 @@ def invoke(name, arguments):
             raise ValueError("Wrong observation job.")
         if result.get("status") == "pending":
             return result
-        if result.get("verified") is not True or result.get("finalPlayMode") is not False:
+        if not mixed and (result.get("verified") is not True or result.get("finalPlayMode") is not False):
             return {**result, "ok": False}
+        if visual.get("requestedFrames", 0) and len(result["frames"]) != visual["requestedFrames"]:
+            return {**result, "ok": False, "verified": False, "status": "partial", "error": "Missing camera evidence."}
     frames = result["frames"]
     if name == "capture_views":
         requested = arguments.get("views", [])
@@ -89,14 +96,37 @@ def invoke(name, arguments):
         raise ValueError("Incomplete or reordered camera views.")
     source = core_artifact_root() / "runtime-observations"
     read_png = status_png_reader()
-    result.update(schema="vrcforge.scene_observation.v1", ok=True, status="completed", verified=True,
-                  capturedCount=len(frames), readback={"scenePath": result["scenePath"], "samples": samples})
-    result["frames"] = publish_artifact_copies(result, source, results.DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations", read_png=read_png)
-    result["frames"] = publish_verified_frames(observation.resource_registry, result, source, arguments.get("executionTarget"), read_png=read_png)
+    # Only the image receipt is complete when another part of the observation lacks field evidence.
+    result.update(schema="vrcforge.scene_observation.v1", ok=not mixed, verified=not mixed,
+                  status="partial" if mixed else "completed", capturedCount=len(frames),
+                  readback={"scenePath": result["scenePath"], "samples": samples})
+    images = {**result, "ok": True, "verified": True, "status": "completed"} if mixed else result
+    images["frames"] = publish_artifact_copies(images, source, results.DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations", read_png=read_png)
+    result["frames"] = publish_verified_frames(observation.resource_registry, images, source, arguments.get("executionTarget"), read_png=read_png)
     for frame in result["frames"]:
         for field in ("sourceImagePath", "artifactImagePath", "imagePath"):
             frame.pop(field, None)
     return result
+
+
+def _observed_request(arguments, status):
+    """Bind evidence to the approved steps, objects, fields and cameras."""
+    samples, steps, objects = status["samples"], arguments["steps"], arguments["objects"]
+    if len(samples) != len(steps) or status["capturedCount"] != len(steps) * len(arguments["views"]):
+        return False
+    for index, (sample, step) in enumerate(zip(samples, steps)):
+        states = sample.get("objects") or []
+        if sample.get("sampleIndex") != index or sample.get("action") != step or len(states) != len(objects):
+            return False
+        for state, target in zip(states, objects):
+            if state.get("objectPath") != target["objectPath"]:
+                return False
+            fields, components = target.get("fields"), state.get("behaviours")
+            if fields and (not components or any(
+                    "value" not in (component.get("fields") or {}).get(name, {})
+                    for component in components for name in fields)):
+                return False
+    return True
 
 
 def finalize(arguments, _baseline, initial):
@@ -112,9 +142,9 @@ def finalize(arguments, _baseline, initial):
             with bound_editor_readback(target):
                 status = invoke("get_world_observation", {k: target[k] for k in ("scenePath", "jobId", "projectPath", "executionTarget") if k in target})
             if status.get("status") != "pending":
-                if status.get("verified") and (len(status["samples"]) != len(arguments["steps"])
-                        or status["capturedCount"] != len(arguments["steps"]) * len(arguments["views"])):
-                    raise ValueError("Incomplete approved observation.")
+                if status.get("verified") and not _observed_request(arguments, status):
+                    return {**status, "ok": False, "verified": False, "status": "partial",
+                            "error": "Evidence does not cover the approved observation."}
                 if status.get("status") == "cancelled" and status.get("finalPlayMode") is False:
                     status.update(mutationStarted=True, persistenceState="unknown",
                                   what="ClientSim observation cancelled. The editor returned to Edit mode.")

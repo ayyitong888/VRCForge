@@ -1572,7 +1572,7 @@ def register_agent_gateway_tools() -> None:
         ),
     )
     register_controls.register_observation_tools(
-        AGENT_GATEWAY.register_tool, turns=AGENT_GATEWAY.turns, goals=AGENT_GATEWAY.goal, audit_dir=AGENT_GATEWAY_AUDIT_DIR,
+        AGENT_GATEWAY, client=partial(UnityMcpCoreClient, timeout_seconds=15),
     )
     register_memory_tools(AGENT_GATEWAY, MEMORY_REVIEW.service.reconcile_external_memory_deletions)
     register_controls.register_runtime_controls(

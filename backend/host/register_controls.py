@@ -6,6 +6,8 @@ from agent_question_service import (
     QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION,
 )
 from backend import engram
+from backend.application.projects import registered_project_paths
+from backend.workspace import selection
 from backend.engram.structural_graph import StructuralGraph
 from backend.common.values import ensure_dict
 from backend.tools.contracts import normalize_exposure_layer
@@ -25,12 +27,31 @@ _CHILD_EFFORT = (
 _PROGRESS_CALL = "Session control. Use a separate top-level call_tool. Never put this tool in call_batch.steps. "
 
 
-def register_observation_tools(register_tool, *, turns, goals, audit_dir) -> None:
-    engram.active = StructuralGraph(audit_dir / "engram")
+def register_observation_tools(gateway, *, client) -> None:
+    register_tool = gateway.register_tool
+    turns, goals = gateway.turns, gateway.goal
+    connected = gateway.workspace_guard.connected_unity_projects
+
+    def project_roots():
+        return [*connected(), *registered_project_paths(), selection.selected_project_path_or()]
+
+    def current_project():
+        selected = selection.selected_project_path_or()
+        if selected:
+            return selected
+        live = connected()
+        return live[0] if len(live) == 1 else ""
+
+    engram.active = StructuralGraph(gateway.audit_dir / "engram", authorized=project_roots,
+                                    current=current_project, client=client)
     register_tool(
         "vrcforge_query_engram",
-        "When to use: query observed project structure locally by exact object ID. Modes: summary, drivers_of, "
-        "dependents_of, wd_audit, diff_since (previousResultId = prior asOf). "
+        "When to use: read current project structure by goid, assetPath, scenePath, avatarPath, gameObjectPath, "
+        "parameterName, rendererPath + property, symbol or target. Modes: summary, avatar_map, drivers_of, "
+        "impact_of, dependents_of, wd_audit, diff_since (previousResultId=asOf). Page with nextCursor as cursor. "
+        "refresh=true starts a bound Editor delta pull. discover lists authorized projects. Supply sourceProjects "
+        "for read-only comparison, or mode=index to build/resume saved YAML indexes without launching Unity. "
+        "Use mode=status to list active jobs or inspect a jobId, and stop with jobId to cancel. Offline facts are partial. "
         "When NOT to use: authorize edits or assert current state. Negative example: an unobserved target is not missing.",
         "read/debug", engram.active.query, write=False,
     )

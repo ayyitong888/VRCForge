@@ -23,7 +23,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact active saved scene.")] public string scenePath { get; set; }
             [VRCForgeInput("Exact scene objects with optional fields.")] public JArray objects { get; set; }
             [VRCForgeInput("Finite ordered actions.")] public JArray steps { get; set; }
-            [VRCForgeInput("World-space position/target cameras.")] public JArray views { get; set; }
+            [VRCForgeInput("World-space cameras. Use [] only for named field reads on every object.")] public JArray views { get; set; }
             [VRCForgeInput("App-generated unique observation job.")] public string jobId { get; set; }
         }
 
@@ -92,8 +92,10 @@ namespace VRCForge.Editor
             if (descriptors.Length!=1 || descriptors[0].spawns==null || descriptors[0].spawns.Length==0 || !descriptors[0].spawns[0])
                 return VRCForgeToolResult.RejectedBeforeMutation("clientsim_scene_descriptor","ClientSim requires one active scene descriptor with a first spawn.","world_observation","preflight");
             if (args["objects"] is not JArray objects || objects.Count is <1 or >32 || args["steps"] is not JArray steps ||
-                steps.Count is <1 or >16 || args["views"] is not JArray views || views.Count<1 || views.Count*steps.Count>16 ||
+                steps.Count is <1 or >16 || args["views"] is not JArray views || views.Count*steps.Count>16 ||
                 SessionState.GetString(Key+id,"")!="") throw new ArgumentException("Invalid batch size or reused job.");
+            if (views.Count == 0 && objects.Any(o => o["fields"] is not JArray names || names.Count == 0))
+                throw new ArgumentException("Zero-camera observation requires named fields on every object.");
             foreach (JObject o in objects) DiagnosticViews.Resolve(scene,(string)o["objectPath"]);
             foreach (JObject step in steps) Act(scene,step,false);
             foreach (JObject view in views)
@@ -156,7 +158,21 @@ namespace VRCForge.Editor
             r["finalSceneDirty"]=scene.isDirty;
             if (scene.path!=(string)r["scenePath"]) r["error"]="Original scene was not restored.";
             if (stopped && r["error"]==null) r["error"]="cancelled_by_user";
-            r["verified"]=!EditorApplication.isPlaying && r["error"]==null && ((JArray)r["samples"]).Count==((JArray)job["args"]["steps"]).Count;
+            var args=job["args"];
+            var samples=(JArray)r["samples"];
+            int steps=((JArray)args["steps"]).Count;
+            int expectedImages=steps*((JArray)args["views"]).Count;
+            int captured=((JArray)r["frames"]).Count;
+            bool complete=!EditorApplication.isPlaying && r["error"]==null && samples.Count==steps;
+            bool fieldsRequested=args["objects"].Any(o => o["fields"] is JArray names && names.Count>0);
+            bool fieldsComplete=complete && samples.All(sample => sample.Value<bool>("fieldsVerified"));
+            bool imagesComplete=complete && captured==expectedImages;
+            r["fieldCoverage"]=new JObject { ["requested"]=fieldsRequested,
+                ["verified"]=fieldsRequested ? new JValue(fieldsComplete) : JValue.CreateNull() };
+            r["visualCoverage"]=new JObject { ["requestedFrames"]=expectedImages, ["capturedFrames"]=captured,
+                ["verified"]=expectedImages>0 ? new JValue(imagesComplete) : JValue.CreateNull() };
+            if (complete && !fieldsComplete) r["error"]="Requested Udon field evidence is incomplete.";
+            r["ok"]=r["verified"]=fieldsComplete && imagesComplete;
             r["status"]=(bool)r["verified"]?"completed":stopped?"cancelled":"partial";
             SessionState.SetString(Key+activeId,r.ToString(Formatting.None));
             SessionState.EraseString(Key);
@@ -205,6 +221,7 @@ namespace VRCForge.Editor
                     DiagnosticViews.Capture(Result,view,samples.Count,i++);
                 }
                 samples.Add(new JObject { ["sampleIndex"]=samples.Count, ["action"]=step, ["objects"]=states,
+                    ["fieldsVerified"]=states.All(state => state.Value<bool>("fieldsVerified")),
                     ["frame"]=Time.frameCount, ["playerPosition"]=DiagnosticViews.XYZ(Networking.LocalPlayer.GetPosition()) });
                 due=-1;
                 if (samples.Count==((JArray)args["steps"]).Count) End(null);

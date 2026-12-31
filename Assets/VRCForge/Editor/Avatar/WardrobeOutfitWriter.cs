@@ -160,6 +160,8 @@ namespace VRCForge.Editor
                 var existingValues = new SortedSet<int>();
                 var siblingOnObjects = new HashSet<string>(StringComparer.Ordinal);
                 var existingClips = new HashSet<AnimationClip>();
+                var uneditableExistingStates = new List<object>();
+                var skippedExistingClips = new List<object>();
                 var wdFlags = new List<bool>();
                 foreach (var eq in existingEquals)
                 {
@@ -169,7 +171,12 @@ namespace VRCForge.Editor
                         wdFlags.Add(st.writeDefaultValues);
                         var existingClip = st.motion as AnimationClip;
                         if (existingClip == null)
-                            throw new InvalidOperationException($"Wardrobe state '{st.name}' has no direct clip to restore after switching.");
+                        {
+                            uneditableExistingStates.Add(new { stateName = st.name, eq.value,
+                                reason = st.motion == null ? "empty_state" : "non_clip_motion",
+                                motionType = st.motion?.GetType().Name });
+                            continue;
+                        }
                         existingClips.Add(existingClip);
                         foreach (var on in ReadClipOnObjects(existingClip))
                         {
@@ -315,7 +322,9 @@ namespace VRCForge.Editor
                         restore[path] = target.gameObject.activeSelf;
                     else warnings.Add("No scene baseline for existing binding: " + path);
                 }
-                var existingClipChanges = PlanExistingClipChanges(existingClips, restore);
+                var existingClipChanges = PlanExistingClipChanges(existingClips, restore, skippedExistingClips);
+                if (uneditableExistingStates.Count != 0 || skippedExistingClips.Count != 0)
+                    warnings.Add("Some existing states could not receive missing activation curves. Switching back to those states is unverified.");
                 var checkpointPaths = new List<string> { fxControllerPath, clipPath };
                 checkpointPaths.AddRange(existingClipChanges.Keys);
                 if (addMenuToggle)
@@ -350,6 +359,8 @@ namespace VRCForge.Editor
                     objectGlobalObjectIds,
                     offObjects,
                     existingClipChanges,
+                    uneditableExistingStates,
+                    skippedExistingClips,
                     setObjectsDefaultOff,
                     sceneDefaultActiveByPath,
                     addMenuToggle = addMenuToggle && menuPlan.menu != null,
@@ -453,7 +464,7 @@ namespace VRCForge.Editor
                 var controllerBefore = ExpressionWritePersistence.Capture(fxController);
                 var menuBefore = addMenuToggle && descriptor.expressionsMenu != null
                     ? ExpressionWritePersistence.Capture(descriptor.expressionsMenu) : null;
-                var affectedClips = existingClips.Where(item => existingClipChanges.ContainsKey(AssetDatabase.GetAssetPath(item))).ToArray();
+                var affectedClips = existingClipChanges.Keys.Select(AssetDatabase.LoadAssetAtPath<AnimationClip>).ToArray();
                 var saveScope = new WardrobeAssetSaveScope(new UnityEngine.Object[]
                     { fxController, addMenuToggle ? descriptor.expressionsMenu : null }.Concat(affectedClips).ToArray());
                 var sceneSaveScope = new WardrobeSceneSaveScope(
@@ -645,6 +656,8 @@ namespace VRCForge.Editor
                         objectGlobalObjectIds,
                         offObjects,
                         existingClipChanges,
+                        uneditableExistingStates,
+                        skippedExistingClips,
                         setObjectsDefaultOff,
                         wardrobeDefaultValue,
                         defaultWardrobeStateNames,
@@ -963,7 +976,7 @@ namespace VRCForge.Editor
         }
 
         private static Dictionary<string, Dictionary<string, bool>> PlanExistingClipChanges(
-            IEnumerable<AnimationClip> clips, IReadOnlyDictionary<string, bool> restore)
+            IEnumerable<AnimationClip> clips, IReadOnlyDictionary<string, bool> restore, List<object> skippedExistingClips)
         {
             var changes = new Dictionary<string, Dictionary<string, bool>>(StringComparer.Ordinal);
             foreach (var clip in clips)
@@ -976,7 +989,11 @@ namespace VRCForge.Editor
                 var path = AssetDatabase.GetAssetPath(clip);
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".anim", StringComparison.OrdinalIgnoreCase)
                     || AssetDatabase.LoadAssetAtPath<AnimationClip>(path) != clip)
-                    throw new InvalidOperationException("Switching requires an editable standalone wardrobe animation: " + path);
+                {
+                    skippedExistingClips.Add(new { clipPath = path, clipName = clip.name,
+                        reason = "not_standalone_animation", missingBindings = missing.Keys.ToArray() });
+                    continue;
+                }
                 changes.Add(path, missing);
             }
             return changes;

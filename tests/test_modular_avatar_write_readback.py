@@ -407,25 +407,33 @@ def _sync_inspection() -> dict[str, Any]:
             "gameObjectPath": request["gameObjectPath"], "sceneDirty": True, "references": []}
 
 
-@pytest.mark.parametrize("mutation", [None, "missing", "remap"])
-def test_sync_update_verifies_unrelated_bindings_and_their_remap(mutation):
+@pytest.mark.parametrize("change", ["replace", "clear", "extra", "missing", "remap"])
+def test_sync_update_verifies_only_the_complete_requested_binding_list(change):
     request = dict(_sync_readback_request(), action="update", componentIndex=0,
                    expectedComponentGlobalObjectId="sync")
     old = {"ReferenceMesh": {"referencePath": "Body"}, "Blendshape": "Hat",
            "LocalBlendshape": "Custom", "RemapCurveIsValid": True, "RemapCurve": {"keys": [{"time": 10.0, "value": 90.0}]}}
     receipt = dict(_write_result(), addedComponent=False, updatedComponent=True, componentIndex=0,
-                   componentGlobalObjectId="sync", before={"count": 1}, after={"count": 1},
-                   retainedBindings=[old])
-    retained = [] if mutation == "missing" else [dict(old, RemapCurve={"keys": []}) if mutation else old]
-    observed = retained + request["fields"]["Bindings"]
+                   componentGlobalObjectId="sync", before={"count": 1}, after={"count": 1})
+    requested = request["fields"]["Bindings"]
+    if change == "clear":
+        requested.clear()
+    if change in ("missing", "remap"):
+        requested.insert(0, old)
+    observed = list(requested)
+    if change == "extra":
+        observed.insert(0, old)
+    elif change == "missing":
+        observed.pop(0)
+    elif change == "remap":
+        observed[0] = dict(old, RemapCurve={"keys": []})
     result = finalize_add_modular_avatar_component_verification(
         request, receipt, lambda _: _sync_inspection(), lambda _: {"ok": True, "propertyValue": observed},
     )
-    assert result["ok"] is (mutation is None)
-    if mutation:
-        assert "mismatched field 'Bindings'" in result["error"]
+    if change in ("replace", "clear"):
+        assert result["ok"] and result["verified"] and result["readback"]["fields"]["Bindings"] == requested
     else:
-        assert result["verified"] and result["readback"]["fields"]["Bindings"] == observed
+        assert not result["ok"] and "mismatched field 'Bindings'" in result["error"]
 
 
 def test_sync_delayed_editor_update_verifies_bindings_but_preserves_pending_save() -> None:

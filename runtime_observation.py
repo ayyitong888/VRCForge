@@ -9,7 +9,7 @@ import stat
 from runtime_frame_resources import _checked_bytes
 
 PUBLIC_KEYS = ("avatarPath", "parameterName", "value", "durationSeconds", "frameCount", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView")
-OPTIONAL_KEYS = ("parameterSteps", "rendererProbes", "stateBatch", "observationTasks")
+OPTIONAL_KEYS = ("parameterSteps", "rendererProbes", "stateBatch", "observationTasks", "settleDelaySeconds")
 
 
 def core_artifact_root():
@@ -95,7 +95,7 @@ def validate_renderer_probes(probes, avatar_path):
         if not isinstance(probe, dict) or not required <= set(probe) or set(probe) - required - {"rendererComponentIndex", "blendShapeNames"}:
             raise ValueError("rendererProbes require rendererPath, materialIndex, propertyNames and optional rendererComponentIndex.")
         path = probe["rendererPath"]
-        if not isinstance(path, str) or len(path) > 2048 or not (path == avatar_path or path.startswith(avatar_path + "/")) or any(part in ("", ".", "..") for part in path.split("/")):
+        if not isinstance(path, str) or path != path.strip() or len(path) > 2048 or not (path == avatar_path or path.startswith(avatar_path + "/")) or any(part in ("", ".", "..") for part in path.split("/")):
             raise ValueError("rendererProbes require an exact Avatar descendant rendererPath.")
         for key in ("materialIndex", "rendererComponentIndex"):
             value = probe.get(key, 0)
@@ -208,13 +208,13 @@ def prepare_request(arguments, artifact_root):
     if any(key in arguments for key in ("jobId", "outputDirectory", "observationTasks")):
         raise ValueError("Observation job identity and artifacts are App-owned.")
     detail = state_detail(arguments)
+    avatar = arguments.get("avatarPath")
+    if not isinstance(avatar, str) or not avatar or avatar != avatar.strip():
+        raise ValueError("Exact Avatar path without leading or trailing whitespace required.")
     batch = arguments.get("stateBatch")
     if isinstance(batch, dict) and set(batch) - {"states", "additionalViews", "regions"}:
         raise ValueError("Unexpected stateBatch fields.")
     if isinstance(batch, dict) and "states" in batch:
-        avatar = arguments.get("avatarPath")
-        if not isinstance(avatar, str) or not avatar.strip():
-            raise ValueError("Exact Avatar path required.")
         validate_renderer_probes(arguments.get("rendererProbes", []), avatar)
         return prepare_series(arguments, artifact_root, detail)
     if "settleDelaySeconds" in arguments:
@@ -223,8 +223,8 @@ def prepare_request(arguments, artifact_root):
     for key in PUBLIC_KEYS:
         if key not in values and not (key == "frameCount" and "stateBatch" in arguments):
             raise ValueError(key + " is required.")
-    if not all(isinstance(values[key], str) and values[key].strip() for key in ("avatarPath", "parameterName")):
-        raise ValueError("Exact Avatar and parameter names are required.")
+    if not isinstance(values["parameterName"], str) or not values["parameterName"].strip():
+        raise ValueError("Exact parameter name required.")
     for key in ("value", "durationSeconds", "fieldOfView"):
         if type(values[key]) not in (int, float) or not math.isfinite(values[key]):
             raise ValueError(key + " must be finite.")

@@ -15,6 +15,55 @@ namespace VRCForge.Tests.EditMode
     public sealed class WardrobeSwitchingEditModeTests
     {
         [Test]
+        public void PreviewReportsEmptyAndEmbeddedMotionsWithoutPlanningWritesToThem()
+        {
+            var id = "WardrobeMotions_" + Guid.NewGuid().ToString("N");
+            var folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder("Assets", id));
+            var root = new GameObject(id);
+            var parameters = ScriptableObject.CreateInstance<VRCExpressionParameters>();
+            try
+            {
+                var avatar = root.AddComponent<VRCAvatarDescriptor>();
+                parameters.parameters = new[] { new VRCExpressionParameters.Parameter
+                    { name = "Look", valueType = VRCExpressionParameters.ValueType.Int } };
+                avatar.expressionParameters = parameters;
+                new GameObject("New").transform.SetParent(root.transform, false);
+                var controller = AnimatorController.CreateAnimatorControllerAtPath(folder + "/FX.controller");
+                controller.AddParameter("Look", AnimatorControllerParameterType.Int);
+                avatar.baseAnimationLayers = new[] { new VRCAvatarDescriptor.CustomAnimLayer
+                    { type = VRCAvatarDescriptor.AnimLayerType.FX, isDefault = false, animatorController = controller } };
+                var machine = controller.layers[0].stateMachine;
+                var empty = machine.AddState("Empty");
+                var embedded = machine.AddState("Embedded");
+                var clip = new AnimationClip { name = "Embedded" };
+                AssetDatabase.AddObjectToAsset(clip, controller);
+                embedded.motion = clip;
+                machine.AddAnyStateTransition(empty).AddCondition(AnimatorConditionMode.Equals, 0, "Look");
+                machine.AddAnyStateTransition(embedded).AddCondition(AnimatorConditionMode.Equals, 1, "Look");
+                EditorUtility.SetDirty(controller);
+                AssetDatabase.SaveAssetIfDirty(controller);
+                var preview = (VRCForgeToolResult)WardrobeOutfitWriter.HandleCommand(new JObject
+                {
+                    ["avatarPath"] = id, ["parameterName"] = "Look", ["outfitName"] = "New",
+                    ["objectPaths"] = new JArray("New"), ["preview"] = true, ["clipOutputDir"] = folder,
+                    ["addMenuToggle"] = false, ["setObjectsDefaultOff"] = false
+                });
+                Assert.IsTrue(preview.IsSuccessful, preview.Message);
+                var plan = JObject.FromObject(preview.Payload)["plan"];
+                Assert.AreEqual("Empty", (string)plan["uneditableExistingStates"].Single()["stateName"]);
+                Assert.AreEqual("Embedded", (string)plan["skippedExistingClips"].Single()["clipName"]);
+                Assert.IsFalse(plan["existingClipChanges"].HasValues);
+                Assert.IsEmpty(AnimationUtility.GetCurveBindings(clip));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+                UnityEngine.Object.DestroyImmediate(parameters);
+                if (!string.IsNullOrEmpty(folder)) AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [Test]
         public void AddingAnOutfitRestoresExistingStateWithoutReplacingAuthoredCurves()
         {
             var id = "WardrobeSwitch_" + Guid.NewGuid().ToString("N");

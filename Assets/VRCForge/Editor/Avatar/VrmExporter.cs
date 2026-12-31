@@ -105,7 +105,6 @@ namespace VRCForge.Editor
             var version = OptionalText(parameters.version, "1.0", "version", 64);
             var temporaryPath = outputPath + ".partial";
             var replacementBackupPath = outputPath + ".replace-backup";
-            RecoverInterruptedReplacement(outputPath, replacementBackupPath);
             Directory.CreateDirectory(Path.GetDirectoryName(outputPath)
                 ?? throw new InvalidOperationException("VRM output directory could not be resolved."));
 
@@ -116,6 +115,7 @@ namespace VRCForge.Editor
                 WriteTemporaryFile(temporaryPath, bytes, ref temporaryCreated);
                 ValidateVrm10Glb(temporaryPath);
                 CommitValidatedOutput(temporaryPath, outputPath, replacementBackupPath, parameters.overwrite == true);
+                temporaryCreated = false; // The staged path no longer belongs to this export.
             }
             finally
             {
@@ -311,26 +311,13 @@ namespace VRCForge.Editor
 
         private static void CommitValidatedOutput(string temporaryPath, string outputPath, string backupPath, bool overwrite)
         {
-            if (!overwrite || !File.Exists(outputPath))
-            {
+            RecoverInterruptedReplacement(outputPath, backupPath);
+            // The validated sibling is on the same volume. A null backup avoids claiming
+            // a user file and removes the gap between moving out the old name and replacing it.
+            if (overwrite && File.Exists(outputPath))
+                File.Replace(temporaryPath, outputPath, null);
+            else
                 File.Move(temporaryPath, outputPath);
-                return;
-            }
-
-            File.Move(outputPath, backupPath);
-            try
-            {
-                File.Move(temporaryPath, outputPath);
-            }
-            catch
-            {
-                if (!File.Exists(outputPath) && File.Exists(backupPath))
-                {
-                    File.Move(backupPath, outputPath);
-                }
-                throw;
-            }
-            DeleteTemporaryFile(backupPath);
         }
 
         private static void RecoverInterruptedReplacement(string outputPath, string backupPath)

@@ -104,11 +104,15 @@ def test_native_observation_frames_bind_to_exact_question_and_run(tmp_path):
 
 
 @pytest.mark.parametrize("change", ["unchanged", "not_settled", "avatar_changed"])
-def test_timed_frames_bind_by_job_and_sample_without_inventing_a_series(change):
+@pytest.mark.parametrize("explicit_run", [False, True])
+def test_timed_frames_bind_by_job_and_sample_without_inventing_a_series(change, explicit_run):
     steps = observation()
     result = steps[-1]["result"]
     for key in ("observationRunId", "runStatus", "taskIndex", "taskCount", "taskReceipts"):
         result.pop(key)
+    if explicit_run:
+        result["observationRunId"] = JOB
+        steps[0]["result"]["observationRunId"] = JOB
     result.update(parameterSteps=[dict(parameterName=PARAMETER, value=7, timeSeconds=1.1)],
                   stateBatch={"additionalViews": [{}, {}]}, animatorInstanceId=0)
     for frame in result["frames"]:

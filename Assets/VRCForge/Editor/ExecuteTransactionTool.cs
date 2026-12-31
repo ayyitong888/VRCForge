@@ -20,7 +20,7 @@ namespace VRCForge.Editor
         public const string ToolName = "vrc_execute_transaction";
         public class Parameters
         {
-            [VRCForgeInput("Ordered id/op/args steps. References use priorId.output.", IsRequired = true)] public JArray steps { get; set; }
+            [VRCForgeInput("Ordered id/op/args steps. References use priorId.output. Prefabs save only the transaction final state.", IsRequired = true)] public JArray steps { get; set; }
             [VRCForgeInput("Inspect without mutation.", IsRequired = false, DefaultLiteral = "true")] public bool? preview { get; set; } = true;
             [VRCForgeInput("Approved transaction scope.", IsRequired = false)] public JObject scope { get; set; }
         }
@@ -43,6 +43,7 @@ namespace VRCForge.Editor
     internal sealed partial class UnityEditPlan
     {
         internal const string Label = "VRCForge: Unity transaction";
+        const string PrefabSaveTiming = "All prefab steps save the final state after all edits. Intermediate snapshots are not supported.";
         internal static Action<UnityEditPlan, string, JObject> WorldStep;
         internal static Func<Component, string, bool> WorldOwned;
         internal readonly Scene Scene = SceneManager.GetActiveScene();
@@ -200,6 +201,8 @@ namespace VRCForge.Editor
                 Track(Scene.path, false);
             }
             var scope = Scope();
+            if (prefabs.Count != 0)
+                scope["prefabSaveTiming"] = PrefabSaveTiming;
             saveCallbacks = sceneChanged && NewSceneSaveAssets.SaveCallbacksMayAffectOtherAssets();
             scope["saveCallbacksMayAffectOtherAssets"] = saveCallbacks;
             memory = CaptureMemory();
@@ -280,6 +283,11 @@ namespace VRCForge.Editor
                 Undo.CollapseUndoOperations(group);
                 result["verifiedSteps"] = new JArray(diff.Select(item => (string)item["id"]));
                 result["persistedFiles"] = persisted;
+                if (prefabs.Count != 0)
+                {
+                    result["prefabSaveTiming"] = PrefabSaveTiming;
+                    result["prefabActiveSelf"] = prefabActiveSelf;
+                }
                 result["createdAssetPaths"] = new JArray(createdAssetPaths);
                 if (observations.Count > 0) result["fieldObservations"] = observations;
                 result["outputs"] = values;

@@ -199,13 +199,13 @@ namespace VRCForge.Editor
                 var onClipPath = GeneratedAssetPaths.UniqueAssetPath($"{clipDir}/{onClipFile}");
                 var offClipPath = GeneratedAssetPaths.UniqueAssetPath($"{clipDir}/{offClipFile}");
 
-                var menuPlan = PlanPartMenu(descriptor.expressionsMenu, subMenuName);
-                var menuAssetPath = addMenuToggle && menuPlan.willCreate
-                    ? GeneratedAssetPaths.UniqueAssetPath($"{menuAssetDir}/{Sanitize(menuPlan.newSubMenuName, "Parts")}_SubMenu.asset") : "";
-                if (addMenuToggle && menuPlan.menu == null && !menuPlan.willCreate)
-                {
-                    warnings.Add("Menu is full and no SubMenu could be created; no menu toggle will be added (FX/parameter still wired).");
-                }
+                var rootMenu = addMenuToggle ? descriptor.expressionsMenu : null;
+                var menuPlan = rootMenu == null ? null : ExpressionMenuPlacement.Resolve(rootMenu, subMenuName,
+                    menuAssetDir, AssetDatabase.GetAssetPath(rootMenu), partName, false);
+                if (menuPlan?.Control != null)
+                    return VRCForgeToolResult.Failed("An expression control with this part name already exists in the requested menu: " + partName);
+                if (addMenuToggle && rootMenu == null)
+                    warnings.Add("The avatar has no root menu. No menu toggle will be added.");
 
                 var plan = new
                 {
@@ -225,15 +225,16 @@ namespace VRCForge.Editor
                     writeDefaults = newWriteDefaults,
                     onObjects,
                     setObjectsDefaultOff,
-                    addMenuToggle = addMenuToggle && (menuPlan.menu != null || menuPlan.willCreate),
-                    menuPath = menuPlan.menuPathDisplay,
+                    addMenuToggle = menuPlan != null,
+                    menuPath = menuPlan?.ResolvedPath ?? "",
                     menuAssetDir,
-                    menuAssetPath,
+                    menuAssetPath = menuPlan?.NewMenuAssetPaths.LastOrDefault() ?? "",
+                    newMenuAssetPaths = menuPlan?.NewMenuAssetPaths ?? Array.Empty<string>(),
+                    targetMenuAssetPath = menuPlan?.TargetAssetPath ?? "",
                     existingOutfitValues = existingValues.ToArray(),
                     warnings
                 };
 
-                var rootMenu = addMenuToggle ? descriptor.expressionsMenu : null;
                 var changedParametersAsset = boolParamExists ? null : parametersAsset;
                 var saveScope = new WardrobeAssetSaveScope(fxController, changedParametersAsset, rootMenu);
                 var sceneTargets = setObjectsDefaultOff && !defaultOn
@@ -357,7 +358,8 @@ namespace VRCForge.Editor
                 string toggleAssetPath = null;
                 if (addMenuToggle)
                 {
-                    var target = ResolveOrCreatePartMenu(rootMenu, subMenuName, menuAssetDir, menuAssetPath, out appliedMenuPath);
+                    var target = menuPlan?.Apply(rootMenu, menuAssetDir);
+                    appliedMenuPath = menuPlan?.ResolvedPath ?? "";
                     if (target != null)
                     {
                         Undo.RegisterCompleteObjectUndo(target, "Add outfit part menu toggle");
@@ -453,6 +455,11 @@ namespace VRCForge.Editor
                         menuPath = appliedMenuPath,
                         warnings
                     });
+            }
+            catch (ExpressionMenuPlacement.Ambiguous ex)
+            {
+                return VRCForgeToolResult.RejectedBeforeMutation("ambiguous_menu_path", ex.Message,
+                    "unity_core_tool", "preflight", details: new { candidates = ex.Candidates });
             }
             catch (Exception ex)
             {
@@ -568,147 +575,6 @@ namespace VRCForge.Editor
             return baseName + " " + Guid.NewGuid().ToString("N").Substring(0, 6);
         }
 
-        // --- Menu placement ----------------------------------------------------------
-
-        private static PartMenuPlan PlanPartMenu(VRCExpressionsMenu rootMenu, string subMenuName)
-        {
-            if (rootMenu == null)
-            {
-                return new PartMenuPlan { menu = null, willCreate = false, menuPathDisplay = "" };
-            }
-            if (!string.IsNullOrWhiteSpace(subMenuName))
-            {
-                var existing = FindSubMenu(rootMenu, subMenuName);
-                if (existing != null && (existing.controls?.Count ?? 0) < VRCExpressionsMenu.MAX_CONTROLS)
-                {
-                    return new PartMenuPlan { menu = existing, willCreate = false, menuPathDisplay = subMenuName + " (existing SubMenu)" };
-                }
-                var ownerName = existing != null ? subMenuName : "root";
-                return new PartMenuPlan
-                {
-                    menu = null,
-                    willCreate = true,
-                    newSubMenuName = existing != null ? "More" : subMenuName,
-                    menuPathDisplay = existing != null
-                        ? subMenuName + "/More (new nested SubMenu; moves one control from the full owner)"
-                        : subMenuName + $" (new SubMenu under {ownerName}; moves one control if needed)"
-                };
-            }
-            if ((rootMenu.controls?.Count ?? 0) < VRCExpressionsMenu.MAX_CONTROLS)
-            {
-                return new PartMenuPlan { menu = rootMenu, willCreate = false, menuPathDisplay = "(root menu)" };
-            }
-            var partsMenu = FindSubMenu(rootMenu, "Parts");
-            if (partsMenu != null && (partsMenu.controls?.Count ?? 0) < VRCExpressionsMenu.MAX_CONTROLS)
-            {
-                return new PartMenuPlan { menu = partsMenu, willCreate = false, menuPathDisplay = "Parts (existing SubMenu)" };
-            }
-            return new PartMenuPlan
-            {
-                menu = null,
-                willCreate = true,
-                newSubMenuName = partsMenu != null ? "More" : "Parts",
-                menuPathDisplay = partsMenu != null
-                    ? "Parts/More (new nested SubMenu; moves one control from the full owner)"
-                    : "Parts (new SubMenu; moves one root control to preserve the 8-control limit)"
-            };
-        }
-
-        private static VRCExpressionsMenu ResolveOrCreatePartMenu(
-            VRCExpressionsMenu rootMenu, string subMenuName, string assetDir, string plannedSubMenuPath, out string appliedMenuPath)
-        {
-            appliedMenuPath = "";
-            if (rootMenu == null) { return null; }
-
-            if (!string.IsNullOrWhiteSpace(subMenuName))
-            {
-                var existing = FindSubMenu(rootMenu, subMenuName);
-                if (existing != null)
-                {
-                    if ((existing.controls?.Count ?? 0) < VRCExpressionsMenu.MAX_CONTROLS)
-                    {
-                        appliedMenuPath = subMenuName;
-                        return existing;
-                    }
-                    return CreateOverflowSubMenu(existing, "More", assetDir, plannedSubMenuPath, subMenuName, out appliedMenuPath);
-                }
-                return CreateOverflowSubMenu(rootMenu, subMenuName, assetDir, plannedSubMenuPath, "", out appliedMenuPath);
-            }
-            if ((rootMenu.controls?.Count ?? 0) < VRCExpressionsMenu.MAX_CONTROLS)
-            {
-                appliedMenuPath = "(root menu)";
-                return rootMenu;
-            }
-            var partsMenu = FindSubMenu(rootMenu, "Parts");
-            if (partsMenu != null)
-            {
-                if ((partsMenu.controls?.Count ?? 0) < VRCExpressionsMenu.MAX_CONTROLS)
-                {
-                    appliedMenuPath = "Parts";
-                    return partsMenu;
-                }
-                return CreateOverflowSubMenu(partsMenu, "More", assetDir, plannedSubMenuPath, "Parts", out appliedMenuPath);
-            }
-            return CreateOverflowSubMenu(rootMenu, "Parts", assetDir, plannedSubMenuPath, "", out appliedMenuPath);
-        }
-
-        private static VRCExpressionsMenu FindSubMenu(VRCExpressionsMenu menu, string name)
-        {
-            if (menu?.controls == null) { return null; }
-            foreach (var control in menu.controls)
-            {
-                if (control != null
-                    && control.type == VRCExpressionsMenu.Control.ControlType.SubMenu
-                    && control.subMenu != null
-                    && string.Equals(control.name, name, StringComparison.Ordinal))
-                {
-                    return control.subMenu;
-                }
-            }
-            return null;
-        }
-
-        private static VRCExpressionsMenu CreateOverflowSubMenu(
-            VRCExpressionsMenu owner,
-            string subMenuName,
-            string assetDir,
-            string plannedSubMenuPath,
-            string ownerPath,
-            out string appliedMenuPath)
-        {
-            appliedMenuPath = "";
-            if (owner == null) { return null; }
-            AvatarAuthoringCrudCore.EnsureAssetFolder(assetDir);
-            var subMenu = ScriptableObject.CreateInstance<VRCExpressionsMenu>();
-            subMenu.controls = new List<VRCExpressionsMenu.Control>();
-            var subPath = GeneratedAssetPaths.ValidateNewAssetPath(plannedSubMenuPath);
-            AssetDatabase.CreateAsset(subMenu, subPath);
-
-            Undo.RegisterCompleteObjectUndo(owner, "Add part submenu");
-            if (owner.controls == null) { owner.controls = new List<VRCExpressionsMenu.Control>(); }
-            while (owner.controls.Count >= VRCExpressionsMenu.MAX_CONTROLS && owner.controls.Count > 0)
-            {
-                var moveIndex = owner.controls.FindLastIndex(control =>
-                    control != null && control.type != VRCExpressionsMenu.Control.ControlType.SubMenu);
-                if (moveIndex < 0) { moveIndex = owner.controls.Count - 1; }
-                var moved = owner.controls[moveIndex];
-                owner.controls.RemoveAt(moveIndex);
-                if (moved != null) { subMenu.controls.Insert(0, moved); }
-            }
-            owner.controls.Add(new VRCExpressionsMenu.Control
-            {
-                name = subMenuName,
-                type = VRCExpressionsMenu.Control.ControlType.SubMenu,
-                subMenu = subMenu
-            });
-            EditorUtility.SetDirty(owner);
-            EditorUtility.SetDirty(subMenu);
-            appliedMenuPath = string.IsNullOrWhiteSpace(ownerPath)
-                ? subMenuName
-                : ownerPath + "/" + subMenuName;
-            return subMenu;
-        }
-
         // --- Path / naming helpers ---------------------------------------------------
 
         private static Transform ResolveUnderRoot(Transform root, string rawPath)
@@ -803,13 +669,6 @@ namespace VRCForge.Editor
             public int value;
         }
 
-        private class PartMenuPlan
-        {
-            public VRCExpressionsMenu menu;
-            public bool willCreate;
-            public string newSubMenuName;
-            public string menuPathDisplay;
-        }
     }
 
     internal static class WardrobeToggleReadback

@@ -86,6 +86,7 @@ namespace VRCForge.Editor
                         component.GetType().FullName == "nadena.dev.modular_avatar.core.ModularAvatarMenuItem");
                 var scanScope = new
                 {
+                    includesTransitionConditions = true,
                     activationSummaryBasis = "onObjects and offObjects reflect the last key only. See activationAudit for changes.",
                     modularMenuItemCount,
                     nativeScanProvesAbsence = false,
@@ -313,8 +314,10 @@ namespace VRCForge.Editor
         private static List<FxLayerInfo> ReadFxLayers(AnimatorController controller)
         {
             var layers = new List<FxLayerInfo>();
-            foreach (var layer in controller.layers)
+            var sourceLayers = controller.layers;
+            for (var index = 0; index < sourceLayers.Length; index++)
             {
+                var layer = sourceLayers[index];
                 if (layer == null || layer.stateMachine == null)
                 {
                     continue;
@@ -322,6 +325,7 @@ namespace VRCForge.Editor
 
                 var info = new FxLayerInfo
                 {
+                    layerIndex = index,
                     name = layer.name ?? "",
                     defaultStateName = layer.stateMachine.defaultState != null ? layer.stateMachine.defaultState.name : "",
                     states = new List<FxState>(),
@@ -444,7 +448,8 @@ namespace VRCForge.Editor
                         sourceStateName = "AnyState",
                         transitionType = "any_state",
                         conditionCount = conditions.Length,
-                        conditionParameters = conditionParameters
+                        conditionParameters = conditionParameters,
+                        conditions = conditions.Select(c => new { c.parameter, mode = c.mode.ToString(), c.threshold }).ToArray()
                     });
                 }
             }
@@ -498,7 +503,8 @@ namespace VRCForge.Editor
                             sourceStateName = source.name ?? "",
                             transitionType = "state",
                             conditionCount = conditions.Length,
-                            conditionParameters = conditionParameters
+                            conditionParameters = conditionParameters,
+                            conditions = conditions.Select(c => new { c.parameter, mode = c.mode.ToString(), c.threshold }).ToArray()
                         });
                     }
                 }
@@ -561,9 +567,13 @@ namespace VRCForge.Editor
                     .Where(toggle => string.Equals(toggle.parameterName, param.name, StringComparison.Ordinal))
                     .ToList();
 
-                var layer = fxLayers.FirstOrDefault(item =>
-                    item.anyStateEquals.Concat(item.stateEquals)
-                        .Any(equals => string.Equals(equals.parameter, param.name, StringComparison.Ordinal)));
+                var owners = fxLayers.SelectMany(owner => owner.anyStateEquals.Concat(owner.stateEquals)
+                        .Where(transition => transition.parameter == param.name)
+                        .Select(transition => new { transition, owner }))
+                    .ToDictionary(pair => pair.transition, pair => pair.owner);
+                var matchingLayers = owners.Values.Distinct().ToList();
+                var layer = matchingLayers.Count == 1 ? matchingLayers[0] : null;
+                var multipleLayers = matchingLayers.Count > 1;
 
                 var togglesForParam = bindingsForParam.Where(item => item.controlType == "Toggle").ToList();
                 var hasToggles = togglesForParam.Count > 0;
@@ -572,16 +582,13 @@ namespace VRCForge.Editor
                     .Distinct()
                     .OrderBy(value => value)
                     .ToList();
-                var hasFxLayer = layer != null;
+                var hasFxLayer = matchingLayers.Count > 0;
                 if (bindingsForParam.Count == 0 && !hasFxLayer)
                 {
                     continue; // this int param is not a wardrobe.
                 }
 
-                var equalsForParam = layer != null
-                    ? layer.anyStateEquals.Concat(layer.stateEquals)
-                        .Where(equals => string.Equals(equals.parameter, param.name, StringComparison.Ordinal)).ToList()
-                    : new List<AnyStateEquals>();
+                var equalsForParam = owners.Keys.ToList();
                 var fxValues = equalsForParam
                     .Select(equals => equals.value)
                     .Distinct()
@@ -589,11 +596,14 @@ namespace VRCForge.Editor
                     .ToList();
                 var menuAndFxValuesMatch = menuValues.SequenceEqual(fxValues);
 
-                var stateByPath = layer != null
-                    ? layer.states
+                // State paths are only unique within a layer, including identically named state machines.
+                var stateByPath = matchingLayers.SelectMany(owner => owner.states
                         .Where(state => state != null && !string.IsNullOrWhiteSpace(state.statePath))
-                        .ToDictionary(state => state.statePath, state => state)
-                    : new Dictionary<string, FxState>();
+                        .Select(state => new { owner, state }))
+                    .ToDictionary(pair => (pair.owner, pair.state.statePath), pair => pair.state);
+                FxState Destination(AnyStateEquals transition) =>
+                    stateByPath.TryGetValue((owners[transition], transition.destinationStatePath), out var found)
+                        ? found : null;
 
                 var values = new SortedSet<int>();
                 foreach (var toggle in bindingsForParam)
@@ -609,6 +619,7 @@ namespace VRCForge.Editor
                 var valuesWithActivationCurves = new List<int>();
                 var hasSelectableOutfitObject = false;
                 var missingDestinations = new List<int>();
+                var ambiguousDestinationValues = new List<int>();
                 foreach (var value in values)
                 {
                     var toggle = bindingsForParam.FirstOrDefault(item => item.value == value);
@@ -624,32 +635,25 @@ namespace VRCForge.Editor
                         })
                         .ToList();
                     var equalsForValue = equalsForParam.Where(item => item.value == value).ToList();
-                    var destinationPaths = equalsForValue
-                        .Select(item => item.destinationStatePath ?? "")
-                        .Distinct(StringComparer.Ordinal)
-                        .ToList();
-                    var resolvedDestinationPaths = destinationPaths
-                        .Where(path => !string.IsNullOrWhiteSpace(path) && stateByPath.ContainsKey(path))
-                        .ToList();
-                    var hasUnresolvedDestination = equalsForValue.Any(item =>
-                        string.IsNullOrWhiteSpace(item.destinationStatePath)
-                        || !stateByPath.ContainsKey(item.destinationStatePath));
-                    if (hasUnresolvedDestination || equalsForValue.Count == 0) missingDestinations.Add(value);
-                    var hasAmbiguousDestination = resolvedDestinationPaths.Count > 1 || hasUnresolvedDestination;
-                    var equals = resolvedDestinationPaths.Count == 1 && !hasUnresolvedDestination
-                        ? equalsForValue.FirstOrDefault(item => item.destinationStatePath == resolvedDestinationPaths[0])
-                        : null;
-                    FxState state = equals != null ? stateByPath[equals.destinationStatePath] : null;
+                    var destinations = equalsForValue.Select(Destination).Distinct().ToList();
+                    var unresolved = destinations.Contains(null);
+                    if (unresolved || equalsForValue.Count == 0) missingDestinations.Add(value);
+                    if (unresolved || destinations.Count > 1) ambiguousDestinationValues.Add(value);
+                    var state = destinations.Count == 1 ? destinations[0] : null;
+                    var equals = state == null ? null : equalsForValue[0];
                     var fxCandidates = equalsForValue.Select(item =>
                     {
-                        FxState candidateState = null;
-                        if (!string.IsNullOrWhiteSpace(item.destinationStatePath)
-                            && stateByPath.ContainsKey(item.destinationStatePath))
-                        {
-                            candidateState = stateByPath[item.destinationStatePath];
-                        }
+                        var candidateState = Destination(item);
                         return new
                         {
+                            fxLayerIndex = owners[item].layerIndex,
+                            fxLayerName = owners[item].name,
+                            fxSourceStatePath = item.sourceStatePath ?? "",
+                            conditions = item.conditions,
+                            onObjects = candidateState?.onObjects,
+                            offObjects = candidateState?.offObjects,
+                            activationCurves = candidateState?.activationCurves,
+                            stopTime = candidateState?.stopTime,
                             fxStateName = candidateState?.name ?? item.stateName,
                             fxStatePath = item.destinationStatePath ?? "",
                             fxTransitionType = item.transitionType ?? "",
@@ -692,9 +696,7 @@ namespace VRCForge.Editor
                     });
                 }
 
-                var wdStates = (layer?.states ?? new List<FxState>())
-                    .Where(state => equalsForParam.Any(equals => equals.destinationStatePath == state.statePath))
-                    .ToList();
+                var wdStates = equalsForParam.Select(Destination).Where(state => state != null).Distinct().ToList();
                 var onCount = wdStates.Count(state => state.writeDefaults);
                 var complete = wdStates.Count > 0 && missingDestinations.Count == 0;
                 bool? writeDefaultsAllOn = complete ? onCount == wdStates.Count : (bool?)null;
@@ -724,15 +726,6 @@ namespace VRCForge.Editor
                     .Where(equals => equals.transitionType == "state")
                     .ToList();
                 var hasAdditionalConditions = equalsForParam.Any(equals => equals.conditionCount > 1);
-                var ambiguousDestinationValues = equalsForParam
-                    .GroupBy(equals => equals.value)
-                    .Where(group => group.Select(equals => equals.destinationStatePath ?? "")
-                        .Distinct(StringComparer.Ordinal).Count() > 1
-                        || group.Any(equals => string.IsNullOrWhiteSpace(equals.destinationStatePath)
-                            || !stateByPath.ContainsKey(equals.destinationStatePath)))
-                    .Select(group => group.Key)
-                    .OrderBy(value => value)
-                    .ToList();
                 var hasAmbiguousDestinations = ambiguousDestinationValues.Count > 0;
                 if (equalsForParam.Count >= 2)
                 {
@@ -766,12 +759,14 @@ namespace VRCForge.Editor
                 }
                 var animatorEvidence = new
                 {
+                    matchingFxLayers = matchingLayers.Select(item => new { item.layerIndex, item.name, item.defaultStateName }).ToArray(),
+                    multipleLayers,
                     fxTransitionCount = equalsForParam.Count,
                     anyStateTransitionCount = anyStateEqualsForParam.Count,
                     ordinaryTransitionCount = ordinaryEqualsForParam.Count,
                     hasAdditionalConditions,
                     hasAmbiguousDestinations,
-                    analysisRequired = hasAdditionalConditions || hasAmbiguousDestinations,
+                    analysisRequired = multipleLayers || hasAdditionalConditions || hasAmbiguousDestinations,
                     ambiguousDestinationValues,
                     fxStateCount = wdStates.Count,
                     writeDefaultsOnCount = onCount,
@@ -817,6 +812,8 @@ namespace VRCForge.Editor
                 };
 
                 var rejectionReasons = new List<string>();
+                if (multipleLayers)
+                    rejectionReasons.Add("Multiple FX layers match this Int. The wardrobe write target is ambiguous.");
                 if (!hasToggles)
                 {
                     rejectionReasons.Add("missing menu toggle bound to this int parameter");
@@ -849,7 +846,7 @@ namespace VRCForge.Editor
                 {
                     rejectionReasons.Add("one or more menu values have no resolved FX clip activation curve");
                 }
-                var isStrictWardrobe = menuValues.Count >= 2
+                var isStrictWardrobe = !multipleLayers && menuValues.Count >= 2
                     && hasSelectableOutfitObject
                     && everyMenuValueHasActivationCurve
                     && !hasAdditionalConditions
@@ -985,6 +982,7 @@ namespace VRCForge.Editor
 
         private class FxLayerInfo
         {
+            public int layerIndex;
             public string name;
             public string defaultStateName;
             public List<FxState> states;
@@ -1016,6 +1014,7 @@ namespace VRCForge.Editor
             public string transitionType;
             public int conditionCount;
             public List<string> conditionParameters;
+            public object[] conditions;
         }
     }
 }

@@ -374,6 +374,14 @@ def _write_result_error(result: Mapping[str, Any], fallback: str, layer: str) ->
     return AgentGatewayError(str(message), cause_code=str(code), failure_layer=layer)
 
 
+def _approval_preview(arguments, preview, facts):
+    if not facts or isinstance(preview, PreparedWritePreview):
+        return preview
+    if preview is None:
+        preview = summarize_params(arguments)
+    return {**(preview if isinstance(preview, Mapping) else {"requestedPreview": preview}), "engramFacts": facts}
+
+
 def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
     """Find the bounded Unity domain receipt inside transport wrappers."""
 
@@ -2196,7 +2204,7 @@ class AgentApprovalTransactionService:
             target_tool=target_tool,
             arguments=arguments,
             reason=str(params.get("reason") or ""),
-            preview=preview,
+            preview=_approval_preview(arguments, preview, facts),
             risk_level=effective_risk_level,
             user_constraints=user_constraints,
             requires_explicit_approval=requires_explicit_for_mode,
@@ -4082,11 +4090,11 @@ class AgentApprovalTransactionService:
         if ensure_dict((recovery or {}).get("checkpoint")).get("partialImportOwnership"):
             checkpoint = recovery["checkpoint"]
         ctx = undo_ctx or {}
-        if engram.active is not None:
+        if engram.active is not None and ctx.get("signatures"):
             record = approval or {}
-            arguments = record.get("arguments") or ctx.get("arguments") or {}
+            arguments = ctx.get("arguments") or record.get("arguments") or {}
             engram.active.outcome(extract_project_root(arguments), record.get("targetTool") or ctx.get("target_tool"),
-                                  arguments, result, ctx.get("signatures"))
+                                  arguments, _domain_write_receipt(result), ctx["signatures"])
         plan_progress = ctx.get("plan_progress")
         extra_sources = (
             plan_progress.get("receipts")
@@ -4405,7 +4413,8 @@ class AgentApprovalTransactionService:
                             {
                                 **dict(arguments),
                                 "_checkpointTargetTool": target_tool,
-                                **({"_checkpointApprovalPreview": approval["preview"]}
+                                **({"_checkpointApprovalPreview": {k: v for k, v in approval["preview"].items()
+                                                                    if k != "engramFacts"}}
                                    if isinstance(approval.get("preview"), Mapping) else {}),
                             },
                         )
@@ -6346,6 +6355,7 @@ class AgentApprovalTransactionService:
                 check_import_scope(normalized_target, approved_execution_plan)
 
         facts = engram.active.warnings(extract_project_root(arguments), arguments, tool=normalized_target) if engram.active else []
+        preview = _approval_preview(arguments, preview, facts)
         operation_id = f"mcpwrite_{secrets.token_hex(16)}"
         prepared = {
             **({"engramFacts": facts} if facts else {}),

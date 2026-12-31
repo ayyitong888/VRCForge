@@ -39,7 +39,7 @@ OPERATIONS = {
     "blend": ("vrcforge_apply_blendshapes", "target (renderer ID), name, weight"),
     "wardrobe": ("vrcforge_manage_wardrobe", "target (avatar), parameter, value, name?, makeDefault?, clip? -> existing menu/FX option"),
     "curve": ("vrcforge_write_animation_curve", "path (.anim), root, curves:[{path,type,property,keys:[{time,value}]}] -> clip"),
-    "prefab": ("vrcforge_save_scene_object_as_prefab", "target, path (new .prefab)"),
+    "prefab": ("vrcforge_save_scene_object_as_prefab", "target, path (new .prefab, final state after all edits only, no intermediate snapshots)"),
     "bind": ("vrcforge_bind_udonsharp", "target, scriptPath, scriptGuid, programGuid -> behaviour"),
     "variables": ("vrcforge_set_udonsharp_variable", "target (behaviour), variables:[{variable,declaredType,value,index?}]"),
 }

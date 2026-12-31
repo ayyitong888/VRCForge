@@ -1370,19 +1370,16 @@ namespace VRCForge.Editor
                 if (usage.Contains("RadialPuppet") || usage.Contains("TwoAxisPuppet") || usage.Contains("FourAxisPuppet")) reasons.Add("puppet");
                 if (usage.Count == 0) reasons.Add("osc_or_unmapped");
                 if (!(usage.Count == 1 && usage.Contains("Toggle"))) reasons.Add("not_toggle_only");
-                if (IsFaceTrackingName(row.Name)) reasons.Add("face_tracking");
-                var isSafe = row.Type == "Bool"
-                    && row.NetworkSynced
-                    && usage.Count == 1
-                    && usage.Contains("Toggle")
-                    && !IsFaceTrackingName(row.Name);
-                if (isSafe)
+                if (reasons.Count == 0)
                 {
                     safe.Add(row.Name);
                 }
                 else
                 {
-                    if (row.NetworkSynced && usage.Any(IsPackageCompressibleMenuType)) unsafeCompressible = true;
+                    // A Button or SubMenu binding excludes this parameter from the package solver,
+                    // even if another control also uses it as a Toggle or puppet axis.
+                    if (row.NetworkSynced && usage.Count > 0 && usage.All(IsPackageCompressibleMenuType))
+                        unsafeCompressible = true;
                     excluded.Add(
                         new ExcludedParameter
                         {
@@ -1465,11 +1462,14 @@ namespace VRCForge.Editor
                 {
                     Require(control != null, "Expression menu contains an invalid control.");
                     var type = control.type.ToString();
-                    Add(control.parameter?.name, type);
-                    foreach (var parameter in control.subParameters ?? Array.Empty<VRCExpressionsMenu.Control.Parameter>())
-                    {
-                        Add(parameter?.name, type);
-                    }
+                    var puppet = control.type == VRCExpressionsMenu.Control.ControlType.RadialPuppet
+                        || control.type == VRCExpressionsMenu.Control.ControlType.TwoAxisPuppet
+                        || control.type == VRCExpressionsMenu.Control.ControlType.FourAxisPuppet;
+                    // Opening a puppet sets its main parameter like a submenu. Only the axes are compressed.
+                    Add(control.parameter?.name, puppet ? "SubMenu" : type);
+                    if (puppet)
+                        foreach (var parameter in control.subParameters ?? Array.Empty<VRCExpressionsMenu.Control.Parameter>())
+                            Add(parameter?.name, type);
                     Walk(control.subMenu);
                 }
             }
@@ -2660,14 +2660,6 @@ namespace VRCForge.Editor
             return value == "Toggle" || value == "RadialPuppet" || value == "TwoAxisPuppet" || value == "FourAxisPuppet";
         }
 
-        private static bool IsFaceTrackingName(string value)
-        {
-            return value.StartsWith("FT/", StringComparison.OrdinalIgnoreCase)
-                || value.StartsWith("FT_", StringComparison.OrdinalIgnoreCase)
-                || value.StartsWith("FaceTracking/", StringComparison.OrdinalIgnoreCase)
-                || value.StartsWith("EyeTracking/", StringComparison.OrdinalIgnoreCase);
-        }
-
         private static void ValidateRequestKeys(JObject request, HashSet<string> allowed)
         {
             foreach (var property in request.Properties())
@@ -2788,6 +2780,31 @@ namespace VRCForge.Editor
             Require(File.Exists(path), "A required file is missing.");
             var identity = CaptureIdentity(path, false);
             Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A required file is linked or reparsed.");
+        }
+
+        // A crash can strand a verified journal after its DeleteOnClose lock is gone.
+        // The paired cache can still be at "restored" when auxiliary closing is interrupted.
+        // Never delete an earlier operation's directory while deciding whether it blocks us.
+        private static bool IsRestoredTransaction(string root, bool auxiliary)
+        {
+            var id = Path.GetFileName(root);
+            var prefix = auxiliary ? "parameter-auxiliary-generated-" : "parameter-bit-packing-";
+            if (!id.StartsWith(prefix, StringComparison.Ordinal)
+                || !Guid.TryParseExact(id.Substring(prefix.Length), "N", out _)
+                || !Directory.Exists(root)) return false;
+            CacheTransaction.RequireSafeDirectory(root, "The transaction directory is linked or reparsed.");
+            var path = Path.Combine(root, "journal.json");
+            if (!File.Exists(path)) return false;
+            RequireStableRegularFile(path);
+            JObject journal;
+            try { journal = JObject.Parse(File.ReadAllText(path)); }
+            catch (Newtonsoft.Json.JsonException) { return false; }
+            var verified = journal[auxiliary ? "restoreVerified" : "cacheRestored"];
+            var state = (string)journal["state"];
+            return (string)journal["schema"] == (auxiliary ? AuxiliaryJournalSchema : CacheJournalSchema)
+                && (string)journal["journalId"] == id
+                && (state == "closing" || state == "restored")
+                && verified?.Type == JTokenType.Boolean && (bool)verified;
         }
 
         private static void PublishTransactionJournal(string journalPath, byte[] bytes)
@@ -3471,7 +3488,7 @@ namespace VRCForge.Editor
                     var unfinished = Directory.EnumerateFileSystemEntries(
                             transactions,
                             "parameter-auxiliary-generated-*",
-                            SearchOption.TopDirectoryOnly)
+                            SearchOption.TopDirectoryOnly).Where(path => !IsRestoredTransaction(path, true))
                         .Take(2)
                         .ToArray();
                     Require(unfinished.Length == 0,
@@ -3524,7 +3541,7 @@ namespace VRCForge.Editor
                     !Directory.EnumerateFileSystemEntries(
                         transactionsRoot,
                         "parameter-auxiliary-generated-*",
-                        SearchOption.TopDirectoryOnly).Any(),
+                        SearchOption.TopDirectoryOnly).Any(path => !IsRestoredTransaction(path, true)),
                     "An unfinished auxiliary generated transaction requires checkpoint restore.");
                 Directory.CreateDirectory(transactionRoot);
                 CacheTransaction.RequireSafeDirectory(transactionRoot,
@@ -4000,14 +4017,14 @@ namespace VRCForge.Editor
                             transactions,
                             "parameter-bit-packing-*",
                             SearchOption.TopDirectoryOnly
-                        )
+                        ).Where(path => !IsRestoredTransaction(path, false))
                         .Take(2)
                         .ToArray();
                     Require(unfinished.Length == 0, "An unfinished parameter cache transaction requires checkpoint restore.");
                     var unfinishedAuxiliary = Directory.EnumerateFileSystemEntries(
                             transactions,
                             "parameter-auxiliary-generated-*",
-                            SearchOption.TopDirectoryOnly)
+                            SearchOption.TopDirectoryOnly).Where(path => !IsRestoredTransaction(path, true))
                         .Take(2)
                         .ToArray();
                     Require(unfinishedAuxiliary.Length == 0,
@@ -4060,7 +4077,7 @@ namespace VRCForge.Editor
                         transactionsRoot,
                         "parameter-bit-packing-*",
                         SearchOption.TopDirectoryOnly
-                    ).Any(),
+                    ).Any(path => !IsRestoredTransaction(path, false)),
                     "An unfinished parameter cache transaction requires checkpoint restore."
                 );
                 Require(!Directory.Exists(transactionRoot) && !File.Exists(transactionRoot),

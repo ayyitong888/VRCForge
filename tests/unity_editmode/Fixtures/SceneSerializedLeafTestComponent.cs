@@ -14,6 +14,15 @@ namespace VRCForge.Tests.EditMode
         [SerializeReference]
         public Settings settings = new Settings();
 
+        [Serializable]
+        public struct CustomShape
+        {
+            public float radius;
+            public Vector3 offset;
+        }
+
+        public Matrix4x4 matrix = Matrix4x4.identity;
+        public CustomShape shape = new CustomShape { radius = 3.25f, offset = Vector3.up };
         public int count;
         public Settings[] entries = Array.Empty<Settings>();
     }

@@ -75,7 +75,18 @@ namespace VRCForge.Editor
             internal string Region;
             internal Quaternion Rotation;
             internal Bounds Bounds;
-            internal bool IncludesFeet;
+            internal bool? IncludesFeet;
+            internal string FramingBasis;
+
+            internal void Describe(JObject image, Camera camera)
+            {
+                var verified = ProjectionFits(camera, this);
+                image["viewRegion"] = Region;
+                image["framingBasis"] = FramingBasis;
+                image["projectionVerified"] = verified;
+                if (Region == "lower")
+                    image["includesFeet"] = IncludesFeet.HasValue ? new JValue(verified && IncludesFeet.Value) : JValue.CreateNull();
+            }
         }
 
         internal static void ValidateDimensions(int width, int height)
@@ -147,13 +158,7 @@ namespace VRCForge.Editor
                 image.ReadPixels(new Rect(0,0,width,height),0,0);
                 var frame = new JObject { ["sampleIndex"] = sample, ["viewIndex"] = viewIndex,
                     ["camera"] = view.DeepClone(), ["unityFrame"] = Time.frameCount, ["actualElapsedSeconds"] = EditorApplication.timeSinceStartup };
-                if (evidence != null)
-                {
-                    var verified = ProjectionFits(camera, evidence);
-                    frame["viewRegion"] = evidence.Region;
-                    frame["projectionVerified"] = verified;
-                    if (evidence.Region == "lower") frame["includesFeet"] = verified && evidence.IncludesFeet;
-                }
+                evidence?.Describe(frame, camera);
                 if ((string)view["diagnostic"] == "colliders" || (string)view["diagnostic"] == "lighting")
                     Annotate(scene, camera, image, frame, (string)view["diagnostic"] == "colliders", width, height);
                 overlay?.Invoke(camera, image);
@@ -262,7 +267,9 @@ namespace VRCForge.Editor
                     : Mathf.Abs(point.x - waist.x) <= halfWidth;
                 if (inTorso) upper.Encapsulate(point);
             }
-            bool feet = left && right && lower.Contains(inverse * left.position) && lower.Contains(inverse * right.position);
+            bool? feet = left && right
+                ? lower.Contains(inverse * left.position) && lower.Contains(inverse * right.position)
+                : (bool?)null;
             Take("full", full);
             Take("upper", upper);
             Take("lower", lower);
@@ -279,7 +286,8 @@ namespace VRCForge.Editor
                     ["orthographicSize"] = size };
                 take(view, new ProjectionEvidence
                 {
-                    Region = region, Rotation = rotation, Bounds = bounds, IncludesFeet = feet
+                    Region = region, Rotation = rotation, Bounds = bounds, IncludesFeet = feet,
+                    FramingBasis = hips ? "humanoid_bones_and_geometry" : "visible_geometry"
                 });
             }
         }

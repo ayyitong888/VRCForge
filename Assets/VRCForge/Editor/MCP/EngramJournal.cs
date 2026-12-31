@@ -24,7 +24,8 @@ namespace VRCForge.Editor
         private static string session;
         private static long editorEpoch, sceneEpoch, seq, floor;
         private static int bytes;
-        internal static Action<GameObject, JObject> World;
+        internal static Action<Component, JObject> World;
+        internal static Action<Object, JObject> Avatar;
 
         internal static void Initialize(string id, long epoch)
         {
@@ -58,6 +59,7 @@ namespace VRCForge.Editor
         {
             lock (Gate)
             {
+                EngramRead.Invalidate();
                 sceneEpoch = epoch;
                 Detach();
             }
@@ -65,7 +67,12 @@ namespace VRCForge.Editor
 
         private static void Publish(JObject delta)
         {
-            var size = delta.ToString(Newtonsoft.Json.Formatting.None).Length;
+            var size = System.Text.Encoding.UTF8.GetByteCount(delta.ToString(Newtonsoft.Json.Formatting.None));
+            if (size > 8192)
+            {
+                delta = new JObject { ["resync"] = true };
+                size = 16;
+            }
             lock (Gate)
             {
                 Ring.Enqueue((++seq, delta, size));
@@ -109,6 +116,7 @@ namespace VRCForge.Editor
         {
             var ids = changed.Distinct().Select(id => id.ToString()).ToArray();
             if (ids.Length == 0) return;
+            EngramRead.Invalidate();
             Last.Clear();
             Publish(new JObject { ["dirty"] = new JArray(ids) });
         }
@@ -178,7 +186,9 @@ namespace VRCForge.Editor
                         break;
                     default:
                         // A scene-wide change cannot be attributed to any particular object.
-                        Detach();
+                        EngramRead.Invalidate();
+                        Last.Clear();
+                        Publish(new JObject { ["sceneReset"] = true, ["resync"] = true });
                         return;
                 }
             }
@@ -189,6 +199,7 @@ namespace VRCForge.Editor
         {
             var paths = changes.SelectMany(group => group).Distinct().ToArray();
             if (paths.Length == 0) return;
+            EngramRead.Invalidate();
             Last.Clear();
             Publish(new JObject { ["paths"] = new JArray(paths) });
         }
@@ -229,11 +240,26 @@ namespace VRCForge.Editor
                 foreach (var item in roots)
                 {
                     if (!item) continue;
+                    if (EditorUtility.IsPersistent(item) && !EditorUtility.IsDirty(item))
+                    {
+                        ConfirmAssets(new[] { item });
+                        continue;
+                    }
+                    if (!(item is GameObject))
+                    {
+                        Publish(new JObject { ["dirty"] = new JArray(Live(item)), ["resync"] = true });
+                        continue;
+                    }
                     var node = EngramFacts.Read(item);
                     if (node == null) continue;
                     var id = Id(item);
                     if (Last.TryGetValue(id, out var prior) && JToken.DeepEquals(prior, node)) continue;
                     if (item is GameObject && node["goid"]?.Type == JTokenType.Null) Seen[id] = item;
+                    if (((JArray)node["edges"]).Count > 32)
+                    {
+                        Publish(new JObject { ["resync"] = true });
+                        continue;
+                    }
                     Last[id] = node;
                     Publish(new JObject { ["node"] = node });
                 }

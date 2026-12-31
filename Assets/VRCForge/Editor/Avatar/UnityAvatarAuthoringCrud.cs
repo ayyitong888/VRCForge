@@ -647,8 +647,9 @@ namespace VRCForge.Editor
                 var rootMenuAssetPath = root != null ? AssetDatabase.GetAssetPath(root)
                     : GeneratedAssetPaths.UniqueAssetPath($"{assetDir}/{AvatarAuthoringCrudCore.Sanitize(descriptor.name, "Avatar")}_ExpressionsMenu.asset");
                 var type = ParseMenuControlType(controlTypeText);
-                var exists = MenuContainsControl(root, menuPath, controlName, parameterName, Mathf.RoundToInt(controlValue), new HashSet<int>(), 0);
-                var newMenuAssetPaths = PlanMenuAssetPaths(root, menuPath, assetDir, rootMenuAssetPath, controlName, type, exists);
+                var placement = ExpressionMenuPlacement.Resolve(root, menuPath, assetDir, rootMenuAssetPath,
+                    controlName, type == VRCExpressionsMenu.Control.ControlType.SubMenu);
+                var newMenuAssetPaths = placement.NewMenuAssetPaths;
                 var checkpointAssetPaths = AnimatorControllerAssets.CheckpointAssetPaths(
                     ExpressionWritePersistence.Capture(root).Keys
                         .Concat(new[] { rootMenuAssetPath })
@@ -665,7 +666,9 @@ namespace VRCForge.Editor
                     parameterName,
                     controlValue,
                     willCreateRootMenu = root == null,
-                    willCreateControl = !exists,
+                    willCreateControl = placement.Control == null,
+                    resolvedMenuPath = placement.ResolvedPath,
+                    targetMenuAssetPath = placement.TargetAssetPath,
                     assetDir,
                     rootMenuAssetPath,
                     newMenuAssetPaths,
@@ -693,37 +696,31 @@ namespace VRCForge.Editor
                 foreach (var path in newMenuAssetPaths) recovery.Capture(path);
                 recovery.Begin();
                 if (rootWasMissing) Undo.RegisterCompleteObjectUndo(descriptor, "Assign expression menu");
-                foreach (var path in persistenceBefore.Keys)
-                    Undo.RegisterCompleteObjectUndo(AssetDatabase.LoadAssetAtPath<VRCExpressionsMenu>(path), "Ensure expression menu");
                 mutationStarted = true;
                 root = AvatarAuthoringCrudCore.EnsureRootMenuAsset(descriptor, assetDir, rootMenuAssetPath);
                 trackedRoot = root;
                 transactionHandle = AssetDatabase.GetAssetPath(root);
-                var plannedMenuPaths = new Queue<string>(newMenuAssetPaths);
-                var target = EnsureMenuPath(root, menuPath, assetDir, plannedMenuPaths);
+                var target = placement.Apply(root, assetDir);
                 Undo.RegisterCompleteObjectUndo(target, "Ensure expression menu control");
-                var created = false;
-                var control = FindControlByName(target, controlName);
-                if (control == null)
+                var control = placement.Control;
+                var created = control == null;
+                if (created)
                 {
-                    target = EnsureMenuHasRoom(target, assetDir, plannedMenuPaths);
-                    Undo.RegisterCompleteObjectUndo(target, "Ensure expression menu control");
+                    target.controls ??= new List<VRCExpressionsMenu.Control>();
                     control = new VRCExpressionsMenu.Control { name = controlName };
                     target.controls.Add(control);
-                    created = true;
                 }
                 UpdateControl(control, type, parameterName, controlValue);
                 if (type == VRCExpressionsMenu.Control.ControlType.SubMenu && control.subMenu == null)
                 {
                     var subMenu = ScriptableObject.CreateInstance<VRCExpressionsMenu>();
                     subMenu.controls = new List<VRCExpressionsMenu.Control>();
-                    var subPath = plannedMenuPaths.Dequeue();
+                    var subPath = placement.ControlSubMenuPath;
                     AvatarAuthoringCrudCore.EnsureAssetFolder(assetDir);
                     AssetDatabase.CreateAsset(subMenu, subPath);
                     Undo.RegisterCreatedObjectUndo(subMenu, "Create submenu asset");
                     control.subMenu = subMenu;
                 }
-                EditorUtility.SetDirty(root);
                 EditorUtility.SetDirty(target);
                 var persistedReadback = ExpressionWritePersistence.SaveAndVerify(persistenceBefore, root, descriptor, rootWasMissing, true, checkpointAssetPaths, target);
                 var readbackRoot = AssetDatabase.LoadAssetAtPath<VRCExpressionsMenu>(transactionHandle);
@@ -763,9 +760,16 @@ namespace VRCForge.Editor
                     parameterName,
                     controlFloat = controlValue,
                     controlCreated = created,
+                    resolvedMenuPath = placement.ResolvedPath,
+                    targetMenuAssetPath = placement.TargetAssetPath,
                     rootMenuPath = transactionHandle,
                     transaction
                 });
+            }
+            catch (ExpressionMenuPlacement.Ambiguous ex)
+            {
+                return VRCForgeToolResult.RejectedBeforeMutation("ambiguous_menu_path", ex.Message,
+                    "unity_core_tool", "preflight", details: new { candidates = ex.Candidates });
             }
             catch (Exception ex)
             {
@@ -877,140 +881,6 @@ namespace VRCForge.Editor
             return VRCExpressionsMenu.Control.ControlType.Toggle;
         }
 
-        private static List<string> PlanMenuAssetPaths(VRCExpressionsMenu root, string menuPath, string assetDir,
-            string rootMenuAssetPath, string controlName, VRCExpressionsMenu.Control.ControlType type, bool controlExists)
-        {
-            var reserved = new List<string> { rootMenuAssetPath };
-            var current = root;
-            foreach (var rawPart in menuPath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                var part = rawPart.Trim();
-                if (string.IsNullOrWhiteSpace(part)) continue;
-                var existing = (current?.controls ?? new List<VRCExpressionsMenu.Control>()).SingleOrDefault(item => item != null && item.name == part && item.type == VRCExpressionsMenu.Control.ControlType.SubMenu && item.subMenu != null);
-                if (existing != null)
-                {
-                    current = existing.subMenu;
-                    continue;
-                }
-                PlanMenuRoom(current, assetDir, reserved);
-                GeneratedAssetPaths.ReserveAssetPath($"{assetDir}/{AvatarAuthoringCrudCore.Sanitize(part, "Menu")}_SubMenu.asset", reserved, GeneratedAssetPaths.UniqueAssetPath);
-                current = null;
-            }
-            if (!controlExists) PlanMenuRoom(current, assetDir, reserved);
-            if (type == VRCExpressionsMenu.Control.ControlType.SubMenu
-                && (!controlExists || FindControlByName(current, controlName)?.subMenu == null))
-                GeneratedAssetPaths.ReserveAssetPath($"{assetDir}/{AvatarAuthoringCrudCore.Sanitize(controlName, "Menu")}_SubMenu.asset", reserved, GeneratedAssetPaths.UniqueAssetPath);
-            return reserved.Skip(1).ToList();
-        }
-
-        private static void PlanMenuRoom(VRCExpressionsMenu menu, string assetDir, List<string> reserved, HashSet<int> visited = null)
-        {
-            if ((menu?.controls?.Count ?? 0) < VRCExpressionsMenu.MAX_CONTROLS) return;
-            visited = visited ?? new HashSet<int>();
-            if (!visited.Add(menu.GetInstanceID())) throw new InvalidOperationException("Expression menu overflow contains a cycle.");
-            var overflow = (menu?.controls ?? new List<VRCExpressionsMenu.Control>()).SingleOrDefault(item => item != null && item.name == "More" && item.type == VRCExpressionsMenu.Control.ControlType.SubMenu && item.subMenu != null);
-            if (overflow != null)
-                PlanMenuRoom(overflow.subMenu, assetDir, reserved, visited);
-            else
-                GeneratedAssetPaths.ReserveAssetPath($"{assetDir}/Overflow_SubMenu.asset", reserved, GeneratedAssetPaths.UniqueAssetPath);
-        }
-
-        private static VRCExpressionsMenu EnsureMenuPath(VRCExpressionsMenu root, string menuPath, string assetDir, Queue<string> plannedMenuPaths)
-        {
-            if (root.controls == null)
-            {
-                root.controls = new List<VRCExpressionsMenu.Control>();
-            }
-            var current = root;
-            foreach (var rawPart in menuPath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                var part = rawPart.Trim();
-                if (string.IsNullOrWhiteSpace(part))
-                {
-                    continue;
-                }
-                var existing = (current?.controls ?? new List<VRCExpressionsMenu.Control>()).SingleOrDefault(item => item != null && item.name == part && item.type == VRCExpressionsMenu.Control.ControlType.SubMenu && item.subMenu != null);
-                if (existing != null)
-                {
-                    current = existing.subMenu;
-                    if (current.controls == null) current.controls = new List<VRCExpressionsMenu.Control>();
-                    continue;
-                }
-
-                current = EnsureMenuHasRoom(current, assetDir, plannedMenuPaths);
-                var subMenu = ScriptableObject.CreateInstance<VRCExpressionsMenu>();
-                subMenu.controls = new List<VRCExpressionsMenu.Control>();
-                AvatarAuthoringCrudCore.EnsureAssetFolder(assetDir);
-                var subPath = plannedMenuPaths.Dequeue();
-                AssetDatabase.CreateAsset(subMenu, subPath);
-                Undo.RegisterCreatedObjectUndo(subMenu, "Create submenu asset");
-                current.controls.Add(new VRCExpressionsMenu.Control
-                {
-                    name = part,
-                    type = VRCExpressionsMenu.Control.ControlType.SubMenu,
-                    subMenu = subMenu
-                });
-                EditorUtility.SetDirty(current);
-                current = subMenu;
-            }
-            return current;
-        }
-
-        private static VRCExpressionsMenu EnsureMenuHasRoom(VRCExpressionsMenu menu, string assetDir, Queue<string> plannedMenuPaths)
-        {
-            if (menu.controls == null)
-            {
-                menu.controls = new List<VRCExpressionsMenu.Control>();
-            }
-            if (menu.controls.Count < VRCExpressionsMenu.MAX_CONTROLS)
-            {
-                return menu;
-            }
-            var existingOverflow = (menu?.controls ?? new List<VRCExpressionsMenu.Control>()).SingleOrDefault(item => item != null && item.name == "More" && item.type == VRCExpressionsMenu.Control.ControlType.SubMenu && item.subMenu != null);
-            if (existingOverflow?.subMenu != null)
-            {
-                if (existingOverflow.subMenu.controls == null)
-                {
-                    existingOverflow.subMenu.controls = new List<VRCExpressionsMenu.Control>();
-                }
-                return EnsureMenuHasRoom(existingOverflow.subMenu, assetDir, plannedMenuPaths);
-            }
-            AvatarAuthoringCrudCore.EnsureAssetFolder(assetDir);
-            var overflow = ScriptableObject.CreateInstance<VRCExpressionsMenu>();
-            overflow.controls = new List<VRCExpressionsMenu.Control>();
-            var overflowPath = plannedMenuPaths.Dequeue();
-            AssetDatabase.CreateAsset(overflow, overflowPath);
-            Undo.RegisterCreatedObjectUndo(overflow, "Create overflow submenu");
-            var moved = menu.controls[menu.controls.Count - 1];
-            menu.controls.RemoveAt(menu.controls.Count - 1);
-            overflow.controls.Add(moved);
-            menu.controls.Add(new VRCExpressionsMenu.Control
-            {
-                name = "More",
-                type = VRCExpressionsMenu.Control.ControlType.SubMenu,
-                subMenu = overflow
-            });
-            EditorUtility.SetDirty(overflow);
-            EditorUtility.SetDirty(menu);
-            return overflow;
-        }
-
-
-
-        private static bool MenuContainsControl(VRCExpressionsMenu menu, string menuPath, string controlName, string parameterName, int intValue, HashSet<int> visited, int depth)
-        {
-            var target = FindMenuByPath(menu, menuPath, visited, depth);
-            return FindControlByName(target, controlName) != null;
-        }
-
-        private static VRCExpressionsMenu.Control FindControlByName(VRCExpressionsMenu menu, string controlName)
-        {
-            var matches = (menu?.controls ?? new List<VRCExpressionsMenu.Control>())
-                .Where(control => control != null && string.Equals(control.name, controlName, StringComparison.Ordinal)).ToArray();
-            if (matches.Length > 1) throw new InvalidOperationException("Expression control name is ambiguous in the requested menu: " + controlName);
-            return matches.Length == 1 ? matches[0] : null;
-        }
-
         private static void UpdateControl(VRCExpressionsMenu.Control control,
             VRCExpressionsMenu.Control.ControlType type, string parameterName, float value)
         {
@@ -1020,29 +890,152 @@ namespace VRCForge.Editor
                 : new VRCExpressionsMenu.Control.Parameter { name = parameterName };
         }
 
-        private static VRCExpressionsMenu FindMenuByPath(VRCExpressionsMenu menu, string menuPath, HashSet<int> visited, int depth)
-        {
-            if (menu == null || depth > 8 || !visited.Add(menu.GetInstanceID()))
-            {
-                return null;
-            }
-            var parts = menuPath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-            return FindMenuByPathParts(menu, parts, 0, visited, depth);
-        }
-
-        private static VRCExpressionsMenu FindMenuByPathParts(VRCExpressionsMenu menu, string[] parts, int index, HashSet<int> visited, int depth)
-        {
-            if (index >= parts.Length)
-            {
-                return menu;
-            }
-            if (menu.controls == null)
-            {
-                return null;
-            }
-            var control = (menu?.controls ?? new List<VRCExpressionsMenu.Control>()).SingleOrDefault(item => item != null && item.name == parts[index] && item.type == VRCExpressionsMenu.Control.ControlType.SubMenu && item.subMenu != null);
-            return control == null ? null : FindMenuByPathParts(control.subMenu, parts, index + 1, visited, depth + 1);
-        }
     }
 
+    // Preview and apply use the same page and list of new assets. Only pages created for
+    // this owner are implicit continuations. Ordinary submenus require an explicit path.
+    internal sealed class ExpressionMenuPlacement
+    {
+        internal sealed class Ambiguous : InvalidOperationException
+        {
+            internal readonly object[] Candidates;
+
+            internal Ambiguous(string name, object[] candidates)
+                : base("Expression menu name is ambiguous: " + name) => Candidates = candidates;
+        }
+
+        private readonly List<(string name, string path, int moveIndex)> steps = new();
+        private readonly List<string> reserved = new();
+        private VRCExpressionsMenu owner;
+        internal VRCExpressionsMenu.Control Control { get; private set; }
+        internal string ResolvedPath { get; private set; }
+        internal string TargetAssetPath { get; private set; }
+        internal string ControlSubMenuPath { get; private set; }
+        internal string[] NewMenuAssetPaths => reserved.Skip(1).ToArray();
+
+        private static string PageLabel(VRCExpressionsMenu menu) =>
+            "VRCForge.MenuPage." + AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(menu));
+
+        private static IEnumerable<(VRCExpressionsMenu menu, string path)> Pages(VRCExpressionsMenu menu, string path)
+        {
+            var visited = new HashSet<VRCExpressionsMenu>();
+            while (menu != null)
+            {
+                if (!visited.Add(menu)) throw new InvalidOperationException("Expression menu overflow contains a cycle.");
+                yield return (menu, path);
+                var label = PageLabel(menu);
+                var link = menu.controls?.SingleOrDefault(c => c?.type == VRCExpressionsMenu.Control.ControlType.SubMenu
+                    && c.subMenu != null && AssetDatabase.GetLabels(c.subMenu).Contains(label, StringComparer.OrdinalIgnoreCase));
+                if (link == null) yield break;
+                path = Join(path, link.name);
+                menu = link.subMenu;
+            }
+        }
+
+        private static string Join(string parent, string name) => string.IsNullOrEmpty(parent) ? name : parent + "/" + name;
+
+        internal static ExpressionMenuPlacement Resolve(VRCExpressionsMenu root, string menuPath, string assetDir,
+            string rootAssetPath, string controlName, bool createControlSubMenu)
+        {
+            var plan = new ExpressionMenuPlacement { owner = root, ResolvedPath = "", TargetAssetPath = rootAssetPath };
+            plan.reserved.Add(rootAssetPath);
+            var parts = menuPath.Replace('\\', '/').Split('/').Select(part => part.Trim()).Where(part => part.Length > 0).ToArray();
+            for (var index = 0; index <= parts.Length; index++)
+            {
+                var final = index == parts.Length;
+                var name = final ? controlName : parts[index];
+                var pages = Pages(plan.owner, plan.ResolvedPath).ToArray();
+                var matches = pages.SelectMany(page => (page.menu.controls ?? new List<VRCExpressionsMenu.Control>())
+                    .Select((item, slot) => new { page, item, slot }).Where(hit => hit.item?.name == name)).ToArray();
+                if (matches.Length > 1)
+                    throw new Ambiguous(name, matches.Select(hit => new
+                    {
+                        menuPath = hit.page.path, menuAssetPath = AssetDatabase.GetAssetPath(hit.page.menu),
+                        controlIndex = hit.slot, controlType = hit.item.type.ToString(),
+                        subMenuAssetPath = hit.item.subMenu == null ? "" : AssetDatabase.GetAssetPath(hit.item.subMenu)
+                    }).ToArray());
+                if (matches.Length == 0)
+                {
+                    if (pages.Length > 0)
+                    {
+                        var page = pages.FirstOrDefault(p => (p.menu.controls?.Count ?? 0) < VRCExpressionsMenu.MAX_CONTROLS);
+                        if (page.menu == null) page = pages.Last();
+                        plan.owner = page.menu;
+                        plan.ResolvedPath = page.path;
+                        plan.TargetAssetPath = AssetDatabase.GetAssetPath(page.menu);
+                        plan.EnsureMenuHasRoom(assetDir, name);
+                    }
+                    for (; index < parts.Length; index++) plan.AddMenu(assetDir, parts[index], -1);
+                    break;
+                }
+                var match = matches[0];
+                if (final)
+                {
+                    plan.owner = match.page.menu;
+                    plan.ResolvedPath = match.page.path;
+                    plan.TargetAssetPath = AssetDatabase.GetAssetPath(plan.owner);
+                    plan.Control = match.item;
+                    break;
+                }
+                if (match.item.type != VRCExpressionsMenu.Control.ControlType.SubMenu || match.item.subMenu == null)
+                    throw new InvalidOperationException("The requested menu segment is not a linked submenu: " + name);
+                plan.ResolvedPath = Join(match.page.path, name);
+                plan.owner = match.item.subMenu;
+            }
+            if (createControlSubMenu && plan.Control?.subMenu == null)
+                plan.ControlSubMenuPath = plan.Reserve(assetDir, controlName);
+            return plan;
+        }
+
+        private string Reserve(string assetDir, string name) => GeneratedAssetPaths.ReserveAssetPath(
+            $"{assetDir}/{AvatarAuthoringCrudCore.Sanitize(name, "Menu")}_SubMenu.asset",
+            reserved, GeneratedAssetPaths.UniqueAssetPath);
+
+        private void AddMenu(string assetDir, string name, int moveIndex)
+        {
+            TargetAssetPath = Reserve(assetDir, moveIndex < 0 ? name : "Overflow");
+            steps.Add((name, TargetAssetPath, moveIndex));
+            ResolvedPath = Join(ResolvedPath, name);
+        }
+
+        private void EnsureMenuHasRoom(string assetDir, string requestedName)
+        {
+            var controls = owner.controls;
+            if (controls == null || controls.Count < VRCExpressionsMenu.MAX_CONTROLS) return;
+            if (controls.Count > VRCExpressionsMenu.MAX_CONTROLS)
+                throw new InvalidOperationException("The expression menu already exceeds the SDK control limit.");
+            var name = "More";
+            for (var n = 2; requestedName == name || controls.Any(c => c?.name == name); n++) name = "More " + n;
+            var move = controls.FindLastIndex(c => c != null && c.type != VRCExpressionsMenu.Control.ControlType.SubMenu);
+            AddMenu(assetDir, name, move < 0 ? controls.Count - 1 : move);
+        }
+
+        internal VRCExpressionsMenu Apply(VRCExpressionsMenu root, string assetDir)
+        {
+            var target = owner ?? root;
+            foreach (var step in steps)
+            {
+                AvatarAuthoringCrudCore.EnsureAssetFolder(assetDir);
+                Undo.RegisterCompleteObjectUndo(target, "Add expression submenu");
+                target.controls ??= new List<VRCExpressionsMenu.Control>();
+                var child = ScriptableObject.CreateInstance<VRCExpressionsMenu>();
+                child.controls = new List<VRCExpressionsMenu.Control>();
+                if (step.moveIndex >= 0)
+                {
+                    child.controls.Add(target.controls[step.moveIndex]);
+                    target.controls.RemoveAt(step.moveIndex);
+                }
+                AssetDatabase.CreateAsset(child, step.path);
+                Undo.RegisterCreatedObjectUndo(child, "Create expression submenu");
+                if (step.moveIndex >= 0) AssetDatabase.SetLabels(child, new[] { PageLabel(target) });
+                target.controls.Add(new VRCExpressionsMenu.Control
+                {
+                    name = step.name, type = VRCExpressionsMenu.Control.ControlType.SubMenu, subMenu = child
+                });
+                EditorUtility.SetDirty(target);
+                target = child;
+            }
+            return target;
+        }
+    }
 }

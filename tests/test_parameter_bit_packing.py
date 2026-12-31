@@ -54,7 +54,7 @@ def exclusions() -> list[dict]:
             "name": "FT/JawOpen",
             "type": "Float",
             "networkSynced": False,
-            "reasons": ["face_tracking", "float_or_int", "osc_or_unmapped", "not_network_synced"],
+            "reasons": ["float_or_int", "osc_or_unmapped", "not_network_synced", "not_toggle_only"],
             "stateDigest": "4" * 64,
         },
         {

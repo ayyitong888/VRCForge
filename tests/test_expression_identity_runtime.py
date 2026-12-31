@@ -10,7 +10,7 @@ def read_source(file):
 def test_expression_identity_rejects_ambiguous_names_before_mutation(tmp_path):
  p=tmp_path
  s=read_source('UnityAvatarPrimitiveCrud.cs');a=read_source('UnityAvatarAuthoringCrud.cs')
- methods='static class Param {'+_public(s,'private static void Apply(string action, VRCExpressionParameters')+'} static class Menu {'+_public(s,'private static int ResolveControlIndex')+_public(s,'private static VRCExpressionsMenu TryResolveMenu')+'} static class EnsureMenu {'+_public(a,'private static VRCExpressionsMenu FindMenuByPath')+_public(a,'private static VRCExpressionsMenu FindMenuByPathParts')+'} static class AvatarAuthoringCrudCore {'+_public(a,'internal static VRCExpressionParameters.ValueType ParseExpressionParameterType')+'}'
+ methods='static class Param {'+_public(s,'private static void Apply(string action, VRCExpressionParameters')+'} static class Menu {'+_public(s,'private static int ResolveControlIndex')+_public(s,'private static VRCExpressionsMenu TryResolveMenu')+'} static class AvatarAuthoringCrudCore {'+_public(a,'internal static VRCExpressionParameters.ValueType ParseExpressionParameterType')+'}'
  methods+=('static class ValidationAnchor{}')
  if 'private static void ValidateRequest' in s:
   methods=methods.replace('static class Param {','static class Param {'+_extract(s,'private static void ValidateRequest'))
@@ -35,16 +35,15 @@ def test_expression_identity_rejects_ambiguous_names_before_mutation(tmp_path):
  var first=new VRCExpressionsMenu();var second=new VRCExpressionsMenu();var root=new VRCExpressionsMenu{controls=new List<VRCExpressionsMenu.Control>{new VRCExpressionsMenu.Control{name="Sub",type=VRCExpressionsMenu.Control.ControlType.SubMenu,subMenu=first},new VRCExpressionsMenu.Control{name="Sub",type=VRCExpressionsMenu.Control.ControlType.SubMenu,subMenu=second}}};
  Reject(()=>Menu.ResolveControlIndex(root,JObject.Parse(@"{""controlName"":""Sub""}")),"manage control ambiguity");
  Reject(()=>Menu.TryResolveMenu(root,"Sub"),"manage submenu ambiguity");
- Reject(()=>EnsureMenu.FindMenuByPath(root,"Sub",new HashSet<int>(),0),"ensure submenu ambiguity");
  asset.parameters=new[]{new VRCExpressionParameters.Parameter{name="A"},new VRCExpressionParameters.Parameter{name="B"}};
  Param.Apply("rename",asset,JObject.Parse(@"{""parameterName"":""A"",""newName"":""C""}"));
  Param.Apply("reorder",asset,JObject.Parse(@"{""orderNames"":[""B""]}"));if(string.Join(",",asset.parameters.Select(x=>x.name))!="B,C")throw new Exception("valid parameter operations changed");
- root.controls.RemoveAt(1);if(Menu.ResolveControlIndex(root,JObject.Parse(@"{""controlName"":""Sub""}"))!=0||Menu.TryResolveMenu(root,"Sub")!=first||EnsureMenu.FindMenuByPath(root,"Sub",new HashSet<int>(),0)!=first)throw new Exception("unique menu paths changed");
+ root.controls.RemoveAt(1);if(Menu.ResolveControlIndex(root,JObject.Parse(@"{""controlName"":""Sub""}"))!=0||Menu.TryResolveMenu(root,"Sub")!=first)throw new Exception("unique menu paths changed");
  Console.WriteLine("UNIQUE_PRESERVED");return 0;}}
  '''
  (p/'Program.cs').write_text(program,encoding='utf8');sdk=Path('C:/Program Files/dotnet/sdk');newtonsoft=sorted(sdk.glob('*/Newtonsoft.Json.dll'))[-1]
  (p/'probe.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>netcoreapp3.1</TargetFramework></PropertyGroup><ItemGroup><Reference Include="Newtonsoft.Json"><HintPath>'+str(newtonsoft)+'</HintPath></Reference></ItemGroup></Project>',encoding='utf8')
  r=subprocess.run(['dotnet','run','--project',str(p/'probe.csproj'),'--nologo'],capture_output=True,text=True,timeout=45)
  assert r.returncode==0,r.stdout+r.stderr
- assert r.stdout.count('REJECTED')==6,r.stdout+r.stderr
+ assert r.stdout.count('REJECTED')==5,r.stdout+r.stderr
  assert 'UNIQUE_PRESERVED' in r.stdout

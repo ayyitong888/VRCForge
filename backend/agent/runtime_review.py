@@ -79,7 +79,7 @@ def observation_evidence(steps):
             task_states = ensure_list(task_receipt.get("stateIndices"))
             task_views = set(ensure_list(task_receipt.get("viewIndices")))
             batch = ensure_dict(result.get("stateBatch"))
-            timed = (not result.get("observationRunId") and not receipts and "stateIndices" not in batch
+            timed = (run_id == result.get("jobId") and not receipts and "stateIndices" not in batch
                      and bool(ensure_list(result.get("parameterSteps"))))
             if timed:
                 task_views = set(range(1 + len(ensure_list(batch.get("additionalViews")))))

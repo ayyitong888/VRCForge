@@ -47,6 +47,75 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void ABlendshapeOnTheShoeCannotMoveTheFacePortrait()
+        {
+            var avatar = new GameObject("CaptureAvatar");
+            var torso = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            torso.name = "MeshA";
+            torso.transform.SetParent(avatar.transform);
+            torso.transform.position = Vector3.up * .95f;
+            torso.transform.localScale = new Vector3(.45f, 1.7f, .25f);
+            var shoe = new GameObject("Shoe").AddComponent<SkinnedMeshRenderer>();
+            shoe.transform.SetParent(avatar.transform);
+            shoe.transform.position = Vector3.up * .06f;
+            var mesh = Object.Instantiate(torso.GetComponent<MeshFilter>().sharedMesh);
+            try
+            {
+                var vertices = mesh.vertices;
+                var weights = new BoneWeight[vertices.Length];
+                for (int i = 0; i < vertices.Length; i++)
+                {
+                    vertices[i] *= .1f;
+                    weights[i] = new BoneWeight { boneIndex0 = 0, weight0 = 1f };
+                }
+                mesh.vertices = vertices;
+                mesh.boneWeights = weights;
+                mesh.bindposes = new[] { Matrix4x4.identity };
+                mesh.RecalculateBounds();
+                shoe.bones = new[] { shoe.transform };
+                shoe.rootBone = shoe.transform;
+                shoe.sharedMesh = mesh;
+                var measure = typeof(SceneViewCaptureTool).GetMethod("MeasureSubject", BindingFlags.NonPublic | BindingFlags.Static);
+                Bounds Face() => (Bounds)measure.Invoke(null, new object[] { avatar.transform, true, null, default(Bounds) });
+                var control = Face();
+                mesh.AddBlendShapeFrame("Clip", 100, new Vector3[vertices.Length], null, null);
+                Assert.That(Face().center.y, Is.EqualTo(control.center.y).Within(.001f));
+                Assert.That(control.center.y, Is.GreaterThan(1f));
+            }
+            finally { Object.DestroyImmediate(mesh); }
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator ActiveScreenCameraUsesTagAndVisibleLayers()
+        {
+            yield return new UnityEngine.TestTools.EnterPlayMode();
+            var main = new GameObject("BuildCam").AddComponent<Camera>();
+            main.tag = "MainCamera";
+            var side = new GameObject("SideCam").AddComponent<Camera>();
+            side.depth = 5;
+            var ui = new GameObject("Overlay").AddComponent<Camera>();
+            ui.depth = 10;
+            ui.cullingMask = 1 << LayerMask.NameToLayer("UI");
+            var resolve = typeof(SceneViewCaptureTool).GetMethod("ResolveActiveGameCamera", BindingFlags.NonPublic | BindingFlags.Static);
+            Camera Selected() => (Camera)resolve.Invoke(null, null);
+            Assert.AreEqual(main, Selected());
+            var rt = RenderTexture.GetTemporary(128, 128);
+            try
+            {
+                main.targetTexture = rt;
+                Assert.AreEqual(side, Selected());
+            }
+            finally
+            {
+                main.targetTexture = null;
+                RenderTexture.ReleaseTemporary(rt);
+            }
+            side.enabled = main.enabled = false;
+            Assert.IsNull(Selected());
+            yield return new UnityEngine.TestTools.ExitPlayMode();
+        }
+
+        [Test]
         public void CaptureRendersChangedBlendShapeBeforeTheNextEditorFrame()
         {
             var camera = new GameObject("Capture").AddComponent<Camera>();
@@ -127,7 +196,8 @@ namespace VRCForge.Tests.EditMode
                 Assert.That(center + upperSize, Is.InRange(2f, 2.15f));
                 Assert.That(center - upperSize, Is.InRange(.7f, 1f));
                 foreach (var frame in frames) Assert.IsTrue((bool)frame["projectionVerified"]);
-                Assert.IsFalse((bool)frames[2]["includesFeet"], "The fixture has no Humanoid foot bones.");
+                Assert.AreEqual(JTokenType.Null, frames[2]["includesFeet"].Type);
+                Assert.AreEqual("visible_geometry", (string)frames[2]["framingBasis"]);
             }
             finally
             {

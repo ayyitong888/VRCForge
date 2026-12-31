@@ -696,6 +696,9 @@ class UnityMcpCoreClient:
     def protocol_version(self) -> str:
         return self._connection.negotiated_protocol_version
 
+    def engram_page(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._request("server/engram", params)
+
     def core_info(self) -> dict[str, Any]:
         """Read the compiled version of the paired Core without listing tools."""
 

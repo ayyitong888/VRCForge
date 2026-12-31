@@ -313,6 +313,12 @@ namespace VRCForge.Editor
             executingWrite = writeLane;
             try
             {
+                if (!writeLane && pending.ToolName == EngramRead.Method)
+                {
+                    pending.Response = IsSessionTokenAuthorized(pending.SessionToken)
+                        ? EngramRead.Read(pending.Arguments) : new JObject { ["error"] = "session_expired" };
+                    return;
+                }
                 descriptor = FindTool(pending.ToolName);
                 if (!IsInvocationStillAuthorized(pending, descriptor))
                 {

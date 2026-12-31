@@ -622,7 +622,7 @@ public static class ParameterBitPackingFixtureProbe
             Require(byName.ContainsKey(name), "dangerous exclusion missing");
             Require(!(bool)byName[name]["networkSynced"], "dangerous exclusion sync drift");
         }
-        Require(byName["FT/JawOpen"]["reasons"].Values<string>().Contains("face_tracking"), "face-tracking reason");
+        Require(byName["FT/JawOpen"]["reasons"].Values<string>().Contains("not_network_synced"), "unsynchronized parameter reason");
         Require(byName["Puppet/X"]["reasons"].Values<string>().Contains("puppet"), "puppet reason");
         Require(byName["OSC/Raw"]["reasons"].Values<string>().Contains("osc_or_unmapped"), "OSC reason");
     }

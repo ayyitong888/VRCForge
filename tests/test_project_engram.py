@@ -63,11 +63,12 @@ def test_reader_cursors_gap_reconnect_delayed_frames_play_and_overflow(graph, tm
         graph.gap(p)
         graph.receive(p, frame(session="new", instance="second"))
         graph.receive(p, first)
-        assert graph.cursor(p)["session"] == "new" and not graph.query(args)["observed"]
+        assert graph.cursor(p)["session"] == "new" and graph.query(args)["stale"]
+        assert graph.query(args)["items"][0][0] == TARGET
         graph.receive(p, frame({"node": asset()}, session="new", instance="second", start=0))
         assert graph.query(args)["observed"]
         graph.receive(p, frame(session="new", instance="second", scene=1, seq=2))
-        assert not graph.query(args)["observed"]
+        assert graph.query(args)["items"][0][0] == TARGET
         graph.receive(p, frame({"node": asset()}, session="new", instance="second", scene=1, start=2))
         prior = graph.cursor(p)
         graph.receive(p, frame(session="new", instance="second", scene=1, seq=999))
@@ -84,7 +85,8 @@ def test_disk_reuse_needs_current_clean_hash_and_inbound_direction(graph, tmp_pa
     assert graph.query({**args, "target": SHADER})["items"][0][0] == TARGET
     assert not graph.query({**args, "target": TARGET})["items"]
     graph.close()
-    assert not graph.query(args)["observed"]
+    graph = StructuralGraph(tmp_path / "engram")
+    assert graph.query(args)["stale"]
     graph.receive(tmp_path, frame(proof))
     assert graph.query(args)["revalidated"]
     assert not graph.query({"projectPath": tmp_path / "other"})["observed"]
@@ -93,6 +95,7 @@ def test_disk_reuse_needs_current_clean_hash_and_inbound_direction(graph, tmp_pa
     graph.clear(tmp_path)
     graph.receive(tmp_path, frame(proof))
     assert not graph.query(args)["observed"]
+    graph.close()
 
 
 def test_failure_is_resolved_only_by_same_operation_field_and_verified_value(graph, tmp_path):
@@ -107,22 +110,25 @@ def test_failure_is_resolved_only_by_same_operation_field_and_verified_value(gra
         graph.outcome(tmp_path, tool, args, {**result, **changes})
 
     def facts():
-        return graph.warnings(tmp_path, {"objectId": TARGET}, tool=tool)[0]["facts"][0]
+        return graph.warnings(tmp_path, args, tool=tool)[0]["facts"][0]
 
     observe("_Color", ok=False, errorCode="property_mismatch")
     args["steps"][0]["args"]["values"] = {"_Glossiness": 0.25}
     observe("_Glossiness")
-    assert facts()["unresolved"]
+    assert not graph.warnings(tmp_path, args, tool=tool)
     args["steps"][0]["args"]["values"] = {"_Color": [0, 1, 0, 1]}
+    assert facts()["unresolved"]
     observe("_Color", verified=False)
     observe("_Color", readback={})
     assert facts()["unresolved"]
     observe("_Color")
     assert facts()["verifiedFix"]["value"] == [0, 1, 0, 1]
     graph.close()
-    assert b"private conversation" not in graph.path.read_bytes()
+    assert b"private conversation" not in graph.path_for(tmp_path).read_bytes()
+    graph = StructuralGraph(tmp_path / "engram")
     graph.receive(tmp_path, frame({"node": asset()}))
     assert facts()["verifiedFix"]["property"] == "_Color"
+    graph.close()
 
 
 @pytest.mark.parametrize("name", ["Smile", "Motion 1.A-[B]"])
@@ -151,7 +157,7 @@ def test_blend_correction_matches_renderer_and_shape_and_accepts_zero(graph, tmp
                     "operation": "blend", "historicalReadbackVerified": True}
     # The previous readback is still evidence in the local cache. A past
     # successful weight cannot tell the agent how the current outfit fits.
-    saved, = graph.db.execute("SELECT fix FROM corrections").fetchone()
+    saved, = graph.project(tmp_path).db.execute("SELECT fix FROM corrections").fetchone()
     assert json.loads(saved) == {"operation": "blend", "type": owner, "property": name, "value": 0}
 
 
@@ -172,7 +178,7 @@ def test_serialized_property_observations_preserve_paths(graph, tmp_path, path, 
         assert not warnings
 
 
-def test_request_tail_and_anomaly_hit_only_once_per_turn(tmp_path, graph):
+def test_boundary_header_once_and_no_ordinary_read_injection(tmp_path, graph):
     project = tmp_path / "Project"
     project.mkdir()
     graph.receive(project, frame({"node": dict(asset(), issues=[["empty_material_slot", "0"]])}))
@@ -190,7 +196,7 @@ def test_request_tail_and_anomaly_hit_only_once_per_turn(tmp_path, graph):
     last = model.requests[-1]["messages"]
     assert last.count(heads[0]) == 1
     hits = [m for m in last if m["role"] == "tool" and "engramFacts" in m["content"]]
-    assert len(hits) == 1
+    assert not hits
     assert not graph.warnings(project, {"globalObjectId": "unobserved"}, tool="write")
 
 

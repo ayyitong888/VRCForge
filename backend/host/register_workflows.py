@@ -130,7 +130,7 @@ def register_avatar_workflows(
         "read/debug", unity_animation.scan_avatar_reference_diagnostics_sync,
         write=False,
     )
-    registry.register_tool("vrcforge_scan_wardrobe", "When to use: Inspect Int wardrobe patterns across menu values, FX AnyState and ordinary-state Equals transitions, clip object toggles, and Write Defaults for resolved destinations in the first matching layer. Check shared object paths and clips across outfits before editing. Multiple or unresolved destinations remain ambiguous and require further FX/clip reads. When NOT to use: Do not infer complete topology or live switching effects from this scan alone. Negative example: an ambiguous candidate is not a verified safe switching sequence.", "read/debug", wardrobe_outfit_workflows.scan_wardrobe, write=False)
+    registry.register_tool("vrcforge_scan_wardrobe", "When to use: Inspect Int wardrobe patterns across menu values, FX AnyState and ordinary-state Equals transitions, clip object toggles, and Write Defaults for resolved destinations across all matching layers. Layer-qualified candidates include transition conditions and activation curves. Check shared object paths and clips across outfits before editing. Multiple or unresolved destinations remain ambiguous and require further FX/clip reads. When NOT to use: Do not infer complete topology or live switching effects from this scan alone. Negative example: an ambiguous candidate is not a verified safe switching sequence.", "read/debug", wardrobe_outfit_workflows.scan_wardrobe, write=False)
     registry.register_tool(
         "vrcforge_scan_parameters",
         (

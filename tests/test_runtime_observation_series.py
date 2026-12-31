@@ -79,14 +79,24 @@ def test_four_states_three_simultaneous_views_fit_in_one_play_with_dynamic_durat
     assert [step["timeSeconds"] for step in tasks[0]["parameterSteps"]] == [1.1, 2.2]
 
 
-def test_state_batch_custom_earliest_delay_respects_core_fixed_pair_delay(tmp_path):
+def test_state_batch_custom_delay_reaches_every_core_task_and_review(tmp_path):
     request = domain.prepare_request(series(3, settleDelaySeconds=.7), tmp_path)
     assert [step["timeSeconds"] for step in request["parameterSteps"]] == [.7, 1.4]
-    assert request["durationSeconds"] == 4.05
+    assert request["durationSeconds"] == 2.85
+    assert observation.observation_core_arguments(request)["settleDelaySeconds"] == .7
     slower = domain.prepare_request(series(3, settleDelaySeconds=2.0), tmp_path)
     assert [step["timeSeconds"] for step in slower["parameterSteps"]] == [2.0, 4.0]
-    assert slower["durationSeconds"] == 5.35
-    assert domain.prepare_request(series(1, settleDelaySeconds=10), tmp_path)["durationSeconds"] == 1.35
+    assert slower["durationSeconds"] == 6.75
+    multiple = domain.prepare_request(series(4, settleDelaySeconds=.7), tmp_path)
+    assert all(t["settleDelaySeconds"] == .7 for t in [multiple, *multiple["observationTasks"]])
+    assert domain.prepare_request(series(1, settleDelaySeconds=10), tmp_path)["durationSeconds"] == 10
+
+
+@pytest.mark.parametrize("path", [" Root/Avatar", "Root/Avatar "])
+def test_observation_paths_reject_outer_whitespace_before_approval(tmp_path, path):
+    for request in (series(), args()):
+        with pytest.raises(ValueError, match="whitespace"):
+            domain.prepare_request({**request, "avatarPath": path}, tmp_path)
 
 
 def test_reject_unrepresentable_inputs_before_any_write(tmp_path):
@@ -154,6 +164,8 @@ def test_status_publishes_verified_pairs_with_next_task_and_diagnostic_roles(tmp
     from backend.unity.observation_series import review_pairs
     raw["frames"][-1]["actualElapsedSeconds"] = .9
     assert review_pairs(raw) == []
+    raw["settleDelaySeconds"] = .7
+    assert review_pairs(raw) == [1]
     raw["frames"][-1]["actualElapsedSeconds"] = 1.25
     raw["frames"][-1]["states"][0]["stateHash"] = 2
     assert review_pairs(raw) == []

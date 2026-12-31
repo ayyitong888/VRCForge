@@ -24,7 +24,7 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
-        public void SyncUpdatePreservesOtherMappingsAndReportsDeclaredMeshDeletion()
+        public void SyncUpdateReplacesAndClearsMappingsAndReportsDeclaredMeshDeletion()
         {
             var sync = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(Prefix + "BlendshapeSync"))
                 .FirstOrDefault(t => t != null);
@@ -54,7 +54,7 @@ namespace VRCForge.Tests.EditMode
                     ["fields"] = JObject.Parse("{Bindings:[{ReferenceMesh:{referencePath:'Body'},Blendshape:'A',LocalBlendshape:'LocalA'}]}") };
                 Payload(MAComponentWriter.HandleCommand(args));
                 var component = root.transform.Find("Shirt").GetComponent(sync);
-                var serialized = new SerializedObject(component);
+                using var serialized = new SerializedObject(component);
                 var first = serialized.FindProperty("Bindings").GetArrayElementAtIndex(0);
                 var remap = first.FindPropertyRelative("RemapCurve");
                 if (remap != null)
@@ -64,6 +64,18 @@ namespace VRCForge.Tests.EditMode
                     serialized.ApplyModifiedProperties();
                 }
                 Assert.IsTrue(EditorSceneManager.SaveScene(scene));
+                JObject Scan() => Payload(BlendshapeDriverScanner.HandleCommand(new JObject { ["avatarPath"] = root.name }));
+                JToken Shirt(JObject scan, string name) => scan["sameNamedShapeDriverCoverage"]["pairs"]
+                    .Single(pair => (string)pair["blendshapeName"] == name)["secondRenderer"];
+                var initial = Scan();
+                var local = Shirt(initial, "LocalA");
+                Assert.IsFalse((bool)local["driverEvidenceMissing"], "The local destination is driven even if its source has a different name.");
+                Assert.AreEqual("A", (string)local["maBlendshapeSync"][0]["sourceBlendshapeName"]);
+                Assert.IsTrue((bool)Shirt(initial, "A")["driverEvidenceMissing"], "A source name alone does not drive the garment shape.");
+                if (remap != null) Assert.AreEqual(90, (float)local["maBlendshapeSync"][0]["remapKeys"][1]["value"]);
+                ((Behaviour)component).enabled = false;
+                Assert.IsTrue((bool)Shirt(Scan(), "LocalA")["driverEvidenceMissing"]);
+                ((Behaviour)component).enabled = true;
                 args["action"] = "update";
                 args["componentIndex"] = 0;
                 args["expectedComponentGlobalObjectId"] = GlobalObjectId.GetGlobalObjectIdSlow(component).ToString();
@@ -77,28 +89,27 @@ namespace VRCForge.Tests.EditMode
                 var read = Payload(GetPropertyTool.HandleCommand(new JObject { ["gameObjectPath"] = args["gameObjectPath"],
                     ["componentType"] = sync.FullName, ["propertyPath"] = "Bindings", ["componentIndex"] = 0 }));
                 var bindings = (JArray)read["propertyValue"];
-                Assert.AreEqual(2, bindings.Count);
-                Assert.AreEqual("LocalA", (string)bindings[0]["LocalBlendshape"]);
-                Assert.AreEqual("LocalB", (string)bindings[1]["LocalBlendshape"]);
-                if (remap != null) Assert.AreEqual(90, (float)bindings[0]["RemapCurve"]["keys"][1]["value"]);
+                Assert.AreEqual(1, bindings.Count);
+                Assert.AreEqual("LocalB", (string)bindings[0]["LocalBlendshape"]);
                 Payload(MAComponentWriter.HandleCommand(new JObject { ["gameObjectPath"] = root.name,
                     ["avatarPath"] = root.name, ["componentType"] = Prefix + "ShapeChanger",
                     ["fields"] = JObject.Parse("{Shapes:[{Object:{referencePath:'Body'},ShapeName:'A',ChangeType:'Delete',Value:100}]}") }));
-                var drivers = Payload(BlendshapeDriverScanner.HandleCommand(new JObject { ["avatarPath"] = root.name }));
+                var drivers = Scan();
                 var deletion = drivers["maShapeChangers"][0];
                 Assert.AreEqual("Delete", (string)deletion["changeAction"]);
                 Assert.AreEqual("not_applicable", (string)deletion["targetWeightReadStatus"]);
                 Assert.IsNull(deletion["targetWeight"]);
-                var mapping = drivers["maBlendshapeSyncs"][0];
-                Assert.AreEqual("A", (string)mapping["sourceBlendshapeName"]);
-                Assert.AreEqual("LocalA", (string)mapping["targetBlendshapeName"]);
-                var sameNamePair = drivers["sameNamedShapeDriverCoverage"]["pairs"]
-                    .Single(pair => (string)pair["blendshapeName"] == "A");
-                Assert.That((bool)sameNamePair["sourceEvidenceComplete"], Is.True);
-                Assert.AreEqual("LocalA", (string)sameNamePair["secondRenderer"]["maBlendshapeSync"][0]["targetBlendshapeName"]);
-                Assert.That((bool)sameNamePair["secondRenderer"]["driverEvidenceMissing"], Is.True,
-                    "A renamed MA target does not establish a driver for the garment's same-named shape.");
-                if (remap != null) Assert.AreEqual(90, (float)mapping["remapKeys"][1]["value"]);
+                Assert.IsTrue((bool)Shirt(drivers, "LocalA")["driverEvidenceMissing"]);
+                Assert.IsFalse((bool)Shirt(drivers, "LocalB")["driverEvidenceMissing"]);
+                args["fields"] = JObject.Parse("{Bindings:[]}");
+                args["preview"] = true;
+                Payload(MAComponentWriter.HandleCommand(args));
+                serialized.Update();
+                Assert.AreEqual(1, serialized.FindProperty("Bindings").arraySize);
+                args["preview"] = false;
+                Payload(MAComponentWriter.HandleCommand(args));
+                serialized.Update();
+                Assert.AreEqual(0, serialized.FindProperty("Bindings").arraySize);
             }
             finally
             {

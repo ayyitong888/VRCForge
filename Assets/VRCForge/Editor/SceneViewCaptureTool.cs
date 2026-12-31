@@ -756,58 +756,22 @@ namespace VRCForge.Editor
 
         private static Camera ResolveActiveGameCamera()
         {
-            if (Camera.main != null && Camera.main.isActiveAndEnabled && !IsLikelyOverlayCamera(Camera.main))
-            {
-                return Camera.main;
-            }
+            var uiLayer = LayerMask.NameToLayer("UI");
+            var sceneLayers = uiLayer < 0 ? ~0 : ~(1 << uiLayer);
+            bool RendersScene(Camera camera) => camera && camera.isActiveAndEnabled
+                && camera.cameraType == CameraType.Game && !camera.targetTexture
+                && (camera.cullingMask & sceneLayers) != 0;
 
-            Camera bestCamera = null;
-            Camera fallbackCamera = null;
+            var main = Camera.main;
+            if (RendersScene(main)) return main;
+            Camera best = null;
             foreach (var camera in Camera.allCameras)
             {
-                if (camera == null || !camera.isActiveAndEnabled || !camera.gameObject.activeInHierarchy)
-                {
-                    continue;
-                }
-
-                if (fallbackCamera == null || camera.depth >= fallbackCamera.depth)
-                {
-                    fallbackCamera = camera;
-                }
-
-                if (IsLikelyOverlayCamera(camera))
-                {
-                    continue;
-                }
-
-                if (bestCamera == null || camera.depth >= bestCamera.depth)
-                {
-                    bestCamera = camera;
-                }
+                if (!RendersScene(camera)) continue;
+                if (camera.CompareTag("MainCamera")) return camera;
+                if (!best || camera.depth >= best.depth) best = camera;
             }
-
-            return bestCamera ?? fallbackCamera;
-        }
-
-        private static bool IsLikelyOverlayCamera(Camera camera)
-        {
-            if (camera == null || camera.gameObject == null)
-            {
-                return true;
-            }
-
-            var uiLayer = LayerMask.NameToLayer("UI");
-            if (uiLayer >= 0)
-            {
-                var uiMask = 1 << uiLayer;
-                if ((camera.cullingMask & ~uiMask) == 0)
-                {
-                    return true;
-                }
-            }
-
-            var text = $"{camera.name} {camera.gameObject.name} {LayerMask.LayerToName(camera.gameObject.layer)}".ToLowerInvariant();
-            return ContainsAny(text, "gesture", "menu", "overlay", "canvas", "ui");
+            return best;
         }
 
         private static void TryShowGameView()
@@ -1396,8 +1360,9 @@ namespace VRCForge.Editor
 
         private static Bounds MeasureSubject(Transform target, bool face, Renderer measured = null, Bounds measuredBounds = default)
         {
-            bool hasBounds = false, hasFace = false;
-            Bounds bounds = default, faceBounds = default;
+            bool hasBounds = false;
+            Bounds bounds = default;
+            var geometry = face ? new List<Bounds>() : null;
             foreach (var renderer in target.GetComponentsInChildren<Renderer>())
             {
                 Bounds current = measuredBounds;
@@ -1406,16 +1371,35 @@ namespace VRCForge.Editor
                 else bounds = current;
                 hasBounds = true;
 
-                if (!face || !IsFaceRendererCandidate(target, renderer)) continue;
-                if (hasFace) faceBounds.Encapsulate(current);
-                else faceBounds = current;
-                hasFace = true;
+                geometry?.Add(current);
             }
             if (!hasBounds) bounds = new Bounds(target.position, Vector3.one * 0.5f);
             if (!face) return bounds;
-            if (hasFace && faceBounds.size.y < bounds.size.y * 0.58f)
-                return PadBounds(faceBounds, 1.18f, 0.08f);
-            return BuildFaceFocusBounds(bounds);
+
+            var focus = BuildFaceFocusBounds(bounds);
+            var animator = target.GetComponent<Animator>();
+            if (animator && animator.avatar && animator.avatar.isValid && animator.isHuman)
+            {
+                var left = animator.GetBoneTransform(HumanBodyBones.LeftEye);
+                var right = animator.GetBoneTransform(HumanBodyBones.RightEye);
+                var head = animator.GetBoneTransform(HumanBodyBones.Head);
+                if (left && right) focus.center = (left.position + right.position) * .5f;
+                else if (left || right) focus.center = (left ? left : right).position;
+                else if (head) focus.center = head.position;
+            }
+
+            // Use small visible meshes inside the head volume. A body spanning the
+            // whole rig is framed by the volume itself, never by a shape's name.
+            Bounds? portrait = null;
+            foreach (var part in geometry)
+            {
+                if (!focus.Contains(part.center) || part.size.y > focus.size.y) continue;
+                var area = portrait ?? part;
+                area.Encapsulate(part);
+                portrait = area;
+            }
+            if (!portrait.HasValue || !portrait.Value.Contains(focus.center)) return focus;
+            return PadBounds(portrait.Value, 1.18f, 0.08f);
         }
 
         internal static Quaternion CaptureRotation(Transform target)
@@ -1469,49 +1453,6 @@ namespace VRCForge.Editor
             size.y = Mathf.Max(size.y, minimumPadding);
             size.z = Mathf.Max(size.z, minimumPadding);
             return new Bounds(source.center, size);
-        }
-
-        private static bool IsFaceRendererCandidate(Transform avatarRoot, Renderer renderer)
-        {
-            var rendererPath = GetTransformPath(renderer.transform).ToLowerInvariant();
-            var rootPath = GetTransformPath(avatarRoot).ToLowerInvariant();
-            if (rendererPath.StartsWith(rootPath, StringComparison.Ordinal))
-            {
-                rendererPath = rendererPath.Substring(rootPath.Length).Trim('/');
-            }
-
-            var meshName = string.Empty;
-            if (renderer is SkinnedMeshRenderer skinned && skinned.sharedMesh != null)
-            {
-                meshName = skinned.sharedMesh.name.ToLowerInvariant();
-                for (var i = 0; i < skinned.sharedMesh.blendShapeCount; i++)
-                {
-                    if (ContainsAny(skinned.sharedMesh.GetBlendShapeName(i).ToLowerInvariant(), "eye", "brow", "mouth", "lip", "jaw", "cheek", "face", "nose", "tare", "tsuri", "smile"))
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            var text = $"{rendererPath} {renderer.name.ToLowerInvariant()} {meshName}";
-            if (ContainsAny(text, "costume", "cloth", "clothes", "hair", "tail", "wing", "accessory", "bracelet", "ribbon", "shoe", "skirt"))
-            {
-                return false;
-            }
-
-            return ContainsAny(text, "face", "head", "body", "atama", "顔", "頭", "头");
-        }
-
-        private static bool ContainsAny(string text, params string[] terms)
-        {
-            foreach (var term in terms)
-            {
-                if (!string.IsNullOrEmpty(term) && text.Contains(term))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         private static Transform ResolveTransform(string avatarPath)

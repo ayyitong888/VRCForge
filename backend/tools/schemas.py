@@ -61,7 +61,12 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
         "userRequestedIrreversible?:boolean",
         "userRequestBasis?:string",
     ),
-    "vrcforge_query_engram": ("projectPath?:string", "mode?:string", "target?:string", "property?:string", "previousResultId?:object"),
+    "vrcforge_query_engram": (
+        "projectPath?:string", "mode?:string", "target?:string", "property?:string", "previousResultId?:object",
+        "assetPath?:string", "goid?:string", "avatarPath?:string", "gameObjectPath?:string", "scenePath?:string",
+        "parameterName?:string", "rendererPath?:string", "symbol?:string", "cursor?:integer", "limit?:integer",
+        "refresh?:boolean", "sourceProjects?:array", "jobId?:string",
+    ),
     "vrcforge_inspect_udonsharp": ("projectPath?:string", "scriptPath?:string", "behaviourId?:string"),
     "vrcforge_get_udonsharp_diagnostics": ("projectPath?:string", "scriptPath:string", "operationId?:string"),
     "vrcforge_get_compile_errors": ("projectPath?:string", "maxErrors?:integer"),
@@ -170,6 +175,12 @@ def bounded_planner_tool_schema(value: object) -> dict[str, object]:
 
 
 def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = None) -> dict[str, object]:
+    if name == "vrcforge_query_engram":
+        schema = _contract_shallow_schema(_HIGH_CONFUSION_TOOL_INPUT_CONTRACTS[name])
+        schema["properties"]["sourceProjects"].update(items={"type": "string", "minLength": 1}, minItems=1)
+        schema["properties"]["limit"].update(minimum=1, maximum=200)
+        schema["properties"]["cursor"].update(minimum=0)
+        return schema
     if name in {"vrcforge_create_goal", "vrcforge_update_goal"}:
         schema = _contract_shallow_schema(_HIGH_CONFUSION_TOOL_INPUT_CONTRACTS[name])
         schema["properties"]["acceptanceChecks"] = {

@@ -13,12 +13,13 @@ namespace VRCForge.Editor
 {
     internal static class WorldEngram
     {
-        internal static void Read(GameObject go, JObject node)
+        internal static void Read(Component component, JObject node)
         {
+            var go = component.gameObject;
             var matrix = UpdateLayers.IsCollisionLayerMatrixSetup();
             node["collisionMatrixSetup"] = matrix;
             if (!matrix) EngramFacts.Issue(node, "collision_matrix_unconfigured", "");
-            foreach (var behaviour in go.GetComponents<UdonBehaviour>())
+            if (component is UdonBehaviour behaviour)
             {
                 var source = behaviour.programSource;
                 var key = EngramFacts.Key(behaviour);
@@ -31,18 +32,19 @@ namespace VRCForge.Editor
                     using var definition = new SerializedObject(source);
                     asset = definition.FindProperty("serializedUdonProgramAsset")?.objectReferenceValue as AbstractSerializedUdonProgramAsset;
                 }
-                if (!asset) { EngramFacts.Issue(node, "missing_serialized_program", key); continue; }
+                if (!asset) { EngramFacts.Issue(node, "missing_serialized_program", key); return; }
                 var symbols = asset.RetrieveProgram()?.SymbolTable;
                 if (symbols == null || behaviour.publicVariables == null)
                 {
                     EngramFacts.Issue(node, "unresolved_program", key);
-                    continue;
+                    return;
                 }
                 var proxy = go.GetComponents<UdonSharpBehaviour>()
                     .FirstOrDefault(p => p && UdonSharpEditorUtility.GetBackingUdonBehaviour(p) == behaviour);
                 using var proxyFields = proxy ? new SerializedObject(proxy) : null;
                 foreach (var name in symbols.GetExportedSymbols())
                 {
+                    EngramFacts.Edge(node, "symbol", behaviour, name);
                     var type = symbols.GetSymbolType(name);
                     if (type == null || !typeof(Object).IsAssignableFrom(type.IsArray ? type.GetElementType() : type)) continue;
                     var field = key + ":" + name;

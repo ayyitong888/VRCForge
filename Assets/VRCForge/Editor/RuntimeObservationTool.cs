@@ -158,7 +158,9 @@ namespace VRCForge.Editor
                 owner[field.Name == "clips" ? "truncated" : field.Name + "Truncated"] = remaining;
                 more |= remaining;
             }
-            result["truncated"] = result["hasMore"] = more;
+            // All sample rows are present. Only nested metadata has another page.
+            result["truncated"] ??= false;
+            result["detailTruncated"] = result["hasMore"] = more;
             if (more) result["nextRequest"] = new JObject { ["tool"] = "vrcforge_get_runtime_observation",
                 ["arguments"] = new JObject { ["jobId"] = result["jobId"], ["avatarPath"] = result["avatarPath"],
                     ["detailPage"] = page + 1, ["stateDetail"] = "inline" } };
@@ -174,7 +176,8 @@ namespace VRCForge.Editor
                 var stop = (args["stateBatch"] as JObject)?.Annotation<BatchStop>() ?? new BatchStop();
                 if (stop.Requested) return CancelledBeforeTrigger();
                 var path = args.Value<string>("avatarPath") ?? "";
-                if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("An exact Avatar path is required.");
+                if (string.IsNullOrWhiteSpace(path) || path != path.Trim())
+                    throw new ArgumentException("Use the exact Avatar path without leading or trailing whitespace.");
                 var facts = new GestureManagerRuntimeBridge.BindingFacts();
                 GestureManagerRuntimeBridge.ReadBindings(path, facts, out var matches);
                 if (facts.targetManagerCount != 1)
@@ -226,6 +229,9 @@ namespace VRCForge.Editor
             GameObject avatar, Animator animator, List<AnimatorControllerPlayable> controllers, List<RendererProbe> probes, BatchStop stop, string identity)
         {
             var duration = args.Value<double>("durationSeconds");
+            var delay = args.Value<double?>("settleDelaySeconds") ?? 1.1;
+            if (!(delay > 0 && delay <= 10) || args["settleDelaySeconds"] != null && args["stateBatch"]?["stateIndices"] == null)
+                throw new ArgumentException("settleDelaySeconds requires paired states and a delay in (0, 10].");
             var width = args.Value<int>("width"); var height = args.Value<int>("height");
             var batch = args["stateBatch"] as JObject;
             if (args["stateBatch"] != null && batch == null) throw new ArgumentException("stateBatch must be an object.");
@@ -265,7 +271,7 @@ namespace VRCForge.Editor
             var primary = batch?["primaryRegion"] != null ? (Vector3.zero, Quaternion.identity, 60f) : View(args);
             var job = new Job { Primary = primary, Id = id, Manager = manager, Avatar = avatar, Animator = animator, Controllers = controllers,
                 Parameter = parameter, ParameterName = name, Requested = requested, Before = before, Steps = steps, Probes = probes,
-                Duration = duration, Count = count, Width = width, Height = height, Output = output, Identity = identity,
+                Duration = duration, SettleDelaySeconds = delay, Count = count, Width = width, Height = height, Output = output, Identity = identity,
                 AvatarId = avatar.GetInstanceID(), AnimatorId = animator.GetInstanceID(), ScenePath = avatar.scene.path };
             if (batch != null) job.Batch = new StateBatch(job, batch, primary, initialType, stop);
             return job;
@@ -318,7 +324,7 @@ namespace VRCForge.Editor
                     || blendShapeNames.Values<string>().Distinct(StringComparer.Ordinal).Count() != blendShapeNames.Count))
                     throw new ArgumentException("rendererProbes blendShapeNames must contain distinct non-empty names.");
                 var path = probe.Value<string>("rendererPath");
-                if (path.Length > 2048 || (path != avatarPath && !path.StartsWith(avatarPath + "/", StringComparison.Ordinal))
+                if (path != path.Trim() || path.Length > 2048 || (path != avatarPath && !path.StartsWith(avatarPath + "/", StringComparison.Ordinal))
                     || path.Split('/').Any(part => part == "" || part == "." || part == ".."))
                     throw new ArgumentException("rendererProbes require exact Avatar descendant paths.");
                 var target = avatar.transform;
@@ -547,7 +553,7 @@ namespace VRCForge.Editor
             internal void Applying(string name)
             {
                 AppliedFrame = Time.frameCount;
-                if (StateIndices != null) TriggerTime = EditorApplication.timeSinceStartup - job.StartTime;
+                TriggerTime = EditorApplication.timeSinceStartup - job.StartTime;
                 touched.Remove(name);
                 touched.Add(name);
             }
@@ -681,11 +687,8 @@ namespace VRCForge.Editor
                         camera.nearClipPlane = .001f;
                         camera.farClipPlane = evidence.Bounds.size.z + 2f;
                         image["camera"] = pose;
-                        image["viewRegion"] = region;
                         job.Render(image);
-                        var verified = DiagnosticViews.ProjectionFits(camera, evidence);
-                        image["projectionVerified"] = verified;
-                        if (region == "lower") image["includesFeet"] = verified && evidence.IncludesFeet;
+                        evidence.Describe(image, camera);
                     }
                     else
                     {
@@ -732,7 +735,7 @@ namespace VRCForge.Editor
                 if (Batch?.Cancelled == true) { Finish("cancelled_by_user"); return; }
                 Batch?.Begin();
                 CreateCamera(Primary);
-                Capture(-1, 0);
+                CaptureTimed(-1, 0);
                 if (Batch?.Cancelled == true) { Finish("cancelled_by_user"); return; }
                 if (Series != null && Frames[0].Value<float>("parameterValue") != (float)Before)
                     throw new InvalidOperationException("Original GM baseline changed before observation.");
@@ -748,7 +751,9 @@ namespace VRCForge.Editor
                     EditorApplication.update += Watch;
                 }
                 StartTime = EditorApplication.timeSinceStartup;
-                Deadline = StartTime + Duration + (Series == null ? 2 : 0);
+                // The play loop needs a final tick even when the requested delay
+                // equals the full duration. Share the existing watchdog grace.
+                Deadline = StartTime + Duration + 2;
                 Started = true;
                 Batch?.Applying(ParameterName);
                 GestureManagerRuntimeBridge.SetParameter(Manager, Parameter, Requested);
@@ -773,7 +778,9 @@ namespace VRCForge.Editor
             internal List<RendererProbe> Probes = new List<RendererProbe>();
             internal int NextStep;
             internal readonly JArray StepReceipts = new JArray();
-            internal double Duration, StartTime, Deadline;
+            internal double Duration, StartTime, Deadline, SettleDelaySeconds;
+            internal double BaselineElapsedMs, SamplingElapsedMs, RegionElapsedMs, SettleWaitElapsedMs;
+            private double settlingSince = -1;
             internal double LastWatchTime, LastTickTime, LastCaptureStartTime, LastCaptureEndTime, DeadlineElapsed;
             internal double LastProbeElapsedMs, LastRenderElapsedMs, LastReadPixelsElapsedMs;
             internal int Count, Width, Height, Next, LastFrame = -1;
@@ -877,7 +884,7 @@ namespace VRCForge.Editor
                 LastProbeElapsedMs = (EditorApplication.timeSinceStartup - probeStarted) * 1000.0;
                 var frame = new JObject { ["sampleIndex"] = index,
                     ["requestedElapsedSeconds"] = index < 0 ? -1 : Batch == null ? index * Duration / (Count - 1) :
-                        Series != null ? Batch.TriggerTime + (index % 2) * 1.1 : index == 0 ? 0 : Steps[index - 1].TimeSeconds,
+                        Series != null ? Batch.TriggerTime + (index % 2) * SettleDelaySeconds : index == 0 ? 0 : Steps[index - 1].TimeSeconds,
                     ["actualElapsedSeconds"] = elapsed, ["unityFrame"] = Time.frameCount, ["parameterValue"] = value,
                     ["parameterType"] = type, ["states"] = states, ["probeElapsedMs"] = LastProbeElapsedMs };
                 if (bindings != null) frame["activeCurveBindings"] = bindings;
@@ -910,6 +917,32 @@ namespace VRCForge.Editor
                 }
                 finally { RenderTexture.active = previous; if (texture) UnityEngine.Object.DestroyImmediate(texture); }
             }
+            private void CaptureTimed(int index, double elapsed)
+            {
+                LastCaptureStartTime = EditorApplication.timeSinceStartup;
+                LastCaptureStartFrame = Time.frameCount;
+                LastPhase = "capture_start";
+                var previous = Frames.Count;
+                try { Capture(index, elapsed); LastCapturePhase = "complete"; }
+                finally
+                {
+                    LastCaptureEndTime = EditorApplication.timeSinceStartup;
+                    LastCaptureEndFrame = Time.frameCount;
+                    LastPhase = "capture_end";
+                    var elapsedMs = (LastCaptureEndTime - LastCaptureStartTime) * 1000;
+                    if (index < 0) BaselineElapsedMs = elapsedMs;
+                    else
+                    {
+                        // Regional mesh measurements block Unity's main thread. They
+                        // are neither an animation wait nor a missed sampling tick.
+                        var region = Frames.Count > previous ? Frames.Last.Value<double>("regionElapsedMs") : 0;
+                        RegionElapsedMs += region;
+                        SamplingElapsedMs += Math.Max(0, elapsedMs - region);
+                        Deadline += region / 1000;
+                    }
+                }
+            }
+
             internal void Tick()
             {
                 if (Done || !Started || LastFrame == Time.frameCount) return;
@@ -921,10 +954,19 @@ namespace VRCForge.Editor
                     LastFrame = Time.frameCount;
                     var elapsed = EditorApplication.timeSinceStartup - StartTime;
                     int triggersCaptured = Series == null ? Next : Next / 2;
-                    if (Series != null && elapsed > Duration) { Finish("sampling_deadline_expired"); return; }
+                    if (Series != null && LastTickTime > Deadline)
+                    {
+                        DeadlineElapsed = elapsed;
+                        Finish("sampling_deadline_expired");
+                        return;
+                    }
                     if (Batch != null && !Batch.Cancelled && triggersCaptured > NextStep && NextStep < Steps.Count && elapsed < Steps[NextStep].TimeSeconds)
                         return;
-                    if (Series != null && !Batch.Cancelled && Next % 2 == 1 && elapsed - Batch.TriggerTime < 1.1) return;
+                    if (Series != null && !Batch.Cancelled && Next % 2 == 1 && elapsed - Batch.TriggerTime < SettleDelaySeconds)
+                    {
+                        if (settlingSince < 0) settlingSince = LastTickTime;
+                        return;
+                    }
                     AssertIdentity();
                     // A paired trigger is complete only after its delayed frame. NextStep counts writes after the initial one.
                     // A late tick may consume one due step only after the preceding state has been seen.
@@ -936,13 +978,22 @@ namespace VRCForge.Editor
                             if (Time.frameCount == Batch.AppliedFrame) return;
                             // A continuing transition is diagnostic evidence. Do not consume the
                             // whole task waiting for unrelated looping layers to go idle.
-                            if (elapsed < (Series == null ? Duration : Batch.TriggerTime + 1.1) && Controllers.Any(controller =>
-                                Enumerable.Range(0, controller.GetLayerCount()).Any(controller.IsInTransition))) return;
-                            Capture(Next, elapsed);
+                            if (elapsed < Batch.TriggerTime + SettleDelaySeconds && Controllers.Any(controller =>
+                                Enumerable.Range(0, controller.GetLayerCount()).Any(controller.IsInTransition)))
+                            {
+                                if (settlingSince < 0) settlingSince = LastTickTime;
+                                return;
+                            }
+                            if (settlingSince >= 0)
+                            {
+                                SettleWaitElapsedMs += (LastTickTime - settlingSince) * 1000;
+                                settlingSince = -1;
+                            }
+                            CaptureTimed(Next, elapsed);
                             Next++;
                             if (Batch.Cancelled) { Finish("cancelled_by_user"); return; }
                             elapsed = EditorApplication.timeSinceStartup - StartTime;
-                            if (Series != null && elapsed > Duration)
+                            if (Series != null && EditorApplication.timeSinceStartup > Deadline)
                             {
                                 DeadlineElapsed = elapsed;
                                 Finish("sampling_deadline_expired");
@@ -991,16 +1042,7 @@ namespace VRCForge.Editor
                     if (Batch != null) return;
                     var due = DueIndex(elapsed, Duration, Count);
                     if (due < Next) return;
-                    LastCaptureStartTime = EditorApplication.timeSinceStartup;
-                    LastCaptureStartFrame = Time.frameCount;
-                    LastPhase = "capture_start";
-                    try { Capture(due, elapsed); LastCapturePhase = "complete"; }
-                    finally
-                    {
-                        LastCaptureEndTime = EditorApplication.timeSinceStartup;
-                        LastCaptureEndFrame = Time.frameCount;
-                        LastPhase = "capture_end";
-                    }
+                    CaptureTimed(due, elapsed);
                     Next = due + 1;
                     if (elapsed >= Duration || Next >= Count) Finish("");
                 }
@@ -1091,7 +1133,9 @@ namespace VRCForge.Editor
                     ["stateIndices"] = item.Batch.StateIndices, ["viewIndices"] = item.Batch.Request["viewIndices"],
                     ["error"] = item.Error, ["mutationStarted"] = item.Started,
                     ["sampledFrameCount"] = item.Next, ["requestedFrameCount"] = item.Count,
-                    ["artifactElapsedMs"] = item.ArtifactElapsedMs, ["restoration"] = item.Batch.Restoration
+                    ["settleWaitElapsedMs"] = item.SettleWaitElapsedMs, ["samplingElapsedMs"] = item.SamplingElapsedMs,
+                    ["regionElapsedMs"] = item.RegionElapsedMs, ["artifactElapsedMs"] = item.ArtifactElapsedMs,
+                    ["restoration"] = item.Batch.Restoration
                 }));
                 if (status == "pending") result["framesDeferred"] = true;
                 if (status != "completed")
@@ -1124,7 +1168,16 @@ namespace VRCForge.Editor
                     ["stepReceipts"] = StepReceipts.DeepClone(),
                     ["mutationStarted"] = Started, ["committed"] = Done ? (JToken)complete : JValue.CreateNull(),
                     ["verified"] = complete, ["persistent"] = false, ["commitState"] = !Started ? "not_started" : !Done ? "pending" : complete ? "runtime_observed" : "partial" };
+                if (Series == null)
+                {
+                    result["observationRunId"] = Id;
+                    result["scenePath"] = ScenePath;
+                }
+                else result["settleDelaySeconds"] = SettleDelaySeconds;
                 result["diagnostics"] = new JObject {
+                    ["baselineElapsedMs"] = BaselineElapsedMs, ["settleWaitElapsedMs"] = SettleWaitElapsedMs,
+                    ["samplingElapsedMs"] = SamplingElapsedMs, ["regionElapsedMs"] = RegionElapsedMs,
+                    ["artifactElapsedMs"] = ArtifactElapsedMs,
                     ["lastPhase"] = LastPhase, ["lastWatchTime"] = LastWatchTime, ["lastWatchFrame"] = LastWatchFrame,
                     ["lastTickTime"] = LastTickTime, ["lastTickFrame"] = LastTickFrame,
                     ["lastCaptureStartTime"] = LastCaptureStartTime, ["lastCaptureStartFrame"] = LastCaptureStartFrame,
@@ -1154,7 +1207,7 @@ namespace VRCForge.Editor
 
         public class Parameters
         {
-            [VRCForgeInput("Exact connected Avatar path.")] public string avatarPath { get; set; }
+            [VRCForgeInput("Exact connected Avatar path without leading or trailing whitespace.")] public string avatarPath { get; set; }
             [VRCForgeInput("Exact existing GM parameter.")] public string parameterName { get; set; }
             [VRCForgeInput("Finite requested value.")] public float value { get; set; }
             [VRCForgeInput("0.1–10 seconds.")] public double durationSeconds { get; set; }
@@ -1165,6 +1218,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Explicit look target. Omit for automatic region views.", IsRequired = false)] public JObject targetPosition { get; set; }
             [VRCForgeInput("Explicit camera up. Omit for automatic region views.", IsRequired = false)] public JObject upVector { get; set; }
             [VRCForgeInput("Perspective FOV 1–179. Omit for automatic region views.", IsRequired = false)] public float fieldOfView { get; set; }
+            [VRCForgeInput("Delay in seconds between paired state triggers and follow-ups, default 1.1.", IsRequired = false)] public double? settleDelaySeconds { get; set; }
             [VRCForgeInput("Optional ordered parameter steps; each has timeSeconds, parameterName, and value.", IsRequired = false)] public JArray parameterSteps { get; set; }
             [VRCForgeInput("Optional exact Avatar rendererPath/materialIndex probes, each with one or more distinct propertyNames and optional rendererComponentIndex; captures shared material and effective property blocks without instantiation.", IsRequired = false)] public JArray rendererProbes { get; set; }
             [VRCForgeInput("Optional stateBatch with additionalViews and regions. Observe each trigger in order and restore the original parameter values.", IsRequired = false)] public JObject stateBatch { get; set; }

@@ -54,7 +54,7 @@ _CAPTURE_EDGE = {"type": "integer", "minimum": 128, "maximum": 2048}
 SCENE_DIAGNOSTIC_READ_SCHEMAS = {
     "vrcforge_capture_views": {
         **_object(("projectPath",), projectPath=_PROJECT_PATH_PROPERTY, scenePath=_PATH,
-                  avatarPath={**_PATH, "description": "Exact active avatar. Omit views for full, upper and lower (including feet) portraits in one call. Defaults to 960 x 1280."},
+                  avatarPath={**_PATH, "description": "Exact active avatar. Omit views for full, upper and lower portraits with a foot check when Humanoid foot bones are available in one call. Defaults to 960 x 1280."},
                   views=_VIEWS, innerPath=_PATH, outerPath=_PATH, width=_CAPTURE_EDGE, height=_CAPTURE_EDGE),
         "anyOf": [{"required": ["avatarPath"]}, {"required": ["scenePath", "views"]},
                   {"required": ["scenePath", "innerPath", "outerPath"]}],
@@ -71,10 +71,16 @@ SCENE_DIAGNOSTIC_READ_SCHEMAS = {
 }
 WORLD_RUNTIME_READ_SCHEMAS.update(SCENE_DIAGNOSTIC_READ_SCHEMAS)
 WORLD_RUNTIME_WRITE_SCHEMAS["vrcforge_observe_world_batch"] = _scene(
-    ("objects", "steps", "views"), views={**_VIEWS, "description": "Up to 16 total images across all steps."},
+    ("objects", "steps", "views"), views={**_VIEWS, "minItems": 0,
+        "description": "Up to 16 images across all steps. Use [] only for named fields on every object."},
     objects={"type": "array", "minItems": 1, "maxItems": 32, "items": _object(
         ("objectPath",), objectPath=_PATH, fields={"type": "array", "items": _PATH, "maxItems": 64})},
     steps={"type": "array", "minItems": 1, "maxItems": 16, "items": _object(
         ("action",), action={"type": "string", "enum": ["observe", "interact", "event", "useStation", "exitStation", "teleport"]},
         objectPath=_PATH, componentIndex={"type": "integer", "minimum": 0}, eventName=_PATH,
         position=_VECTOR, rotation=_VECTOR, waitFrames={"type": "integer", "minimum": 1, "maximum": 120})})
+
+WORLD_RUNTIME_WRITE_SCHEMAS["vrcforge_observe_world_batch"]["anyOf"] = [
+    {"properties": {"views": {"minItems": 1}}},
+    {"properties": {"objects": {"items": {"required": ["fields"], "properties": {"fields": {"minItems": 1}}}}}},
+]

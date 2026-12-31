@@ -31,7 +31,7 @@ def _external_tool_requires_project_path(name: str, schema: Mapping[str, Any]) -
     # Checkpoint IDs carry their own scope, and catalogue availability is global.
     return name not in {
         "vrcforge_preview_restore_checkpoint", "vrcforge_restore_checkpoint",
-        "vrcforge_project_catalog_registration_status",
+        "vrcforge_project_catalog_registration_status", "vrcforge_query_engram",
     } and "projectPath" in ensure_dict(schema.get("properties"))
 
 

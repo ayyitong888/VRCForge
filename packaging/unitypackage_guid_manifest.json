@@ -814,6 +814,10 @@
       "guid": "36f6dfc7eff448d587d5d8acdbc4c2f8"
     },
     {
+      "path": "Assets/VRCForge/Editor/MCP/EngramRead.cs",
+      "guid": "26d84a2ddf8e42a9abea909cfd188b31"
+    },
+    {
       "path": "Assets/VRCForge/Editor/MCP/EngramJournal.cs",
       "guid": "cbf8ea9e6eb04c619572863fbd711345"
     },

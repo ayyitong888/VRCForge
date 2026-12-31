@@ -35,7 +35,7 @@ def register_world_reads(registry) -> None:
 def register_world_writes(registry, register_write_handler) -> None:
     register_write_handler(
         "vrcforge_observe_world_batch",
-        "When to use: run an approved ordered local ClientSim batch from idle Edit Mode, observe objects and frames, then exit owned Play. When NOT to use: no remote test or persistent edits. Negative example: never take over another Play session.",
+        "When to use: run an approved ordered local ClientSim batch from idle Edit Mode, observe named Udon fields (views=[] for fields only) or camera images, then exit owned Play. Check fieldCoverage and visualCoverage separately. When NOT to use: no remote test or persistent edits. Negative example: never take over another Play session.",
         "medium", partial(diagnostics.invoke, "observe_world_batch"), request_preparer=diagnostics.prepare,
         requires_approved_execution_context=True, approved_execution_plan_builder=diagnostics.plan,
         verification_finalize_handler=diagnostics.finalize, pre_write_checkpoint_required=False,

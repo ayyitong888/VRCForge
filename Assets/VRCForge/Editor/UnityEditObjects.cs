@@ -206,7 +206,9 @@ namespace VRCForge.Editor
             Track(path, true);
             prefabs.Add((step, path, () =>
             {
-                PrefabUtility.SaveAsPrefabAsset(get(), path, out bool ok);
+                var root = get();
+                prefabActiveSelf[path] = root.activeSelf;
+                PrefabUtility.SaveAsPrefabAsset(root, path, out bool ok);
                 Need(ok, "Could not save prefab.");
             }));
         }

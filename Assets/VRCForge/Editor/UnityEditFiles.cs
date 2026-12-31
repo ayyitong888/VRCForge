@@ -31,6 +31,7 @@ namespace VRCForge.Editor
         readonly List<Object> transient = new();
         readonly List<(string id, string path, Action save)> create = new();
         readonly List<(string id, string path, Action save)> prefabs = new();
+        readonly JObject prefabActiveSelf = new();
         readonly Dictionary<string, Object> saveAssets = new();
         readonly bool applying;
 
@@ -181,10 +182,12 @@ namespace VRCForge.Editor
                     live.Write(EditorJsonUtility.ToJson(item));
                     writer.Write(keys[index]);
                     writer.Write(item.GetType().FullName);
-                    // Scene reload can renormalize a local quaternion and dirty its Transform.
-                    // Keep each exact dirty byte and xyzw in hierarchy order for the reload comparison.
+                    // Undo can leave every object marked dirty even when the scene and all
+                    // serialized values are restored. Asset dirty state is independent of scenes.
                     bool transform = transforms != null && item is Transform;
-                    (transform ? transforms : writer).Write(EditorUtility.IsDirty(item));
+                    if (transforms == null) writer.Write(EditorUtility.IsDirty(item));
+                    else if (transform)
+                        transforms.Write(((Transform)item).gameObject.scene.isDirty && EditorUtility.IsDirty(item));
                     bool wroteRotation = false;
                     using var serialized = new SerializedObject(item);
                     var property = serialized.GetIterator();
@@ -298,7 +301,8 @@ namespace VRCForge.Editor
                     foreach (var key in alphas) { writer.Write(key.time); writer.Write(key.alpha); }
                     break;
                 default:
-                    WriteStructure(writer, property.boxedValue);
+                    try { WriteStructure(writer, property.boxedValue); }
+                    catch (NotSupportedException) { writer.Write("unprojected:" + property.type); }
                     break;
             }
         }
@@ -320,7 +324,9 @@ namespace VRCForge.Editor
                 case Vector3Int v: writer.Write(v.x); writer.Write(v.y); writer.Write(v.z); break;
                 case RectInt r: writer.Write(r.x); writer.Write(r.y); writer.Write(r.width); writer.Write(r.height); break;
                 case BoundsInt b: WriteStructure(writer, b.position); WriteStructure(writer, b.size); break;
-                default: throw new InvalidOperationException("Cannot read serialized value type: " + value?.GetType().FullName);
+                default:
+                    writer.Write("unprojected:" + (value?.GetType().FullName ?? "null"));
+                    break;
             }
         }
 
@@ -431,12 +437,16 @@ namespace VRCForge.Editor
                     try
                     {
                         var after = SceneObjectCopyCore.ReadStableAssetEvidence(item.path, "transaction import");
+                        var imported = AssetDatabase.LoadMainAssetAtPath(item.path);
                         Need(SceneObjectCopyCore.StableFileEvidenceMatches(item.file, after.File)
                             && (item.meta == null || SceneObjectCopyCore.StableFileEvidenceMatches(item.meta, after.Meta))
-                            && AssetDatabase.LoadMainAssetAtPath(item.path), "Unconfirmed import: " + item.path);
+                            && imported, "Unconfirmed import: " + item.path);
                         owned.Add((item.path, after));
                         createdAssetPaths.Add(item.path);
                         createdAssetPaths.Add(item.path + ".meta");
+                        if (prefabActiveSelf[item.path] != null)
+                            Need(imported is GameObject root && root.activeSelf == (bool)prefabActiveSelf[item.path],
+                                "Imported prefab does not match the final active state: " + item.path);
                     }
                     catch (Exception error) { failure ??= error; }
                 }

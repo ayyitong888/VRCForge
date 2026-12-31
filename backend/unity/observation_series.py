@@ -69,9 +69,8 @@ def prepare_series(args, root, detail):
         raise ValueError("A baseline and two native samples exceed one task. Choose smaller dimensions.")
     # The Core measures each paired delay from the actual write, so capture
     # and scheduling time accumulate between states in the same job.
-    pair_budget = CORE_SETTLE_DELAY_SECONDS + SAMPLE_SCHEDULING_MARGIN_SECONDS
-    effective_spacing = max(pair_budget, settle_delay)
-    duration_rows = math.floor((10 - pair_budget) / effective_spacing + 1e-9) + 1
+    pair_budget = settle_delay + SAMPLE_SCHEDULING_MARGIN_SECONDS
+    duration_rows = max(1, math.floor(10 / pair_budget + 1e-9))
     tasks = []
     for name, group in groupby(range(len(states)), key=lambda i: states[i]["parameterName"]):
         indices = list(group)
@@ -90,7 +89,7 @@ def prepare_series(args, root, detail):
                 cameras = views[left:left + columns]
                 job = uuid.uuid4().hex
                 task = dict(avatarPath=args["avatarPath"], width=width, height=height,
-                            durationSeconds=round((len(selected) - 1) * effective_spacing + pair_budget, 3),
+                            settleDelaySeconds=settle_delay, durationSeconds=min(10, round(len(selected) * pair_budget, 3)),
                             frameCount=len(selected) * 2, jobId=job, parameterName=name,
                             value=states[selected[0]]["value"],
                             parameterSteps=[dict(timeSeconds=i * settle_delay, **states[index])
@@ -166,7 +165,7 @@ def review_pairs(result):
             continue
         first, later = frames[offset:offset + 2]
         if (result.get("runStatus") != "completed"
-                or later["actualElapsedSeconds"] - later["triggerElapsedSeconds"] < CORE_SETTLE_DELAY_SECONDS
+                or later["actualElapsedSeconds"] - later["triggerElapsedSeconds"] < result.get("settleDelaySeconds", CORE_SETTLE_DELAY_SECONDS)
                 or first.get("stateIndex") != state_index or later.get("stateIndex") != state_index
                 or first.get("triggerElapsedSeconds") != later.get("triggerElapsedSeconds")
                 or first.get("sampleIndex") == later.get("sampleIndex")):

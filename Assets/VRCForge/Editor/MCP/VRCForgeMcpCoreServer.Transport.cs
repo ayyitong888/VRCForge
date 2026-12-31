@@ -822,6 +822,11 @@ namespace VRCForge.Editor
                     : null;
             }
 
+            if (method == EngramRead.Method)
+            {
+                return hasId ? Result(id, QueueInvocation(EngramRead.Method, parameters, null,
+                    InvocationLane.DirectRead, client, session.SessionToken, true), true) : null;
+            }
             if (string.Equals(method, "tools/list", StringComparison.Ordinal))
             {
                 var exposureLayerToken = parameters == null ? null : parameters["exposureLayer"];

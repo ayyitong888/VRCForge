@@ -46,15 +46,25 @@ namespace UnityEditor {
     public static class AssetDatabase {
         public static readonly List<string> Created = new List<string>();
         public static readonly List<string> ExistingFolders = new List<string>();
+        private static readonly Dictionary<Object, string> Paths = new Dictionary<Object, string>();
+        private static readonly Dictionary<Object, string[]> Labels = new Dictionary<Object, string[]>();
+        public static string GetAssetPath(Object obj) => Paths.TryGetValue(obj, out var path) ? path : "Assets/" + obj.GetInstanceID() + ".asset";
+        public static string AssetPathToGUID(string path) => path;
+        public static string[] GetLabels(Object obj) => Labels.TryGetValue(obj, out var labels) ? labels : Array.Empty<string>();
+        public static void SetLabels(Object obj, string[] labels) => Labels[obj] = labels;
         public static bool GenerateReturnsEmpty;
         public static bool IsValidFolder(string path) { return ExistingFolders.Contains(path); }
         public static string GenerateUniqueAssetPath(string path) { return GenerateReturnsEmpty ? "" : path; }
         public static void CreateAsset(Object asset, string path) {
             if (Created.Contains(path)) throw new InvalidOperationException("Duplicate asset: " + path);
             Created.Add(path);
+            Paths[asset] = path;
         }
     }
-    public static class Undo { public static void RegisterCreatedObjectUndo(Object asset, string name) {} }
+    public static class Undo {
+        public static void RegisterCreatedObjectUndo(Object asset, string name) {}
+        public static void RegisterCompleteObjectUndo(Object asset, string name) {}
+    }
     public static class EditorUtility { public static void SetDirty(Object asset) {} }
 }
 internal class VRCExpressionsMenu : ScriptableObject {
@@ -64,6 +74,9 @@ internal class VRCExpressionsMenu : ScriptableObject {
         public enum ControlType { Toggle, SubMenu }
         public string name;
         public ControlType type;
+        public float value;
+        public Parameter parameter;
+        public class Parameter { public string name; }
         public VRCExpressionsMenu subMenu;
     }
 }
@@ -73,6 +86,44 @@ internal static class AvatarAuthoringCrudCore {
 }
 internal static class MenuProduction {
     PRODUCTION_METHODS
+
+static int failures;static void Check(bool b,string n){Console.WriteLine((b?"PASS ":"FAIL ")+n);if(!b)failures++;}
+static bool Reject(Action a){try{a();return false;}catch(InvalidOperationException){return true;}}
+public static int Existing(){
+ var menu=new VRCExpressionsMenu();var bunny=new VRCExpressionsMenu.Control{name="Bunny",value=1,parameter=new VRCExpressionsMenu.Control.Parameter{name="Wardrobe"}};menu.controls.Add(bunny);
+ for(int i=1;i<8;i++)menu.controls.Add(new VRCExpressionsMenu.Control{name="Other"+i});var last=menu.controls[7];
+ ExpressionMenuPlacement Lookup(string name,string sub="") => ExpressionMenuPlacement.Resolve(menu,sub,"Assets","Assets/Menu.asset",name,false);
+ var plan=Lookup("Bunny");
+ Check(plan.Control==bunny,"new requested value retains existing control identity");
+ Check(plan.NewMenuAssetPaths.Length==0,"full existing menu does not reserve overflow for update");
+ Check(Lookup("Bunny").Control==bunny,"requested parameter change does not create duplicate name");
+ Check(menu.controls.Count==8&&ReferenceEquals(menu.controls[7],last)&&bunny.value==1,"preview leaves layout and values unchanged");
+ UpdateControl(bunny,VRCExpressionsMenu.Control.ControlType.Toggle,"Wardrobe",2);
+ Check(menu.controls.Count==8&&ReferenceEquals(menu.controls[0],bunny)&&ReferenceEquals(menu.controls[7],last)&&bunny.value==2,"actual update changes existing control without pagination or reordering");
+ Check(bunny.parameter.name=="Wardrobe"&&menu.controls.Count(c=>c.name=="Bunny")==1,"actual update retains one requested name and parameter");
+ UpdateControl(bunny,VRCExpressionsMenu.Control.ControlType.Toggle,"Wardrobe",1);
+ Check(bunny.value==1&&menu.controls.Count==8,"value restore updates same control rather than adding another");
+ menu.controls.Add(new VRCExpressionsMenu.Control{name="Bunny"});
+ Check(Reject(()=>Lookup("Bunny")),"duplicate exact names reject before mutation");
+ menu.controls.RemoveAt(menu.controls.Count-1);
+ var page=Lookup("New").Apply(menu,"Assets");
+ var entry=new VRCExpressionsMenu.Control{name="New",value=1};
+ page.controls.Add(entry);
+ var repeat=Lookup("New");
+ Check(repeat.Control==entry && repeat.Apply(menu,"Assets")==page && repeat.NewMenuAssetPaths.Length==0,
+       "existing item on an automatic overflow page is updated in place");
+ var first=new VRCExpressionsMenu();
+ var second=new VRCExpressionsMenu();
+ menu.controls.Clear();
+ menu.controls.Add(new VRCExpressionsMenu.Control{name="Sub",type=VRCExpressionsMenu.Control.ControlType.SubMenu,subMenu=first});
+ menu.controls.Add(new VRCExpressionsMenu.Control{name="Sub",type=VRCExpressionsMenu.Control.ControlType.SubMenu,subMenu=second});
+ try {Lookup("Hat","Sub");Check(false,"duplicate submenu");}
+ catch(ExpressionMenuPlacement.Ambiguous ex){Check(ex.Candidates.Length==2,"duplicate submenu reports candidate paths");}
+ menu.controls.RemoveAt(1);
+ Check(Lookup("Hat","Sub").Apply(menu,"Assets")==first,"unique submenu stays selected");
+ return failures==0?0:1;
+}
+
     public static string Exercise(int count, int overflowCount) {
         var root = new VRCExpressionsMenu();
         for (var i = 0; i < count; i++) root.controls.Add(new VRCExpressionsMenu.Control { name = "Control" + i });
@@ -83,14 +134,18 @@ internal static class MenuProduction {
         }
         var before = root.controls.ToArray();
         const string dir = "Assets/VRCForgeGenerated/Test/Menus";
-        var paths = PlanMenuAssetPaths(root, "Same/Same", dir, dir + "/Root.asset", "Toggle", VRCExpressionsMenu.Control.ControlType.Toggle, false);
+        var plan = ExpressionMenuPlacement.Resolve(root, "Same/Same", dir, dir + "/Root.asset", "Toggle", false);
+        var paths = plan.NewMenuAssetPaths;
         if (AssetDatabase.Created.Count != 0 || !root.controls.SequenceEqual(before))
             throw new InvalidOperationException("Preview mutated the menu.");
-        var queue = new Queue<string>(paths);
-        var target = EnsureMenuPath(root, "Same/Same", dir, queue);
-        EnsureMenuHasRoom(target, dir, queue);
-        if (queue.Count != 0 || !AssetDatabase.Created.SequenceEqual(paths))
+        var target = plan.Apply(root, dir);
+        if (overflowCount >= 0 && before.Last().subMenu.controls.Count != overflowCount)
+            throw new InvalidOperationException("An ordinary More submenu was used for pagination.");
+        if (!AssetDatabase.Created.SequenceEqual(paths))
             throw new InvalidOperationException("Preview and apply created different paths.");
+        var again = ExpressionMenuPlacement.Resolve(root, "Same/Same", dir, dir + "/Root.asset", "Toggle", false);
+        if (again.NewMenuAssetPaths.Length != 0 || again.Apply(root, dir) != target)
+            throw new InvalidOperationException("Nested menu did not resolve to the planned page.");
         return string.Join("|", paths);
     }
 }
@@ -142,6 +197,7 @@ internal static class Harness
     {
         try
         {
+            if (args[0] == "existing") return MenuProduction.Existing();
             if (args[0] == "menu")
             {
                 Console.WriteLine(MenuProduction.Exercise(int.Parse(args[1]), int.Parse(args[2])));
@@ -170,13 +226,8 @@ internal static class Harness
         encoding="utf-8",
     )
     production = AUTHORING.read_text(encoding="utf-8")
-    menu_methods = "\n".join(_production_method(production, signature) for signature in (
-        "private static List<string> PlanMenuAssetPaths(",
-        "private static void PlanMenuRoom(",
-        "private static VRCExpressionsMenu EnsureMenuPath(",
-        "private static VRCExpressionsMenu EnsureMenuHasRoom(",
-        "private static VRCExpressionsMenu.Control FindControlByName(",
-    ))
+    menu_methods = (_production_method(production, "internal sealed class ExpressionMenuPlacement")
+                    + _production_method(production, "private static void UpdateControl("))
     (work / "MenuProduction.cs").write_text(
         MENU_STUBS.replace("SANITIZE_METHOD", _production_method(production, "internal static string Sanitize("))
         .replace("PRODUCTION_METHODS", menu_methods), encoding="utf-8",
@@ -258,7 +309,7 @@ def test_existing_parent_rejects_empty_unity_unique_path(path_harness):
     assert "empty generated asset path" in result.stderr
 
 
-@pytest.mark.parametrize("count,overflow_count,expected_count", [(0, -1, 2), (8, -1, 3), (8, 0, 2), (8, 8, 3)])
+@pytest.mark.parametrize("count,overflow_count,expected_count", [(0, -1, 2), (8, -1, 3), (8, 0, 3), (8, 8, 3)])
 def test_production_menu_preview_and_apply_share_reserved_paths(path_harness, count, overflow_count, expected_count):
     result = run_policy(path_harness, "menu", str(count), str(overflow_count))
     assert result.returncode == 0, result.stdout + result.stderr

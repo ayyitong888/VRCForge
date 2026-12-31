@@ -153,6 +153,7 @@ def canonical_tool_block_description(block_id: str) -> str:
 
 _EXACT_TOOL_OWNERS: dict[str, str] = {}
 for _runtime_name, _owner in {
+    "vrcforge_query_engram": "core",
     "vrcforge_create_material": "appearance/materials_shaders",
     "vrcforge_create_animator_controller": "behavior/animator_clips_bindings",
     "vrcforge_set_static_editor_flags": "avatar_structure/hierarchy_components",
@@ -196,7 +197,6 @@ for _runtime_name, _owner in {
     "vrcforge_avatar_encryption_liltoon_apply_request": "behavior/interaction_generated_systems",
     "vrcforge_avatar_encryption_poiyomi_apply_request": "behavior/interaction_generated_systems",
     "vrcforge_avatar_encryption_remove_request": "behavior/interaction_generated_systems",
-    "vrcforge_query_engram": "diagnostics_build/validation_performance",
     "vrcforge_scan_avatar_performance": "diagnostics_build/validation_performance",
     "vrcforge_scan_thry_avatar_performance": "diagnostics_build/validation_performance",
     "vrcforge_apply_clothing_fx": "behavior/parameters_menus_layers",
@@ -294,6 +294,7 @@ _CORE_TOOLS = frozenset(
         "vrcforge_list_directory",
         "vrcforge_read_text_file",
         "vrcforge_read_tool_result",
+        "vrcforge_query_engram",
         "vrcforge_find_files",
         "vrcforge_search_text",
         "vrcforge_get_goal",

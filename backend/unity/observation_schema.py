@@ -14,20 +14,20 @@ OBSERVATION_SCHEMA = {
     "x-vrcforge-directory": "Bound GM Play: stateBatch:{states:[{parameterName,value}]} captures full/upper/lower HD, restores parameters. Poll unity_get_runtime_observation.",
     "type": "object", "properties": {
         "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."},
-        "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1},
+        "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1, "description": "Exact Avatar path without leading or trailing whitespace."},
         "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"},
         "durationSeconds": {"type": "number", "minimum": 0.1, "maximum": 10},
         "frameCount": {"type": "integer", "description": "Required for timed sampling (2–32). Omit with stateBatch. The initial write and each parameter step are sampled once regardless of this value."},
         "width": {"type": "integer", "minimum": 128, "maximum": 2048, "default": 512}, "height": {"type": "integer", "minimum": 128, "maximum": 2048, "default": 768},
         "settleDelaySeconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 10, "default": 1.1,
-                               "description": "Only for stateBatch.states: optional earliest spacing between generated state writes. Core paired samples still wait at least 1.1 seconds; task durations include a scheduling margin."},
+                               "description": "Only for stateBatch.states. Minimum delay from each actual write to its paired follow-up sample, in seconds. Defaults to 1.1."},
         **_OBSERVATION_VIEW,
         "stateBatch": {
             "type": "object", "additionalProperties": False,
             "description": "Use states for independent GM switches with paired samples and automatic capacity splitting. Otherwise opt in to an initial baseline and one evaluated sample per trigger, including each parameterStep in order. Step times are earliest offsets, not a fixed cadence. Each sample includes the primary view and every additional view at the same resolution. Budget including baseline: 33 PNGs and 24 MiB raw. Restores touched GM parameters on finish or cancellation while still bound. Check stability, omissions, actual values and restoration separately.",
             "properties": {
                 "states": {"type": "array", "minItems": 1,
-                    "description": "Ordered independent GM settings, restored between tasks. Omit top-level value, parameterName, frameCount, durationSeconds and parameterSteps. Omit all camera fields for automatic full/upper/lower at 512x768 by default. settleDelaySeconds defaults to 1.1 and sets earliest spacing between generated writes; Core paired samples still wait at least 1.1 seconds. Up to eight tasks per Play request.",
+                    "description": "Ordered independent GM settings, restored between tasks. Omit top-level value, parameterName, frameCount, durationSeconds and parameterSteps. Omit all camera fields for automatic full/upper/lower at 512x768 by default. settleDelaySeconds sets the minimum delay before each paired follow-up and defaults to 1.1 seconds. Up to eight tasks per Play request.",
                     "items": {"type": "object", "additionalProperties": False, "required": ["parameterName", "value"],
                               "properties": {"parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"}}}},
                 "additionalViews": {"type": "array", "items": {"type": "object", "additionalProperties": False,
@@ -40,7 +40,7 @@ OBSERVATION_SCHEMA = {
         "parameterSteps": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["timeSeconds", "parameterName", "value"], "properties": {"timeSeconds": {"type": "number", "minimum": 0}, "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"}}}},
         "rendererProbes": {"type": "array", "description": "Optional exact Avatar descendant renderer/material probes captured with each frame; read-only shared material and effective property block values. A SkinnedMeshRenderer may also request exact blendShapeNames for per-frame weights. *_ST may refer to a declared texture's scale/offset.", "items": {
             "type": "object", "additionalProperties": False, "required": ["rendererPath", "materialIndex", "propertyNames"], "properties": {
-                "rendererPath": {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1, "maxLength": 2048},
+                "rendererPath": {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1, "maxLength": 2048, "description": "Exact Avatar descendant path without leading or trailing whitespace."},
                 "materialIndex": {"type": "integer", "minimum": 0},
                 "rendererComponentIndex": {"type": "integer", "minimum": 0, "description": "Required if multiple Renderer components exist on the exact object."},
                 "propertyNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}},

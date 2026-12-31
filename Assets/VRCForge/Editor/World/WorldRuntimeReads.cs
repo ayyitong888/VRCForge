@@ -73,14 +73,16 @@ namespace VRCForge.Editor
                     ["color"] = "#" + ColorUtility.ToHtmlStringRGBA(light.color), ["range"] = light.range
                 });
             var behaviours = new JArray();
+            var requested = p.fields ?? Array.Empty<string>();
             foreach (var behaviour in target.GetComponents<UdonBehaviour>())
             {
                 var fields = new JObject();
-                foreach (var name in p.fields ?? Array.Empty<string>())
+                foreach (var name in requested)
                     fields[name] = ReadField(behaviour, name);
                 behaviours.Add(new JObject
                 {
-                    ["instanceId"] = behaviour.GetInstanceID(), ["initialized"] = behaviour.IsInitialized,
+                    ["componentIndex"] = behaviours.Count, ["instanceId"] = behaviour.GetInstanceID(),
+                    ["initialized"] = behaviour.IsInitialized,
                     ["activeAndEnabled"] = behaviour.isActiveAndEnabled, ["fields"] = fields
                 });
             }
@@ -94,12 +96,16 @@ namespace VRCForge.Editor
             }).ToArray();
             return JObject.FromObject(new
             {
-                p.scenePath, p.objectPath, instanceId = target.GetInstanceID(), target.activeSelf, target.activeInHierarchy, animators,
+                scenePath = scene.path, p.objectPath, instanceId = target.GetInstanceID(), target.activeSelf, target.activeInHierarchy, animators,
                 position=DiagnosticViews.XYZ(t.position), rotation=new[]{t.rotation.x,t.rotation.y,t.rotation.z,t.rotation.w},
                 localScale=DiagnosticViews.XYZ(t.localScale),
                 observedAt = DateTime.UtcNow.ToString("o"), source = "Unity Play / Light / UdonBehaviour",
                 lights, behaviours, truncated = false,
-                unavailableFields = behaviours.Count == 0 ? p.fields : null
+                fieldsVerified = requested.Length == 0 || behaviours.Count > 0 &&
+                    behaviours.All(b => requested.All(name => b["fields"][name]["value"] != null &&
+                        b["fields"][name].Value<int>("omitted") == 0)),
+                unavailableFields = behaviours.Count == 0 ? p.fields : null,
+                fieldError = behaviours.Count == 0 && requested.Length > 0 ? "udon_behaviour_unavailable" : null
             });
         }
 
@@ -109,8 +115,9 @@ namespace VRCForge.Editor
             try
             {
                 var type = behaviour.GetProgramVariableType(name);
-                if (type == null) return new JObject { ["unavailable"] = "Symbol not found" };
-                var value = behaviour.GetProgramVariable(name);
+                if (type == null) return new JObject { ["error"] = "udon_field_not_found", ["unavailable"] = "Symbol not found" };
+                if (!behaviour.TryGetProgramVariable(name, out object value))
+                    return new JObject { ["unavailable"] = "Udon heap value unavailable" };
                 var result = new JObject { ["type"] = type.FullName };
                 if (value == null) result["value"] = JValue.CreateNull();
                 else if (type.IsPrimitive || value is string) result["value"] = JToken.FromObject(value);

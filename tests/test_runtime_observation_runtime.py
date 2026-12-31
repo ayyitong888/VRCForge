@@ -12,7 +12,7 @@ def test_actual_schedule_and_cleanup_faults(tmp_path):
     compiler=compilers[-1];newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
     source=(ROOT/"Assets/VRCForge/Editor/RuntimeObservationTool.cs").read_text(encoding="utf-8")
     top="\n".join(method(source,s) for s in ("internal static void PageDetails", "internal static void ValidateLimits", "internal static int DueIndex", "internal static string Digest"))
-    actual="\n".join(method(source,s) for s in ("internal void RecordWatch", "internal void Tick", "internal void Cleanup", "internal void Finish", "private void DescribeSeries", "internal JObject Result"))
+    actual="\n".join(method(source,s) for s in ("internal void RecordWatch", "private void CaptureTimed", "internal void Tick", "internal void Cleanup", "internal void Finish", "private void DescribeSeries", "internal JObject Result"))
     seams=r'''using System;using System.IO;using System.Linq;using System.Collections.Generic;using System.Security.Cryptography;using Newtonsoft.Json.Linq;
 namespace UnityEngine {class Object {public static int Destroyed; public static void DestroyImmediate(object o){Destroyed++;}}}
     class Obj {public static implicit operator bool(Obj o)=>o!=null;public int GetInstanceID()=>0;}
@@ -38,11 +38,11 @@ static class Time {public static int frameCount;}
     class Job {
         internal Job[] Series; internal double ArtifactElapsedMs; internal int TaskIndex,AvatarId,AnimatorId; internal string ScenePath="scene";
         internal bool Waiting; internal void Begin(){Waiting=false;Started=true;StartTime=EditorApplication.timeSinceStartup;}
-        internal StateBatch Batch;internal List<Controller> Controllers=new List<Controller>();internal List<JObject> Images=new List<JObject>();internal bool Done,Started=true,FailIdentity;internal string Id="job",Error="",Output,ParameterName="param",Identity="identity";internal double Deadline,StartTime,Duration=.5;internal double LastWatchTime,LastTickTime,LastCaptureStartTime,LastCaptureEndTime,DeadlineElapsed,LastProbeElapsedMs,LastRenderElapsedMs,LastReadPixelsElapsedMs;internal int LastWatchFrame=-1,LastTickFrame=-1,LastCaptureStartFrame=-1,LastCaptureEndFrame=-1;internal string LastPhase="created",LastCapturePhase="none";internal bool DiagnosticFrozen,DiagnosticIsPlaying,DiagnosticIsPaused,DiagnosticIsFocused;internal int DiagnosticFrame=-1;internal int LastFrame=-1,Count=6,Next,Captures,Width=128,Height=128;internal float Requested;internal object Before=0f;internal Obj Avatar=new Obj(),Animator=new Obj();internal ManagerStub Manager=new ManagerStub();internal List<RendererProbe> Probes=new List<RendererProbe>();internal List<ParameterStep> Steps=new List<ParameterStep>();internal int NextStep;internal JArray StepReceipts=new JArray();
+        internal StateBatch Batch;internal List<Controller> Controllers=new List<Controller>();internal List<JObject> Images=new List<JObject>();internal bool Done,Started=true,FailIdentity;internal string Id="job",Error="",Output,ParameterName="param",Identity="identity";internal double Deadline=12,StartTime,Duration=.5,SettleDelaySeconds=1.1,BaselineElapsedMs,SamplingElapsedMs,RegionElapsedMs,SettleWaitElapsedMs,settlingSince=-1;internal double LastWatchTime,LastTickTime,LastCaptureStartTime,LastCaptureEndTime,DeadlineElapsed,LastProbeElapsedMs,LastRenderElapsedMs,LastReadPixelsElapsedMs;internal int LastWatchFrame=-1,LastTickFrame=-1,LastCaptureStartFrame=-1,LastCaptureEndFrame=-1;internal string LastPhase="created",LastCapturePhase="none";internal bool DiagnosticFrozen,DiagnosticIsPlaying,DiagnosticIsPaused,DiagnosticIsFocused;internal int DiagnosticFrame=-1;internal int LastFrame=-1,Count=6,Next,Captures,Width=128,Height=128;internal float Requested;internal object Before=0f;internal Obj Avatar=new Obj(),Animator=new Obj();internal ManagerStub Manager=new ManagerStub();internal List<RendererProbe> Probes=new List<RendererProbe>();internal List<ParameterStep> Steps=new List<ParameterStep>();internal int NextStep;internal JArray StepReceipts=new JArray();
 internal Pump Pump=new Pump();internal Camera Camera=new Camera();internal Target Target=new Target();internal Obj CameraObject=new Obj();
 internal List<Texture2D> Pixels=new List<Texture2D>();internal JArray Frames=new JArray();
 internal void AssertIdentity(){if(FailIdentity)throw new Exception("identity changed");}
-internal double CaptureDelay; internal void Capture(int i,double e){EditorApplication.timeSinceStartup+=CaptureDelay;Captures++;Pixels.Add(new Texture2D());Frames.Add(new JObject{["sampleIndex"]=i});Images.Add((JObject)Frames.Last);}
+internal double CaptureDelay,RegionDelay; internal void Capture(int i,double e){EditorApplication.timeSinceStartup+=CaptureDelay+RegionDelay;Captures++;Pixels.Add(new Texture2D());Frames.Add(new JObject{["sampleIndex"]=i,["regionElapsedMs"]=RegionDelay*1000});Images.Add((JObject)Frames.Last);}
 '''
     runner=r'''
 static void Check(bool value,string name){if(!value)throw new Exception(name);Console.WriteLine("PASS "+name);}
@@ -83,6 +83,21 @@ j=Make();Directory.CreateDirectory(j.Output);var user=Path.Combine(j.Output,"use
     j=Make();j.Batch=new StateBatch();j.Count=2;j.Duration=10;j.Series=new[]{j};j.CaptureDelay=8;active=j;
     Sample(.006);Sample(8.185);
     Check(j.Done&&j.Captures==2&&j.Error=="sampling_deadline_expired"&&(string)j.Result()["runStatus"]=="partial"&&!(bool)j.Result()["verified"],"final paired capture crossing the sampling deadline cannot be certified");
+    // Replay a timed eight-state observation. The last measured region finished
+    // after the original 12 s watchdog, before the eighth state could be sampled.
+    j=Make();j.Batch=new StateBatch();j.Count=8;j.Duration=10;j.Deadline=12;active=j;
+    foreach(double offset in new[]{1.2,2.5,3.8,5,5.2,6.4,7.7})
+        j.Steps.Add(new ParameterStep{TimeSeconds=offset,Name="param",Type="Float",Parameter=GestureManagerRuntimeBridge.Param});
+    var starts=new[]{.0618493,1.647976,4.2679183,6.4047799,7.924796,9.5512816,11.231594};
+    var measured=new[]{1.557177,2.5690666,2.088427,1.4896475,1.5968608,1.647537,1.9016997};
+    for(int i=0;i<starts.Length;i++){j.RegionDelay=measured[i];Sample(starts[i]);}
+    EditorApplication.timeSinceStartup=13.1573735;
+    j.RecordWatch();
+    Check(!j.Done&&j.Next==7&&j.NextStep==7,"measured region time does not consume the sampling window");
+    j.RegionDelay=0;Sample(13.18);
+    var receipt=j.Result();
+    Check(j.Done&&j.Captures==8&&j.Error==""&&(string)receipt["observationRunId"]==j.Id
+        &&(double)receipt["diagnostics"]["regionElapsedMs"]>12800,"timed run keeps its binding and measured cost");
     return 0;}
 '''
     program=seams+"class Probe {"+top+body+actual+"}"+runner+"}"
@@ -94,4 +109,4 @@ j=Make();Directory.CreateDirectory(j.Output);var user=Path.Combine(j.Output,"use
     (tmp_path/"Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}),encoding="utf-8")
     result=subprocess.run([dotnet,str(dll)],capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
-    assert result.stdout.count("PASS ")==23
+    assert result.stdout.count("PASS ")==25

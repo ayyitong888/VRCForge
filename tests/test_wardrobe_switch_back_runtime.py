@@ -19,11 +19,15 @@ public static void Main() {
  changing.name="Assets/Old.anim"; steady.name="Assets/Default.anim";
  AssetDatabase.clips.Add(changing.name,changing); AssetDatabase.clips.Add(steady.name,steady);
  var restore=new Dictionary<string,bool>{{"Dress",true},{"Shirt1",false},{"New",false}};
- var patches=PlanExistingClipChanges(new[]{changing,steady},restore);
+ var skipped=new List<object>();
+ var embedded=new AnimationClip{name="Assets/Model.fbx"};
+ var patches=PlanExistingClipChanges(new[]{changing,steady,embedded},restore,skipped);
+ Check(skipped.Count==1 && ((dynamic)skipped[0]).clipPath==embedded.name && !patches.ContainsKey(embedded.name),
+       "embedded clip is disclosed without making it a write target");
  Check(patches[steady.name].Count==2 && !patches[steady.name]["New"] && !patches[steady.name]["Shirt1"] &&
        patches[changing.name].Count==2 && patches[changing.name]["Dress"] && !patches[changing.name]["New"],
        "preserve existing author bindings and restore missing defaults in every old option");
- Check(PlanExistingClipChanges(new[]{steady},new Dictionary<string,bool>{{"Dress",false}}).Count==0,
+ Check(PlanExistingClipChanges(new[]{steady},new Dictionary<string,bool>{{"Dress",false}},skipped).Count==0,
        "already bound clip is excluded from the write footprint");
  }
 }

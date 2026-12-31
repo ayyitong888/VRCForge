@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using Newtonsoft.Json;
@@ -131,6 +132,94 @@ namespace VRCForge.Tests.EditMode
             {
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void BatchedPrefabSavesDeclareAndVerifyFinalState(bool interleaved)
+        {
+            var scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionTiming.unity");
+            var before = AssetDatabase.GenerateUniqueAssetPath("Assets/Before.prefab");
+            var after = AssetDatabase.GenerateUniqueAssetPath("Assets/After.prefab");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, scenePath));
+                var make = JObject.Parse("{id:'mk',op:'create',args:{name:'Root'}}");
+                var toggle = JObject.Parse("{id:'toggle',op:'active',args:{target:{'$ref':'mk.object'},active:false}}");
+                JObject Save(string id, string path) => JObject.Parse("{id:'" + id +
+                    "',op:'prefab',args:{target:{'$ref':'mk.object'},path:'" + path + "'}}");
+                var first = Save("before", before);
+                var steps = new JArray(make, interleaved ? first : toggle, interleaved ? toggle : first, Save("after", after));
+                var preview = Preview(steps);
+                Assert.IsTrue((bool)preview["ok"], preview.ToString());
+                StringAssert.Contains("final state", (string)preview["scope"]["prefabSaveTiming"]);
+                var result = Execute(steps, preview);
+                Assert.IsTrue((bool)result["ok"], result.ToString());
+                Assert.AreEqual(preview["scope"]["prefabSaveTiming"], result["prefabSaveTiming"]);
+                CollectionAssert.AreEqual(steps.Select(s => (string)s["id"]), result["verifiedSteps"].Values<string>());
+                foreach (var path in new[] { before, after })
+                {
+                    var root = PrefabUtility.LoadPrefabContents(path);
+                    try
+                    {
+                        Assert.IsFalse(root.activeSelf);
+                        Assert.AreEqual(root.activeSelf, (bool)result["prefabActiveSelf"][path]);
+                    }
+                    finally { PrefabUtility.UnloadPrefabContents(root); }
+                }
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                foreach (var path in new[] { before, after, scenePath }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void UnprojectedStructHasTypeMarkerAndSerializedChildrenStillInvalidateApproval()
+        {
+            var scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionStructs.unity");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var owner = new GameObject("Owner");
+            var values = owner.AddComponent<SceneSerializedLeafTestComponent>();
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, scenePath));
+                var write = typeof(UnityEditPlan).GetMethod("WriteStructure", BindingFlags.NonPublic | BindingFlags.Static);
+                foreach (object example in new object[] { values.matrix, values.shape })
+                {
+                    using var buffer = new MemoryStream();
+                    using var writer = new BinaryWriter(buffer);
+                    write.Invoke(null, new[] { (object)writer, example });
+                    buffer.Position = 0;
+                    using var reader = new BinaryReader(buffer);
+                    Assert.AreEqual("unprojected:" + example.GetType().FullName, reader.ReadString());
+                }
+                var target = GlobalObjectId.GetGlobalObjectIdSlow(owner).ToString();
+                var steps = JArray.Parse("[{id:'edit',op:'active',args:{active:false,target:'" + target + "'}}]");
+                var preview = Preview(steps);
+                Assert.IsTrue((bool)preview["ok"], preview.ToString());
+                values.matrix.m01 = 0.5f;
+                Assert.IsFalse((bool)Execute(steps, preview)["mutationStarted"]);
+                values.matrix.m01 = 0;
+                values.shape.radius++;
+                Assert.IsFalse((bool)Execute(steps, preview)["mutationStarted"]);
+                values.shape.radius--;
+                var bad = new JArray { ComponentStep("Light", target, "m_NotAField", 1) };
+                var failure = Execute(bad, Preview(bad));
+                Assert.IsTrue((bool)failure["rolledBack"], failure.ToString());
+                Assert.IsFalse(scene.isDirty);
+                Assert.IsNull(owner.GetComponent<Light>());
+                var applied = Execute(steps, preview);
+                Assert.IsTrue((bool)applied["ok"], applied.ToString());
+                Assert.IsFalse(owner.activeSelf);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(scenePath);
             }
         }
 
@@ -321,7 +410,7 @@ namespace VRCForge.Tests.EditMode
                 var raw = Convert.FromBase64String((string)sceneState["transformState"]);
                 using (var reader = new BinaryReader(new MemoryStream(raw)))
                 {
-                    Assert.AreEqual(EditorUtility.IsDirty(owner.transform), reader.ReadBoolean());
+                    Assert.IsFalse(reader.ReadBoolean(), "A clean scene has no unsaved transform edit.");
                     Assert.AreEqual(owner.transform.localRotation, new Quaternion(
                         reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
                 }

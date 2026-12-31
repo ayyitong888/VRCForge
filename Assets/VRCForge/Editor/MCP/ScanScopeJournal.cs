@@ -70,7 +70,11 @@ namespace VRCForge.Editor
             AssemblyReloadEvents.beforeAssemblyReload += EngramJournal.Detach;
             ObjectChangeEvents.changesPublished += ChangesPublished;
             Undo.postprocessModifications += Postprocess;
-            EditorApplication.playModeStateChanged += _ => SceneBoundary();
+            EditorApplication.playModeStateChanged += mode =>
+            {
+                if (mode == PlayModeStateChange.ExitingEditMode || mode == PlayModeStateChange.EnteredEditMode)
+                    SceneBoundary();
+            };
             EditorSceneManager.sceneDirtied += NoteRepairSceneChange;
             EditorSceneManager.sceneSaved += EngramJournal.Saved;
             EditorSceneManager.sceneClosed += scene => { repairSceneRevisions.Remove(scene.handle); SceneBoundary(); };

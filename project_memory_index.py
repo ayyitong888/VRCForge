@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from file_change_time import file_change_time_ns
+from backend.common.file_change_time import file_change_time_ns
 
 
 INDEX_SCHEMA = "vrcforge.project_memory_index.v1"

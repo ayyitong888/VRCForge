@@ -252,19 +252,15 @@ namespace VRCForge.Editor
                 var commonNames = ShapeNames(first).Intersect(ShapeNames(second), StringComparer.Ordinal);
                 foreach (var name in commonNames.Where(name => Matches(shapeFilter, name)).OrderBy(value => value, StringComparer.Ordinal))
                 {
-                    var firstSync = sync.Where(row => (string)row["sourceRendererPath"] == second.Path
-                        && (string)row["targetRendererPath"] == first.Path
-                        && ((string)row["sourceBlendshapeName"] == name || (string)row["targetBlendshapeName"] == name)).ToArray();
-                    var secondSync = sync.Where(row => (string)row["sourceRendererPath"] == first.Path
-                        && (string)row["targetRendererPath"] == second.Path
-                        && ((string)row["sourceBlendshapeName"] == name || (string)row["targetBlendshapeName"] == name)).ToArray();
+                    var firstSync = sync.Where(row => (string)row["targetRendererPath"] == first.Path
+                        && (string)row["targetBlendshapeName"] == name).ToArray();
+                    var secondSync = sync.Where(row => (string)row["targetRendererPath"] == second.Path
+                        && (string)row["targetBlendshapeName"] == name).ToArray();
                     var firstFx = fx.Where(row => (string)row["rendererPath"] == first.Path && (string)row["blendshapeName"] == name).ToArray();
                     var secondFx = fx.Where(row => (string)row["rendererPath"] == second.Path && (string)row["blendshapeName"] == name).ToArray();
                     var firstHasEvidence = firstSync.Any(row => (bool?)row["unresolved"] != true
-                            && (string)row["sourceBlendshapeName"] == name && (string)row["targetBlendshapeName"] == name
                             && (bool?)row["activeInHierarchy"] == true && (bool?)row["componentEnabled"] == true) || firstFx.Length > 0;
                     var secondHasEvidence = secondSync.Any(row => (bool?)row["unresolved"] != true
-                            && (string)row["sourceBlendshapeName"] == name && (string)row["targetBlendshapeName"] == name
                             && (bool?)row["activeInHierarchy"] == true && (bool?)row["componentEnabled"] == true) || secondFx.Length > 0;
                     var firstEvidenceComplete = fxComplete && syncComplete && rendererPathsUnique
                         && !firstSync.Any(row => (bool?)row["unresolved"] == true);

@@ -42,7 +42,7 @@ namespace VRCForge.Editor
             public string avatarPath { get; set; } = "";
             [VRCForgeInput("Component reference member names mapped to scene or asset paths.", IsRequired = false)]
             public JObject references { get; set; } = new JObject();
-            [VRCForgeInput("Writable member names mapped to scalar, enum, object or array values. Inspect the component's fields schema first; nested AvatarObjectReference uses {referencePath: scene path}, and Unity object references use path strings.", IsRequired = false)]
+            [VRCForgeInput("Writable member names mapped to scalar, enum, object or array values. Lists replace all entries, including an empty list to clear. Inspect the component's fields schema first; nested AvatarObjectReference uses {referencePath: scene path}, and Unity object references use path strings.", IsRequired = false)]
             public JObject fields { get; set; } = new JObject();
             [VRCForgeInput("Report the add plan without modifying the scene.", IsRequired = false)]
             public bool? preview { get; set; } = false;
@@ -197,7 +197,6 @@ namespace VRCForge.Editor
                 }
                 var refPlan = new List<AssignmentPlan>();
                 var fieldPlan = new List<AssignmentPlan>();
-                JArray retainedBindings = null;
 
                 foreach (var pair in references)
                 {
@@ -240,12 +239,6 @@ namespace VRCForge.Editor
                             assignment.memberType,
                             avatarRoot,
                             "fields." + pair.Key);
-                        if (updateExisting && componentType.FullName == MaNamespace + "ModularAvatarBlendshapeSync"
-                            && member.Name == "Bindings")
-                        {
-                            var component = target.GetComponents(componentType)[componentIndex];
-                            retainedBindings = MergeSyncBindings(component, assignment);
-                        }
                     }
                     catch (Exception ex)
                     {
@@ -277,7 +270,6 @@ namespace VRCForge.Editor
                             sceneDirty = target.scene.IsValid() && target.scene.isDirty,
                             references = refDesc,
                             fields = fieldDesc,
-                            retainedBindings,
                             warnings
                         });
                 }
@@ -396,7 +388,6 @@ namespace VRCForge.Editor
                         sceneDirty = targetScene.IsValid() && targetScene.isDirty,
                         references = appliedRefs,
                         fields = appliedFields,
-                        retainedBindings,
                         warnings,
                         before,
                         after,
@@ -409,77 +400,6 @@ namespace VRCForge.Editor
             {
                 return VRCForgeToolResult.FailedWithException($"Add Modular Avatar component failed: {ex.Message}\n{ex.StackTrace}", ex);
             }
-        }
-
-        // MA drives the local shape, defaulting its name to the remote shape.
-        // Keep the original objects for other destinations, including their mesh references.
-        private static JArray MergeSyncBindings(Component component, AssignmentPlan plan)
-        {
-            var changes = plan.convertedValue as System.Collections.IList;
-            if (changes == null || changes.Count == 0)
-                throw new ArgumentException("Bindings update requires at least one destination.");
-            var bindingType = plan.memberType.GetGenericArguments().Single();
-            var remote = bindingType.GetField("Blendshape");
-            var local = bindingType.GetField("LocalBlendshape");
-            var mesh = bindingType.GetField("ReferenceMesh");
-            string Destination(object item)
-            {
-                var name = (string)local.GetValue(item);
-                return string.IsNullOrWhiteSpace(name) ? (string)remote.GetValue(item) : name;
-            }
-            var destinations = new Dictionary<string, int>(StringComparer.Ordinal);
-            for (var i = 0; i < changes.Count; i++)
-            {
-                var item = changes[i];
-                if (mesh.GetValue(item) == null || string.IsNullOrWhiteSpace((string)remote.GetValue(item))
-                    || destinations.ContainsKey(Destination(item)))
-                    throw new ArgumentException("Each binding needs a source mesh, a shape and a unique local destination.");
-                destinations.Add(Destination(item), i);
-            }
-            var validField = bindingType.GetField("RemapCurveIsValid");
-            var curveField = bindingType.GetField("RemapCurve");
-
-            var retained = new JArray();
-            var merged = (System.Collections.IList)Activator.CreateInstance(plan.memberType);
-            foreach (var item in (System.Collections.IList)GetMemberValue(component, plan.member))
-            {
-                if (destinations.TryGetValue(Destination(item) ?? "", out var index))
-                {
-                    // A client may resubmit existing pairs without the optional curve.
-                    if (curveField != null && validField != null && plan.token[index]["RemapCurve"] == null
-                        && plan.token[index]["RemapCurveIsValid"] == null)
-                    {
-                        var updated = changes[index];
-                        curveField.SetValue(updated, curveField.GetValue(item));
-                        validField.SetValue(updated, validField.GetValue(item));
-                        changes[index] = updated;
-                    }
-                    continue;
-                }
-                merged.Add(item);
-                var reference = mesh.GetValue(item);
-                var preserved = new JObject
-                {
-                    ["ReferenceMesh"] = reference == null ? null : new JObject
-                        { ["referencePath"] = ReadAvatarObjectReferencePath(reference, mesh.FieldType) },
-                    ["Blendshape"] = (string)remote.GetValue(item),
-                    ["LocalBlendshape"] = (string)local.GetValue(item)
-                };
-                if (validField?.GetValue(item) is bool valid)
-                {
-                    preserved["RemapCurveIsValid"] = valid;
-                    if (curveField?.GetValue(item) is AnimationCurve curve)
-                        preserved["RemapCurve"] = new JObject
-                        {
-                            ["keys"] = new JArray(curve.keys.Select(key => new JObject
-                                { ["time"] = key.time, ["value"] = key.value }))
-                        };
-                }
-                retained.Add(preserved);
-            }
-            foreach (var item in changes) merged.Add(item);
-            plan.convertedValue = merged;
-            return retained;
         }
 
         private static JObject DescribeComponents(GameObject target, Type componentType)

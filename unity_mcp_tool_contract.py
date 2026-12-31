@@ -12,7 +12,7 @@ from backend.unity.core_inventory import (
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
 PRODUCT_VERSION = "2.0.0"
-TOOL_CONTRACT_VERSION = "216"
+TOOL_CONTRACT_VERSION = "217"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 CORE_UPDATE_REQUIRED_MESSAGE = "这是破坏性升级。请同步更新 Unity 插件，导入与当前 App 配套的 VRCForge.unitypackage。"
 CORE_UPDATE_REQUIRED_CAUSE = "unity_core_upgrade_required"

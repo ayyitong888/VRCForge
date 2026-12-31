@@ -1,357 +1,271 @@
-"""Observed Core deltas. Scene instances never survive the editor observation interval."""
+"""One cache per authorized Unity root. A graph never changes an execution target."""
 from __future__ import annotations
 
-from collections import defaultdict, deque
-from dataclasses import dataclass, field
-import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
-from threading import RLock
+from threading import Event, RLock
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from .causal_cache import CausalCache
+from backend.common.paths import path_is_reparse_or_link
+from .index import lookup_term, page, project_rows, saved_summary, stored
+from .offline import index_saved
+from .project import Project
+from .refresh import refresh
 
 
 def _root(path):
     return os.path.normcase(os.path.abspath(path)) if path else ""
 
 
-def _ids(value):
-    """Exact identities only. Paths, chat text and names cannot select a node."""
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, dict):
-            pending.extend(item.values())
-        elif isinstance(item, (list, tuple)):
-            pending.extend(item)
-        elif isinstance(item, str) and item.startswith("GlobalObjectId_V1-"):
-            yield item
-
-
-def _key(node):
-    return node.get("goid") or "live:" + node["id"]
-
-
-@dataclass
-class _View:
-    cursor: dict = field(default_factory=dict)
-    nodes: dict = field(default_factory=dict)
-    owners: dict = field(default_factory=dict)
-    reverse: dict = field(default_factory=lambda: defaultdict(set))
-    changes: deque = field(default_factory=lambda: deque(maxlen=256))
-    retired: set = field(default_factory=set)
-    horizon: int = 0
-    last: dict = field(default_factory=dict)
-
-    def discard(self):
-        if self.cursor:
-            self.last = self.cursor.copy()
-        self.nodes.clear()
-        self.owners.clear()
-        self.reverse.clear()
-        self.changes.clear()
-        self.cursor.clear()
-
-    @staticmethod
-    def dependencies(node):
-        yield node["id"]
-        yield node["path"]
-        yield from node["watch"]
-        yield from node["assets"]
-        for edge in node["edges"]:
-            yield edge[1]
-            yield edge[3]
-
-    def forget(self, key):
-        node = self.nodes.pop(key, None)
-        if node:
-            self.owners.pop(node["id"], None)
-            for dep in self.dependencies(node):
-                if dep and dep in self.reverse:
-                    refs = self.reverse[dep]
-                    refs.discard(key)
-                    if not refs:
-                        del self.reverse[dep]
-
-    def update(self, delta, seq):
-        changed = set()
-        for dep in (*delta.get("dirty", ()), *delta.get("paths", ())):
-            changed.update(self.reverse.get(dep, ()))
-        for key in changed:
-            self.forget(key)
-        node = delta.get("node")
-        if node:
-            key = _key(node)
-            prior = self.owners.get(node["id"])
-            if prior and prior != key:
-                # Saving or moving between scenes can replace a persistent id without an Undo event.
-                obsolete = {prior, *self.reverse.get(prior, ()), *self.reverse.get(node["id"], ())}
-                for old in obsolete:
-                    self.forget(old)
-                changed.update(obsolete)
-            if self.nodes.get(key) != node:
-                self.forget(key)
-                self.nodes[key] = node
-                self.owners[node["id"]] = key
-                for dep in self.dependencies(node):
-                    if dep:
-                        self.reverse[dep].add(key)
-                changed.add(key)
-        if changed:
-            if len(self.changes) == self.changes.maxlen:
-                self.horizon = self.changes[0][0]
-            self.changes.append((seq, sorted(changed)))
-        return node if node and _key(node) in changed else None
-
-    def select(self, target):
-        if not target:
-            return self.nodes.values()
-        return [self.nodes[k] for k in sorted({target} | self.reverse.get(target, set())) if k in self.nodes]
-
-
-def _issues(node):
-    drivers = defaultdict(set)
-    for edge in node["edges"]:
-        if edge[0] == "drives" and edge[1]:
-            drivers[edge[1], edge[2]].add(edge[4])
-    return [*node["issues"], *[["multiple_drivers", key, prop, sorted(sources)]
-                              for (key, prop), sources in drivers.items() if len(sources) > 1]]
-
-
 class StructuralGraph:
-    def __init__(self, directory: Path):
-        self.path = directory / "structure.sqlite3"
-        self.views = {}
+    def __init__(self, directory: Path, *, authorized=None, client=None, current=None):
+        self.directory = directory
+        self.authorized = authorized
+        self.current = current
+        self.client = client
+        self.projects = {}
         self.lock = RLock()
-        self.causes = CausalCache()
-        self.db = None
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="engram")
+        self.jobs = {}
+        self.closed = False
 
-    def _database(self):
-        if self.db is None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            db = sqlite3.connect(self.path, check_same_thread=False, timeout=0)
-            try:
-                db.execute("""CREATE TABLE IF NOT EXISTS assets (
-                    project TEXT, id TEXT, hash TEXT, data TEXT, PRIMARY KEY(project,id))""")
-                self.causes.load(db)
-            except Exception:
-                db.close()
-                raise
-            self.db = db
-        return self.db
+    def path_for(self, root):
+        return self.directory / (uuid5(NAMESPACE_URL, _root(root)).hex + ".sqlite3")
+
+    def project(self, project):
+        root = _root(project)
+        if not root:
+            raise ValueError("project_required")
+        with self.lock:
+            if root not in self.projects:
+                self.projects[root] = Project(root, self.path_for(root))
+            return self.projects[root]
 
     def close(self):
         with self.lock:
-            if self.db is not None:
-                self.db.close()
-                self.db = None
-            self.views.clear()
-            self.causes.rows.clear()
+            self.closed = True
+            for event, _ in self.jobs.values():
+                event.set()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        for project in list(self.projects.values()):
+            project.close()
+        self.projects.clear()
 
     def clear(self, project):
+        root = _root(project)
         with self.lock:
-            root = _root(project)
-            self.views.pop(root, None)
-            try:
-                if self.db is not None or self.path.exists():
-                    db = self._database()
-                    with db:
-                        db.execute("DELETE FROM assets WHERE project=?", (root,))
-                        self.causes.clear(db, root)
-            except (sqlite3.Error, OSError, ValueError):
-                return False
+            for event, info in self.jobs.values():
+                if root in info["projects"]:
+                    event.set()
+            cache = self.projects.pop(root, None)
+        try:
+            (cache or Project(root, self.path_for(root))).clear()
             return True
+        except (sqlite3.Error, OSError, ValueError):
+            return False
 
     def cursor(self, project):
-        with self.lock:
-            view = self.views.get(_root(project))
-            return view.cursor.copy() if view else {}
+        current = self.projects.get(_root(project))
+        return current.position() if current else {}
 
     def gap(self, project):
-        with self.lock:
-            if project is None:
-                for view in self.views.values():
-                    view.discard()
-            elif view := self.views.get(_root(project)):
-                view.discard()
+        for root, cache in list(self.projects.items()):
+            if project is None or _root(project) == root:
+                with cache.lock:
+                    cache.detach()
+
+    def _bound(self, root):
+        if self.current:
+            return root == _root(self.current())
+        return not self.authorized or root in self._allowed()
 
     def receive(self, project, sync):
-        root = _root(project)
-        if not root:
+        if not project or self.closed or not self._bound(_root(project)):
             return
+        cache = self.project(project)
+        if cache.receive(sync) and self.client and not self.closed:
+            self._schedule([cache.root], "refresh")
+
+    def _allowed(self):
+        return {_root(p) for p in self.authorized() if p} if self.authorized else set(self.projects)
+
+    def _schedule(self, roots, mode):
         with self.lock:
-            view = self.views.setdefault(root, _View())
-            if not isinstance(sync, dict) or not sync.get("session"):
-                view.discard()
-                return
+            if self.closed:
+                return {"ok": False, "error": "graph_closed"}
+            for _, job in self.jobs.values():
+                if job["status"] in {"queued", "running"} and job["mode"] == mode and job["projects"] == roots:
+                    return dict(job)
+            job_id = uuid4().hex
+            info = dict(jobId=job_id, mode=mode, projects=roots, status="queued", results=[])
+            event = Event()
+            self.jobs[job_id] = event, info
+            self.pool.submit(self._run, event, info)
+            return dict(info)
+
+    def _run(self, event, job):
+        job["status"] = "running"
+        errors = False
+        for root in job["projects"]:
+            if event.is_set():
+                break
+            job.update(current=root, progress={})
             try:
-                cursor = {key: sync[key] for key in ("session", "editorEpoch", "sceneEpoch", "seq")}
-                cursor["instance"] = sync.get("instance")
-                previous = view.cursor
-                start, end = sync["from"], sync["seq"]
-                if cursor["session"] in view.retired:
-                    return
-                last = previous or view.last
-                if last and last["session"] != cursor["session"]:
-                    if (last.get("instance") and cursor.get("instance") == last["instance"]
-                            and cursor["editorEpoch"] < last["editorEpoch"]):
-                        return
-                    view.retired.add(last["session"])
-                    view.discard()
-                elif last and (cursor["sceneEpoch"] < last["sceneEpoch"] or end < last["seq"]):
-                    return
-                if previous and end == previous["seq"] and previous["sceneEpoch"] == cursor["sceneEpoch"]:
-                    return
-                if start == -1:
-                    view.discard()
-                    view.horizon = end
-                elif (not previous or previous["sceneEpoch"] != cursor["sceneEpoch"]
-                      or previous["editorEpoch"] != cursor["editorEpoch"] or start > previous["seq"]):
-                    view.discard()
-                    return
-                rows = sync.get("changes", ())
-                if start != -1 and len(rows) != end - start:
-                    view.discard()
-                    return
-                disk = []
-                for index, delta in enumerate(rows, end - len(rows) + 1):
-                    if previous and index <= previous["seq"]:
-                        continue
-                    if proof := delta.get("asset"):
-                        # This path is reached only on a complete, clean Core revalidation.
-                        current = view.nodes.get(proof["goid"])
-                        if (current and current["id"] == proof["id"] and not current["dirty"]
-                                and current.get("hash") == proof["hash"]):
-                            continue
-                        row = self._database().execute(
-                            "SELECT data FROM assets WHERE project=? AND id=? AND hash=?",
-                            (root, proof["goid"], proof["hash"])).fetchone()
-                        if row:
-                            facts = json.loads(row[0])
-                            facts["edges"] = [[kind, obj, prop, None, *rest]
-                                              for kind, obj, prop, *rest in facts["edges"]]
-                            view.update({"node": {**facts, **proof, "scene": False, "watch": [],
-                                                  "dirty": 0, "revalidated": True}}, index)
-                        else:
-                            view.update({"dirty": [proof["id"]]}, index)
-                        continue
-                    node = view.update(delta, index)
-                    if node and not node["scene"] and node.get("goid") and node.get("hash") and not node["dirty"] and not node.get("partial"):
-                        # Never persist session-local handles, arbitrary tool receipts or chat content.
-                        facts = {k: node[k] for k in ("goid", "path", "type", "assets", "issues")}
-                        facts["edges"] = [[kind, obj, field, *extra] for kind, obj, field, _, *extra in node["edges"]
-                                          if obj and not obj.startswith("live:")]
-                        disk.append((root, node["goid"], node["hash"], json.dumps(facts, separators=(",", ":"))))
-                if disk or (rows and self.db is None):
-                    db = self._database()
-                    with db:
-                        db.executemany("INSERT OR REPLACE INTO assets VALUES (?,?,?,?)", disk)
-                view.cursor = cursor
-            except (KeyError, ValueError, TypeError, AttributeError, IndexError, sqlite3.Error, OSError):
-                view.discard()
+                if job["mode"] == "index":
+                    if root not in self._allowed() or path_is_reparse_or_link(Path(root)):
+                        raise PermissionError("project_not_authorized")
+
+                    def require_grant():
+                        if event.is_set() or root not in self._allowed():
+                            raise InterruptedError("stopped")
+
+                    result = index_saved(self.project(root), event.is_set, job["progress"].update, require_grant)
+                else:
+                    cache = self.project(root)
+
+                    def interrupted():
+                        return event.is_set() or not self._bound(root)
+
+                    if interrupted():
+                        raise InterruptedError("stopped")
+                    cursor = cache.cursor
+                    client = self.client(root)
+                    try:
+                        result = refresh(cache, client, interrupted, job["progress"].update)
+                    except ValueError as error:
+                        # A concurrent import joined this running job. Consume its
+                        # newer journal position once, under the same stop handle.
+                        if str(error) != "snapshot_changed" or cache.cursor == cursor:
+                            raise
+                        job["progress"] = {"resumed": True}
+                        result = refresh(cache, client, interrupted, job["progress"].update)
+                result = {**result, "sourceProject": root}
+            except InterruptedError:
+                event.set()
+                if job["mode"] == "refresh":
+                    cache.stale = True
+                break
+            except Exception as error:
+                if job["mode"] == "refresh":
+                    cache.stale = True
+                errors = True
+                result = {"sourceProject": root, "error": str(error), "partial": True}
+            job["results"] = [*job["results"], result]
+        job["status"] = "stopped" if event.is_set() else "partial" if errors else "completed"
+
+    def _saved(self, root, params):
+        result = dict(source="engram_disk", sourceProject=root, stale=True, partial=True,
+                      observed=False, items=[], coverage="unindexed")
+        if params.get("mode") == "diff_since":
+            return {**result, "gap": True}
+        path = self.path_for(root)
+        if not path.is_file():
+            return result
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            term = lookup_term(params)
+            if not term and params.get("mode", "summary") == "summary":
+                return {**result, **saved_summary(db, params), "freshness": "saved_snapshot_not_live_verified"}
+            rows = list(stored(db, term))
+            sources = sorted({node["origin"] for node in rows})
+            data = project_rows(rows, params)
+            return {**result, **data, "partial": True, "coverage": sources,
+                    "freshness": "saved_snapshot_not_live_verified"}
 
     def query(self, params):
         root = _root(params.get("projectPath") or params.get("projectRoot"))
         mode = params.get("mode", "summary")
-        target = params.get("target")
-        with self.lock:
-            view = self.views.get(root)
-            out = {"source": "engram_cached", "observed": False, "items": []}
-            if not view or not view.cursor:
-                return out
-            out["asOf"] = view.cursor.copy()
-            if mode == "diff_since":
-                prior = params.get("previousResultId") or {}
-                seq = prior.get("seq") if isinstance(prior, dict) else None
-                if (type(seq) is not int or not view.horizon <= seq <= view.cursor["seq"]
-                        or any(prior.get(k) != view.cursor[k] for k in ("session", "editorEpoch", "sceneEpoch"))):
-                    return {**out, "gap": True}
-                keys = sorted({key for n, batch in view.changes if n > seq for key in batch})
-                return {**out, "observed": True, "items": keys[:16], "truncated": len(keys) > 16,
-                        "unchanged": not keys}
-            remaining = 1550
-            for node in view.select(target):
-                out["observed"] = True
-                if node.get("revalidated"):
-                    out["revalidated"] = True
-                if node.get("partial"):
-                    out["partial"] = True
-                key = _key(node)
-                if mode in ("drivers_of", "dependents_of"):
-                    rows = ([key, *edge[:3], *edge[4:]] for edge in node["edges"]
-                            if (mode != "drivers_of" or edge[0] == "drives")
-                            and (not target or edge[1] == target)
-                            and (not params.get("property") or edge[2] == params["property"]))
-                elif mode == "wd_audit":
-                    rows = ([key, *issue] for issue in node["issues"] if issue[0] == "mixed_write_defaults")
-                else:
-                    rows = [[key, node["type"], node["path"], len(node["edges"]), _issues(node)[:3]]]
-                for row in rows:
-                    remaining -= len(json.dumps(row, ensure_ascii=False).encode()) + 1
-                    if remaining < 0:
-                        return {**out, "truncated": True}
-                    out["items"].append(row)
-            return out
+        sources = params.get("sourceProjects")
+        selected = _root(self.current()) if self.current and not sources and mode not in {"discover", "status", "stop"} else ""
+        root = root or selected
+        if not root and mode not in {"discover", "status", "stop"} and not sources:
+            return {"ok": False, "error": "project_required"}
+        scoped = sources is not None or mode in {"discover", "index", "status", "stop"}
+        allowed = {root} if root and root == selected and not scoped else self._allowed()
+        if root and self.authorized and root not in allowed:
+            return {"ok": False, "error": "project_not_authorized"}
+        if sources is not None and (not isinstance(sources, list) or not sources
+                                    or not all(isinstance(p, str) and p for p in sources)):
+            return {"ok": False, "error": "sourceProjects_required"}
+        if mode in {"status", "stop"}:
+            with self.lock:
+                if mode == "status" and not params.get("jobId"):
+                    return page([{**job, "stopRequested": event.is_set()} for event, job in self.jobs.values()
+                                 if job["status"] in ("queued", "running") and set(job["projects"]) <= allowed], params)
+                saved = self.jobs.get(params.get("jobId"))
+                if not saved or not set(saved[1]["projects"]) <= allowed:
+                    return {"ok": False, "error": "unknown_job"}
+                event, job = saved
+                if mode == "stop":
+                    event.set()
+                return {**job, "stopRequested": event.is_set()}
+        if mode == "discover":
+            return page([{"sourceProject": p, "indexed": self.path_for(p).is_file()}
+                         for p in sorted(allowed)], params)
+        if sources or mode == "index":
+            roots = list(dict.fromkeys(_root(p) for p in sources or [root]))
+            if not set(roots) <= allowed:
+                return {"ok": False, "error": "project_not_authorized"}
+            if params.get("refresh"):
+                return {"ok": False, "error": "refresh_bound_project_only"}
+            if mode == "index":
+                destination = self.directory.resolve()
+                if any(destination.is_relative_to(Path(p).resolve()) for p in roots):
+                    return {"ok": False, "error": "index_location_inside_read_only_project"}
+                return self._schedule(roots, "index")
+            return {"sources": [self._saved(p, params) for p in roots]}
+        if self.current and root != selected:
+            if params.get("refresh"):
+                return {"ok": False, "error": "refresh_bound_project_only"}
+            return self._saved(root, params)
+        cache = self.project(root)
+        if params.get("refresh"):
+            if not self.client:
+                return {"ok": False, "error": "core_unavailable"}
+            return self._schedule([root], "refresh")
+        if not cache.cursor and not cache.nodes and cache.path.exists() and mode != "diff_since":
+            return self._saved(root, params)
+        return cache.query(params)
 
     def overview(self, project):
-        with self.lock:
-            view = self.views.get(_root(project))
-            if not view or not view.nodes:
-                return None
-            result = {"source": "engram_cached", "seq": view.cursor["seq"], "nodes": len(view.nodes)}
-            node = next(reversed(view.nodes.values()))
-            result["last"] = [_key(node), node["type"], node["path"]]
-            result["issues"] = list(dict.fromkeys(i[0] for i in _issues(node)))[:3]
-            return result
-
-    def warnings(self, project, data, seen=None, tool=None):
         root = _root(project)
-        with self.lock:
-            view = self.views.get(root)
-            if not view or not view.nodes:
-                return []
-            result = []
-            for target in dict.fromkeys(_ids(data)):
-                for node in view.select(target):
-                    key = _key(node)
-                    if seen is not None and key in seen:
-                        continue
-                    issues = _issues(node)
-                    if tool and target == key:
-                        issues.extend(self.causes.lookup(root, tool, target, self._signature(node), data))
-                    if issues:
-                        result.append({"target": key, "facts": issues[:4]})
-                        if seen is not None:
-                            seen.add(key)
-                    if len(result) == 3:
-                        return result
-            return result
-
-    @staticmethod
-    def _signature(node):
-        return [node["type"], node.get("hash"), node.get("assets"),
-                sorted({e[2] for e in node["edges"] if e[0] == "component"})]
+        if not root or not self._bound(root):
+            return None
+        cache = self.projects.get(root)
+        if cache and cache.nodes:
+            return cache.overview()
+        path = self.path_for(project)
+        if not path.is_file():
+            return None
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                count, conflicts, size = db.execute(
+                    "SELECT count(*),sum(conflicts),count(DISTINCT root) FROM catalog").fetchone()
+                if count:
+                    roots = [r[0] for r in db.execute(
+                        "SELECT DISTINCT root FROM catalog WHERE root IS NOT NULL ORDER BY root LIMIT 10")]
+                    return dict(source="engram_disk", roots=roots, rootCount=size,
+                                assets=count, conflicts=conflicts, stale=True, partial=True)
+        except (sqlite3.Error, OSError):
+            return None
 
     def signatures(self, project, arguments):
-        with self.lock:
-            view = self.views.get(_root(project))
-            if not view or not view.nodes:
-                return {}
-            return {key: self._signature(view.nodes[key]) for key in set(_ids(arguments))
-                    if key in view.nodes and not view.nodes[key].get("partial")}
+        root = _root(project)
+        cache = self.projects.get(root) if self._bound(root) else None
+        return cache.signatures(arguments) if cache else {}
 
     def outcome(self, project, tool, arguments, receipt, signatures=None):
-        if not tool or not isinstance(receipt, dict) or receipt.get("preview") is True:
-            return
         root = _root(project)
-        with self.lock:
-            if signatures is None:
-                signatures = self.signatures(project, arguments)
+        cache = self.projects.get(root) if self._bound(root) else None
+        if cache:
             try:
-                for field in receipt.get("fieldObservations", [receipt]):
-                    signature = signatures.get(field.get("objectId"))
-                    if signature:
-                        self.causes.record(self._database(), root, tool, arguments, receipt, field, signature)
-            except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError, OverflowError):
+                cache.outcome(tool, arguments, receipt, signatures)
+            except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError, OverflowError, KeyError):
                 return
+
+    def warnings(self, project, data, *, tool=None):
+        root = _root(project)
+        cache = self.projects.get(root) if self._bound(root) else None
+        return cache.warnings(data, tool) if cache else []

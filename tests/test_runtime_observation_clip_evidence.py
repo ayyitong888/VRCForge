@@ -46,6 +46,7 @@ var bindings=new JArray();var state=job.ReadStates(bindings)[0];
 if((string)state["layerName"]!="sample"||(float)state["layerWeight"]!=.75f||(string)bindings.Single()!="sample"
     ||(string)state["nextClips"]["clips"][0]["name"]!="actual2")throw new Exception("active or next layer evidence lost");
 var captured=state["currentClips"];var page=new JObject{["frames"]=new JArray(captured.DeepClone())};PageDetails(page,0);var value=(JObject)page["frames"][0];var rows=(JArray)value["clips"];
+if((bool)page["truncated"]||!(bool)page["hasMore"]||!(bool)page["detailTruncated"])throw new Exception("clip pagination must not truncate sample coverage");
 var next=new JObject{["frames"]=new JArray(captured.DeepClone())};PageDetails(next,(int)page["nextRequest"]["arguments"]["detailPage"]);if((bool)next["hasMore"]||(string)next["frames"][0]["clips"][1]["name"]!="actual17")throw new Exception("next clip page lost captured data");
 if(rows.Count!=16||(int)value["totalCount"]!=18||!(bool)value["truncated"]||(string)rows[0]["assetGuid"]!="guid:Assets/0.anim"||(float)rows[0]["weight"]!=.25f)throw new Exception("actual clip or bounded evidence wrong");
 var runtime=ClipSnapshot(new[]{new AnimatorClipInfo{clip=new AnimationClip{name="runtime"}},new AnimatorClipInfo()});

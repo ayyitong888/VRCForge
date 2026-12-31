@@ -50,8 +50,8 @@ public static class AnimationUtility {
 
 RUNNER = r'''
 class Probe { class ParamInfo { public string name; public int defaultValue; public bool saved,networkSynced; } class MenuToggle { public string menuName,menuPath,parameterName,controlType="Toggle"; public int value; }
-class FxLayerInfo { public string name,defaultStateName; public List<FxState> states; public List<AnyStateEquals> anyStateEquals,stateEquals; }
-class AnyStateEquals { public string stateName,destinationStatePath,parameter,sourceStateName,sourceStatePath,transitionType; public int value,conditionCount; public List<string> conditionParameters; }
+class FxLayerInfo { public int layerIndex; public string name,defaultStateName; public List<FxState> states; public List<AnyStateEquals> anyStateEquals,stateEquals; }
+class AnyStateEquals { public object[] conditions; public string stateName,destinationStatePath,parameter,sourceStateName,sourceStatePath,transitionType; public int value,conditionCount; public List<string> conditionParameters; }
 static int failures; static void Check(bool ok,string label){Console.WriteLine((ok?"PASS ":"FAIL ")+label);if(!ok)failures++;}
 static AnimatorCondition Eq(string p,int v){return new AnimatorCondition{mode=AnimatorConditionMode.Equals,parameter=p,threshold=v};}
 public static int Main(){
@@ -79,6 +79,15 @@ public static int Main(){
  a.transitions=new[]{new AnimatorStateTransition{destinationState=d1,conditions=new[]{Eq("衣柜",3),Eq("Other",1)}}}; ordinary=new List<AnyStateEquals>(); CollectStateEquals(root,ordinary,"root"); var and=ordinary.First(x=>x.value==3); Check(and.conditionCount==2&&and.conditionParameters.Contains("Other"),"AND conditions remain attached");
  m2.anyStateTransitions=new[]{new AnimatorStateTransition{destinationState=d2,conditions=new[]{Eq("衣柜",4)}}}; var any=new List<AnyStateEquals>(); CollectAnyStateEquals(root,any,"root"); Check(any.Count==1&&any[0].transitionType=="any_state"&&any[0].destinationStatePath.EndsWith("/Out2"),"nested AnyState remains recognized");
  var p=new ParamInfo{name="衣柜"}; var layer=new FxLayerInfo{name="Wardrobe",states=new List<FxState>{new FxState{name="Out1",statePath="s1",onObjects=new List<string>{"shirt"},offObjects=new List<string>()},new FxState{name="Out2",statePath="s2",onObjects=new List<string>{"coat"},offObjects=new List<string>()}},anyStateEquals=new List<AnyStateEquals>(),stateEquals=new List<AnyStateEquals>{new AnyStateEquals{parameter="衣柜",value=1,destinationStatePath="s1",stateName="Out1",transitionType="state",conditionCount=1},new AnyStateEquals{parameter="衣柜",value=2,destinationStatePath="s2",stateName="Out2",transitionType="state",conditionCount=1}}}; var strict=new List<object>(); var loose=new List<object>(); var ranked=BuildWardrobes(new List<ParamInfo>{p},new List<MenuToggle>{new MenuToggle{parameterName="衣柜",value=1,menuName="One"},new MenuToggle{parameterName="衣柜",value=2,menuName="Two"}},new List<FxLayerInfo>{layer},new List<object>(),loose); Check(ranked.Count==1,"ordinary two-value wardrobe remains strict");
+ var secondLayer=new FxLayerInfo{layerIndex=1,name="AlsoWardrobe",states=new List<FxState>{new FxState{name="Out1",statePath="s1",writeDefaults=true,onObjects=new List<string>{"ring"},offObjects=new List<string>(),activationCurves=new List<object>{"activation"}}},anyStateEquals=new List<AnyStateEquals>{new AnyStateEquals{parameter=p.name,value=1,destinationStatePath="s1",stateName="Out1",transitionType="any_state",conditionCount=1}},stateEquals=new List<AnyStateEquals>()};
+ foreach(var ordered in new[]{new List<FxLayerInfo>{layer,secondLayer},new List<FxLayerInfo>{secondLayer,layer}}){
+    var multi=new List<object>();
+    var strictMulti=BuildWardrobes(new List<ParamInfo>{p},new List<MenuToggle>{new MenuToggle{parameterName=p.name,value=1},new MenuToggle{parameterName=p.name,value=2}},ordered,multi,new List<object>());
+    var row=(dynamic)multi.Single();
+    var matches=((System.Collections.IEnumerable)((dynamic)((List<object>)row.controls)[0]).fxCandidates).Cast<dynamic>().ToList();
+    Check(strictMulti.Count==0 && row.animatorEvidence.multipleLayers && row.animatorEvidence.fxStateCount==3 && row.writeDefaultsStatus=="mixed" &&
+      matches.Count==2 && matches.Single(c=>c.fxLayerName=="AlsoWardrobe").activationCurves.Count==1, "all matching layers retain separate same-path states, curves and WD");
+ }
  var hiddenLabels = new List<MenuToggle>{new MenuToggle{parameterName=p.name,value=1,menuName="Hide"},new MenuToggle{parameterName=p.name,value=2,menuName="Off"}};
  var sameStructure=BuildWardrobes(new List<ParamInfo>{p},hiddenLabels,new List<FxLayerInfo>{layer},new List<object>(),new List<object>());
  Check(sameStructure.Count==1,"names cannot suppress a complete activation graph");
@@ -116,7 +125,7 @@ def test_production_wardrobe_collectors_runtime(tmp_path: Path) -> None:
     selection = (ROOT / "Assets/VRCForge/Editor/AnimationBindingReadSelection.cs").read_text(encoding="utf-8-sig")
     pattern = _method(selection, "internal static string ActivationPattern")
     program = STUBS + "static class AnimationBindingReadSelection {" + pattern + "} class Probe {" + selected + RUNNER.split("class Probe {", 1)[1]
-    assert _run_probe(tmp_path, program).count("PASS ") == 20
+    assert _run_probe(tmp_path, program).count("PASS ") == 22
 
 
 def _run_probe(tmp_path: Path, program: str) -> str:

@@ -128,7 +128,7 @@ def test_candidate_counts_report_filter_scope_without_changing_source_counts():
     before = copy.deepcopy(snapshot)
     result = scan(snapshot)
     scope = result["recognitionCoverage"]["candidateSemantics"]["animatorEvidenceScope"]
-    assert scope["fxTransitionCount"] == "equals_matches_for_this_parameter_in_first_matching_layer"
+    assert scope["fxTransitionCount"] == "equals_matches_for_this_parameter_across_matching_layers"
     assert scope["fxStateCount"] == "distinct_resolved_destination_states_of_those_matches"
     assert scope["isWholeLayerInventory"] is False
     assert result["wardrobeCandidates"] == before["wardrobeCandidates"]
@@ -142,7 +142,7 @@ def test_candidate_count_scope_reaches_native_model_without_fixture_answers():
     text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, {
         "tool": "vrcforge_scan_wardrobe", "status": "executed", "result": result,
     }, native_contract=True)
-    assert "equals_matches_for_this_parameter_in_first_matching_layer" in text
+    assert "equals_matches_for_this_parameter_across_matching_layers" in text
     assert "distinct_resolved_destination_states_of_those_matches" in text
 
 
