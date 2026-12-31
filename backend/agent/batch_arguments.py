@@ -240,7 +240,7 @@ def parse_batch(raw, tools, catalog, *, plans=None, project_root=None):
                              "All groups must use the bound project. Submit a separate request for another project.")
     if writes:
         _transaction_tool(tools, writes[0])
-    return steps, data.get("progressDelta")
+    return steps, data.get("progressDelta"), data.get("requested_change")
 
 
 def _transaction_tool(tools, first):

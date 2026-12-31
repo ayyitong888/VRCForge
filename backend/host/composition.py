@@ -1177,7 +1177,7 @@ app.include_router(checkpoint_routes.build_archive_router(
     archive_usage=AGENT_GATEWAY.checkpoint_recovery.checkpoint_archive_usage_summary,
 ))
 app.include_router(adjustment_routes.build_router(
-    AGENT_GATEWAY.checkpoint_recovery,
+    AGENT_GATEWAY.checkpoint_recovery, auth=APP_AUTH,
     apply_restore=APPLY_ADJUSTMENT_RESTORE,
     request_restore=REQUEST_ADJUSTMENT_RESTORE,
 ))
@@ -1264,7 +1264,7 @@ CONNECTOR_MANAGEMENT = ExternalAgentConnections(
     connectors=EXTERNAL_CONNECTORS, workspace=WORKSPACE, checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
     audit=AGENT_GATEWAY.audit, logs=DASHBOARD_LOGS,
 )
-app.include_router(build_app_connectors_router(CONNECTOR_MANAGEMENT))
+app.include_router(build_app_connectors_router(CONNECTOR_MANAGEMENT, APP_AUTH))
 MCP_CLIENTS = AGENT_GATEWAY.mcp_clients
 app.include_router(build_mcp_client_router(MCP_CLIENTS))
 
@@ -1566,6 +1566,7 @@ def register_agent_gateway_tools() -> None:
     register_general_tools(
         AGENT_GATEWAY.register_tool,
         register_write_handler,
+        checkpoint_paths=lambda: AGENT_GATEWAY.checkpoint_recovery.protected_storage_paths,
         publish_local_image_preview=lambda image, project_root, session_id: publish_local_image_preview(
             AGENT_GATEWAY.resources.registry, image, project_path=project_root,
             session_id=session_id, context_id=AGENT_GATEWAY.resources.context.get() or f"runtime:{session_id}",

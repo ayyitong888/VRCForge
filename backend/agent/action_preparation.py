@@ -11,6 +11,16 @@ from backend.approval.checkpoints import is_unity_project_root
 from backend.common.values import ensure_dict, ensure_list
 
 
+def unstarted_change():
+    """An idle conversation has no business action to dispatch or approve."""
+    reason = "The current turn has not started a change. Previous tasks were not resumed."
+    return {
+        "ok": False, "status": "not_executed", "reason": reason,
+        "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
+        "outcome": {"status": "not_executed", "summary": reason, "commitState": "not_started"},
+    }
+
+
 def selects_write(plan, tool_for_name, has_write_handler) -> bool:
     planned_tool_name = str(plan.get("writeTool") or plan.get("skillTool") or "").strip()
     planned_tool = tool_for_name(planned_tool_name)

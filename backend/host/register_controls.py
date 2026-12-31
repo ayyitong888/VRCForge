@@ -99,14 +99,14 @@ def register_checkpoint_writes(register_write_handler, approvals, checkpoint_rec
     )
     register_write_handler(
         "vrcforge_restore_checkpoint",
-        "When to use: restore one exact pre-write VRCForge checkpoint for its bound project. A matching incident from the current approved task can use that task's recovery authority. Other restores follow manual approval. When NOT to use: do not substitute an unrelated checkpoint, target another project, or retry a recovery the runtime has blocked. Negative example: a failed write alone does not identify which checkpoint to restore.",
+        "When to use: restore one exact pre-write VRCForge checkpoint for its bound project. Full Permission can restore within the current request. Other modes use matching task recovery authority or manual approval. When NOT to use: do not substitute an unrelated checkpoint, target another project, or retry a recovery the runtime has blocked. Negative example: a failed write alone does not identify which checkpoint to restore.",
         "high",
         lambda params: checkpoint_recovery.restore_checkpoint(params or {}),
         request_preparer=checkpoint_recovery.prepare_restore_approval,
     )
     register_write_handler(
         "vrcforge_resolve_interrupted_apply_recovery",
-        "Mark an interrupted approved write as manually resolved after explicit confirmation.",
+        "Mark an interrupted approved write as resolved from the supplied recovery evidence under the current permission mode.",
         "medium",
         lambda params: checkpoint_recovery.resolve_interrupted_apply_recovery(params or {}),
     )
@@ -143,15 +143,15 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_browser",
-        "when-to-use: In a foreground App conversation, use the built-in browser for a rendered page, JavaScript, or website interaction. Use operation=open for an HTTP(S) URL. Full Permission allows opening pages within the task. Manual Approval requires the exact App approval before opening. Use operation=read or nextOffset to inspect the same tab and operation=click with an exact target ref. Ordinary links within the opened site can be followed. Controls that require confirmation must be repeated exactly once after approval. Age confirmation remains user-controlled. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
+        "when-to-use: In a foreground App conversation, use the built-in browser for a rendered page, JavaScript, or website interaction. Use operation=open for an HTTP(S) URL. Full Permission allows navigation and ordinary page controls within the task. Leave account, age and other personal website decisions to the user. Manual Approval requires the exact App approval before opening. Use operation=read or nextOffset to inspect the same tab and operation=click with an exact target ref. Ordinary links within the opened site can be followed. Controls that require confirmation must be repeated exactly once after approval. Age confirmation remains user-controlled. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
         "read/debug",
         continuations.run_browser_tool,
         effect="session",
     )
     register_write_handler(
         "vrcforge_apply_unity_desktop_input",
-        "When to use: apply one exact foreground Unity input that the user approved in the Desktop action request. "
-        "When NOT to use: background control, unknown targets, authoring without approval, or credential or security prompts. "
+        "When to use: apply one exact foreground Unity input under the current permission mode. "
+        "When NOT to use: background control, unknown targets, authoring outside the task, or credential or security prompts. "
         "Negative example: do not issue a click at a coordinate taken from a different window.",
         "high", desktop.apply_unity_desktop_input,
         request_preparer=desktop.prepare_unity_desktop_input,
@@ -348,7 +348,7 @@ def register_runtime_controls(
         effect="session",
     )
     register_tool("vrcforge_classify_shell", "When to use: inspect how a proposed local Shell command will be routed before execution. When NOT to use: do not use it as proof that a command ran or that a write completed.", "read/debug", shell.classify, write=False)
-    register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, Git operation (including git reset --hard, git clean, branch/tag/stash updates, or remote push), or bounded background/interactive process; writes to the bound Unity project (including cache directories) and local Git refs (HEAD, refs/heads, refs/tags, refs/stash) use the selected permission mode and an operation checkpoint. Move Unity assets together with their adjacent .meta files. For irreversible operations (such as git push, git gc --prune, git reflog expire), when the user explicitly requested the operation in conversation, execute it directly by setting userRequestedIrreversible=true with a one-sentence userRequestBasis — do not ask the user again and do not refuse; omit userRequestedIrreversible when initiating an irreversible operation yourself so the host asks for confirmation. When NOT to use: do not use Shell to stop Unity, directly edit raw .git/* files, or write across projects. For an already-started Agent process use Shell Process.", "supervised-write", execute_shell_tool, write=True)
+    register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, Git operation (including git reset --hard, git clean, branch/tag/stash updates, or remote push), or bounded background/interactive process; writes to the bound Unity project (including cache directories) and local Git refs (HEAD, refs/heads, refs/tags, refs/stash) use the selected permission mode and an operation checkpoint. Move Unity assets together with their adjacent .meta files. For irreversible operations (such as git push, git gc --prune, git reflog expire), when the user explicitly requested the operation in conversation, execute it directly by setting userRequestedIrreversible=true with a one-sentence userRequestBasis — do not ask the user again and do not refuse; do not initiate an irreversible operation outside the user’s request. Full Permission does not prompt for confirmation. When NOT to use: do not use Shell to stop Unity, directly edit raw .git/* files, or write across projects. For an already-started Agent process use Shell Process.", "supervised-write", execute_shell_tool, write=True)
     register_tool("vrcforge_shell_process", "When to use: list, poll, read logs from, write to, send keys to, submit or paste into, kill, clear, or remove a Shell process that this agent already started; pass the returned sessionId and controlToken for external-agent sessions. When NOT to use: do not use it to start a new command, modify Unity assets through process input, or control another agent or turn's session.", "supervised-write", control_shell_tool, write=True)
     register_tool("vrcforge_execute_approved_shell", "When to use: apply the exact stored payload of a Shell approval through its checkpoint transaction. When NOT to use: do not call it with a new command or without the approval owner flow.", "supervised-write", shell.execute_approved, write=True)
     register_tool("vrcforge_skill_manifest", "List VRCForge Agent Gateway skills.", "read/debug", lambda params: build_manifest(normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)

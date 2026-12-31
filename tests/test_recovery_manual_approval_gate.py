@@ -26,9 +26,9 @@ def _full_auto_gateway(tmp_path: Path) -> AgentGateway:
     return gateway
 
 
-def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
-    tmp_path: Path,
-    monkeypatch,
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_checkpoint_restore_without_owned_recovery_obeys_current_mode(
+    tmp_path: Path, monkeypatch, mode: str,
 ) -> None:
     recovery = {
         "id": "recovery-zero-effect-blocked",
@@ -42,12 +42,15 @@ def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
         lambda _service: [recovery],
     )
     gateway = _full_auto_gateway(tmp_path)
+    with gateway.external_config.edit_config() as config:
+        config.execution_mode = mode
     service = gateway.approval_transactions
+    calls = []
     service.register_write_handler(
         "vrcforge_restore_checkpoint",
         "Restore a checkpoint for an interrupted approved write.",
         "high",
-        lambda _arguments: {"ok": True},
+        lambda arguments: calls.append(dict(arguments)) or {"ok": True, "status": "rolled_back"},
     )
     arguments = {
         "checkpointId": recovery["checkpointId"],
@@ -58,19 +61,23 @@ def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
     requested = service.create_apply_request(
         {"target_tool": "vrcforge_restore_checkpoint", "arguments": arguments}
     )
-    assert requested["status"] == "pending"
     approval = requested["approval"]
-    assert approval["requiresExplicitApproval"] is True
-    assert approval["autoApprovalBlocked"] is True
-    assert "approved task's exact recovery scope" in approval["explicitApprovalReason"]
-    assert "_vrcforge_incident_restore_auto" not in approval["arguments"]
-
-    prepared = service.prepare_external_mcp_write(
-        "vrcforge_restore_checkpoint", arguments
-    )
-    assert prepared["requiresUserConfirmation"] is True
-    assert "approved task's exact recovery scope" in prepared["confirmationReason"]
-    assert "_vrcforge_incident_restore_auto" not in prepared["arguments"]
+    prepared = service.prepare_external_mcp_write("vrcforge_restore_checkpoint", arguments)
+    for source in (approval, prepared):
+        assert "_vrcforge_incident_restore_auto" not in source["arguments"]
+        assert OWNED_ROLLBACK_ARGUMENT not in source["arguments"]
+    if mode == "roslyn_full_auto":
+        assert requested["autoApproved"] and requested["status"] == "rolled_back"
+        assert not approval.get("requiresExplicitApproval") and not approval.get("autoApprovalBlocked")
+        assert prepared["requiresUserConfirmation"] is False and not prepared["confirmationReason"]
+        assert len(calls) == 1 and calls[0]["checkpointId"] == recovery["checkpointId"]
+    else:
+        assert requested["status"] == "pending" and not calls
+        assert approval["requiresExplicitApproval"] is True
+        assert approval["autoApprovalBlocked"] is True
+        assert "approved task's exact recovery scope" in approval["explicitApprovalReason"]
+        assert prepared["requiresUserConfirmation"] is True
+        assert "approved task's exact recovery scope" in prepared["confirmationReason"]
 
 
 @pytest.mark.parametrize("changed_scope", [None, "taskId", "projectRoot", "planMode", "checkpoint", "explicit", "invalid_footprint"])

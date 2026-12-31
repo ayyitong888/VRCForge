@@ -471,7 +471,13 @@ class DesktopExecutorTests(unittest.TestCase):
         for identity in ({"processId": os.getpid()}, {"processId": os.getppid()},
                          {"rootOwnerProcessId": os.getppid(), "processPath": "msedgewebview2.exe"}):
             with self.subTest(identity=identity):
-                self.assertTrue(controller._self_target_reason(identity))
+                controller._resolve_window = lambda _: identity
+                with self.assertRaisesRegex(DesktopExecutorError, "blocked by policy") as blocked:
+                    controller.execute({
+                        "params": {"operation": "focus_window", "windowHandle": 42},
+                        "_authorizeApplication": lambda *_: self.fail("Self-target must be blocked before approval"),
+                    }, lambda: False)
+                self.assertFalse(blocked.exception.mutation_started)
 
     def test_chord_rechecks_focus_before_next_key_down(self):
         controller = object.__new__(WindowsDesktopController)

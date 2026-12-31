@@ -9,6 +9,7 @@ import tempfile
 import threading
 import zipfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -30,6 +31,29 @@ def isolate_user_data(tmp_path, monkeypatch):
 
 def _gateway(root: Path) -> AgentGateway:
     return AgentGateway(root / "config.json", root / "audit")
+
+
+def test_adjustment_publication_preserves_other_projects_and_an_interrupted_index(tmp_path):
+    gateway = _gateway(tmp_path)
+    owner = gateway.checkpoint_recovery
+
+    def publish(i):
+        owner._append_checkpoint({"id": f"ckpt_{i}", "ok": True, "status": "ready",
+                                  "createdAt": "2026-12-31T00:00:00Z",
+                                  "projectRoot": str(tmp_path / str(i)), "targetTool": "vrcforge_run_face_tuning"})
+
+    with ThreadPoolExecutor(max_workers=4) as writers:
+        list(writers.map(publish, range(12)))
+    entries = owner.list_adjustment_checkpoints()["checkpoints"]
+    assert {entry["checkpointId"] for entry in entries} == {f"ckpt_{i}" for i in range(12)}
+
+    # A new automatic entry cannot replace a pre-existing, interrupted index.
+    path = owner.adjustment_checkpoint_log_path
+    partial = path.read_bytes()[:-4]
+    path.write_bytes(partial)
+    publish(12)
+    assert path.read_bytes() == partial and owner._load_checkpoint("ckpt_12")["ok"]
+    assert "adjustment_checkpoint_record_failed" in gateway.audit.path.read_text(encoding="utf-8")
 
 
 def _bind_transaction_test_locks(

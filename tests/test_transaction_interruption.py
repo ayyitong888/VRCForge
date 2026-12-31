@@ -1,4 +1,5 @@
 """A stopped editor proves that a writer stopped, never what it wrote."""
+from contextlib import nullcontext
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -121,11 +122,24 @@ def test_manual_restore_binding_only(fault, tmp_path):
     assert not restore_authorization.approved(checkpoint, params)
 
 
+def _restore_receipt(owner, request, mode):
+    approval = request["approval"]
+    assert approval["permissionMode"] == mode
+    if mode == "roslyn_full_auto":
+        assert request["autoApproved"] and not approval.get("requiresExplicitApproval")
+        assert approval["status"] == "applied"
+        return request
+    assert request["status"] == "pending" and approval["requiresExplicitApproval"]
+    assert owner.approve(approval["id"])["ok"]
+    return owner.apply_approved({"approval_id": approval["id"]})
+
+
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
 @pytest.mark.parametrize("fault", [None, "same", "project", "dirty", "memory", "disk", "assets", "packages"])
-def test_offline_group_needs_manual_fresh_core_disk_and_reference_readback(group, monkeypatch, fault):
+def test_offline_group_needs_fresh_core_disk_and_reference_readback(group, monkeypatch, fault, mode):
     from backend.unity import scene_authoring, transaction
     from backend.unity.footprint import created_asset_hashes
-    from tests.test_checkpoint_restore_resume import _apply, _request
+    from tests.test_checkpoint_restore_resume import _restore_request
 
     gateway, project, owner = group["gateway"], group["project"], group["owner"]
     service = gateway.checkpoint_recovery
@@ -172,13 +186,15 @@ def test_offline_group_needs_manual_fresh_core_disk_and_reference_readback(group
     assert result["status"] == "done", result.get("error")
     cid = result["approval"]["checkpoint"]["id"]
     state["offline"] = True
-    receipt = _apply(gateway, _request(gateway, cid))
+    owner.update_permission_state(mode, acknowledge_roslyn_risk=True)
+    receipt = _restore_receipt(owner, _restore_request(gateway, cid), mode)
     payload = receipt["result"]
     assert payload.get("status") == "pending", payload.get("transactionReadback") or payload.get("error")
     assert payload["diskVerified"] and payload["committed"] and not payload["recoveryVerified"]
     assert payload["unityReloadPending"] and not payload["verified"]
     assert receipt["status"] == receipt["outcome"]["status"] == "pending"
-    assert receipt["recoveryId"] == payload["recoveryId"]
+    if mode != "roslyn_full_auto":
+        assert receipt["recoveryId"] == payload["recoveryId"]
     assert (project / scene).read_text() == "original"
     entry, = owner._ports.checkpoint.active_apply_recoveries()
     assert entry["id"] == payload["recoveryId"]
@@ -207,8 +223,9 @@ def test_offline_group_needs_manual_fresh_core_disk_and_reference_readback(group
         assert owner._ports.checkpoint.active_apply_recoveries()
 
 
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
 @pytest.mark.parametrize("case", ["approved", "pending", "different", "unreviewed", "explicit-other"])
-def test_reviewed_history_may_restore_different_checkpoint_without_closing_another(interrupted, case):
+def test_reviewed_history_may_restore_different_checkpoint_without_closing_another(interrupted, case, mode):
     owner, incident, _ = interrupted
     original = {**incident, "transactionOperation": {**incident["transactionOperation"], "terminal": case != "pending"}}
     owner._ports.checkpoint.append_apply_recovery_entry(original)
@@ -230,17 +247,12 @@ def test_reviewed_history_may_restore_different_checkpoint_without_closing_anoth
 
     owner.register_write_handler("vrcforge_restore_checkpoint", "Restore", "high", handler,
                                  pre_write_checkpoint_required=False)
-    request = owner.create_apply_request({"target_tool": "vrcforge_restore_checkpoint", "reason": "reviewed files",
-                                          "arguments": args, "preview": preview})
-    aid = request["approval"]["id"]
-    owner.approve(aid)
-    if case == "approved":
-        owner.apply_approved({"approval_id": aid})
-        assert called == [True]
-    else:
-        with pytest.raises(AgentGatewayError, match=incident["id"]):
-            owner.apply_approved({"approval_id": aid})
-        assert not called
+    owner.update_permission_state(mode, acknowledge_roslyn_risk=True)
+    with nullcontext() if case == "approved" else pytest.raises(AgentGatewayError, match=incident["id"]):
+        request = owner.create_apply_request({"target_tool": "vrcforge_restore_checkpoint", "reason": "reviewed files",
+                                              "arguments": args, "preview": preview})
+        _restore_receipt(owner, request, mode)
+    assert called == ([True] if case == "approved" else [])
     remaining, = owner._ports.checkpoint.active_apply_recoveries()
     assert remaining["id"] == incident["id"]
 
@@ -260,7 +272,8 @@ def test_disk_publication_does_not_finish_a_non_transaction_incident(interrupted
     assert owner.reconcile_apply_recovery(remaining, probe_result={"status": "verified", "evidence": {"old": True}}) is None
 
 
-def test_interrupted_history_restore_uses_persisted_approval_and_preserves_other_incident(interrupted, group):
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_interrupted_history_restore_uses_persisted_approval_and_preserves_other_incident(interrupted, group, mode):
     owner, incident, state = interrupted
     state.update(offline=True, occupancy="absent")
     assert recheck(owner, incident)["recheck"]["status"] == "interrupted_unknown"
@@ -275,15 +288,17 @@ def test_interrupted_history_restore_uses_persisted_approval_and_preserves_other
     for name in current["transactionOperation"]["scope"]["absent"]:
         (project / name).write_text("incomplete")
     arguments = {"projectRoot": str(project), "checkpointId": current["checkpointId"], "restoreMode": "history"}
+    owner.update_permission_state(mode, acknowledge_roslyn_risk=True)
     request = owner.create_apply_request({"target_tool": "vrcforge_restore_checkpoint",
                                           "arguments": arguments, "reason": "Restore the selected snapshot"})
     approval = request["approval"]
-    assert approval["requiresExplicitApproval"] and approval["preview"]["changedFiles"]
-    owner.approve(approval["id"])
-    restored = owner.apply_approved({"approval_id": approval["id"]})
+    assert approval["preview"]["changedFiles"]
+    restored = _restore_receipt(owner, request, mode)
     assert restored["status"] == "pending", restored.get("error") or restored.get("result", {}).get("error")
     assert restored["result"]["diskRestored"] and not restored["result"]["recoveryVerified"]
-    assert restored["recoveryId"] == incident["id"]
+    assert restored["result"]["recoveryId"] == incident["id"]
+    if mode != "roslyn_full_auto":
+        assert restored["recoveryId"] == incident["id"]
     active = {row["id"]: row for row in owner._ports.checkpoint.active_apply_recoveries()}
     assert active[older["id"]]["lastRecheck"] == older["lastRecheck"]
     assert active[incident["id"]]["transactionOperation"]["offlineRestore"]["approvalId"] == approval["id"]

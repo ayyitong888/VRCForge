@@ -10,7 +10,9 @@ import stat
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from agent_command_safety import is_path_within, literal_shell_path, shell_target_overlaps, shell_targets, strip_quotes
+from agent_command_safety import is_path_within, literal_shell_path, shell_option_paths, shell_targets, strip_quotes
+from backend.approval.checkpoints import CHECKPOINT_POLICY_REASON, checkpoint_target_overlaps
+from backend.desktop.shell_cross_project import COPY_COMMANDS
 from backend.desktop.shell_policy_receipts import ShellDenial
 
 
@@ -19,9 +21,10 @@ _STOP = {"taskkill", "stop-process", "kill", "killall", "pkill"}
 _DISK = {"diskpart", "format", "format-volume", "clear-disk", "remove-partition", "deltree"}
 _SHUTDOWN = {"shutdown", "stop-computer", "restart-computer"}
 _REMOVE = {"remove-item", "del", "erase", "rd", "ri", "rm", "rmdir"}
-_MOVE = {"move-item", "move", "mv", "rename-item", "ren", "rename"}
-_COPY = {"copy-item", "copy", "cp", "xcopy"}
+_MOVE = {"move-item", "move", "mv", "mi", "rename-item", "ren", "rename", "rni"}
+_COPY = COPY_COMMANDS | {"xcopy"}
 _CONTENT = {"add-content", "clear-content", "set-content", "set-item", "out-file", "tee-object", "new-item", "mkdir", "md"}
+_FILE_OUTPUT = {"ac", "clc", "sc", "si", "ni", "tee", "export-csv", "export-clixml", "export-alias"}
 _LOCATION = {"cd", "chdir", "set-location", "pushd", "push-location"}
 _PROJECT_DIRS = {"assets", "packages", "projectsettings"}
 _PROJECT_FILES = {"manifest.json", "packages-lock.json"}
@@ -54,14 +57,9 @@ def _name(word: str) -> str:
     return ntpath.basename(strip_quotes(word)).casefold().removesuffix(".exe").removesuffix(".com")
 
 
-def _option_paths(words: list[str], *options: str) -> Iterator[str]:
-    for index, word in enumerate(words):
-        flag, sep, value = word.partition(":")
-        if flag.casefold() in options:
-            if not sep and index + 1 < len(words):
-                value = words[index + 1]
-            if value:
-                yield value
+def needs_target_expansion(command: str, tokens: list[str]) -> bool:
+    """PowerShell can bind one path argument to an array of targets."""
+    return bool("," in command and tokens and _name(tokens[0]) in _REMOVE | _MOVE | _CONTENT | _FILE_OUTPUT)
 
 
 def _git_subcommand(args: list[str]) -> tuple[str, list[str]]:
@@ -162,7 +160,6 @@ def destructive_shell_denial(
     checkpoint_paths: tuple[Path, ...],
     transaction_root: Path | None = None, environment: dict[str, str] | None = None,
     meta_warnings: list[dict] | None = None,
-    write_targets: set[Path] | None = None,
     _depth: int = 0,
 ) -> ShellDenial | None:
     roots = (workspace_root, *(Path(root) for root in registered_roots))
@@ -179,9 +176,9 @@ def destructive_shell_denial(
     def checkpoint_denial(paths: list[str], *, removing: int = 0) -> ShellDenial | None:
         for index, raw in enumerate(paths):
             target = literal_shell_path(raw, cwd, environment, pattern=True)
-            if target and shell_target_overlaps(target, checkpoint_paths, removing=index < removing):
-                return reject("shell_checkpoint_storage", "blocked by policy: checkpoints can only be managed in Settings.",
-                              "Manage checkpoints in Settings.", raw)
+            if target and checkpoint_target_overlaps(target, checkpoint_paths, removing=index < removing):
+                return reject("shell_checkpoint_storage", CHECKPOINT_POLICY_REASON,
+                              "Ask the user to manage checkpoints in the desktop Settings.", raw)
         return None
 
     for words in segments if segments is not None else _segments(command):
@@ -190,6 +187,14 @@ def destructive_shell_denial(
         head = _name(words[0])
         args = words[1:]
         flags = {strip_quotes(word).casefold() for word in args}
+        if "-whatif" not in flags:
+            outputs = list(shell_option_paths(args, "-outfile", "-destinationpath"))
+            if head in _FILE_OUTPUT:
+                outputs.extend(list(shell_option_paths(args, "-path", "-literalpath", "-filepath")) or list(shell_targets(args))[:1])
+            if head == "robocopy" and len(args) >= 2:
+                outputs.append(args[1])
+            if denial := checkpoint_denial(outputs):
+                return denial
         if head in {"cmd", "pwsh", "powershell", "bash", "sh"}:
             if head in {"pwsh", "powershell"} and flags & {"-encodedcommand", "-enc", "-ec", "-e"}:
                 return reject("shell_encoded_command", "Encoded PowerShell (-EncodedCommand) cannot be inspected before execution.",
@@ -203,7 +208,7 @@ def destructive_shell_denial(
                     script = strip_quotes(tail[0]) if len(tail) == 1 else " ".join(tail)
                     reason = destructive_shell_denial(
                         script, cwd, workspace_root, registered_roots, find_project, _depth=_depth + 1,
-                        checkpoint_paths=checkpoint_paths, write_targets=write_targets,
+                        checkpoint_paths=checkpoint_paths,
                         transaction_root=transaction_root, environment=environment, meta_warnings=meta_warnings,
                     )
                     if reason:
@@ -240,12 +245,12 @@ def destructive_shell_denial(
             raw_paths = list(shell_targets(args))
             paths = raw_paths
             if head in _MOVE and len(paths) >= 2:
-                named_destination = next(_option_paths(args, "-destination", "-newname"), None)
+                named_destination = next(shell_option_paths(args, "-destination", "-newname"), None)
                 if named_destination == paths[0]:
                     paths = [paths[1], paths[0], *paths[2:]]
                 source = literal_shell_path(paths[0], cwd, environment)
                 destination = literal_shell_path(paths[1], cwd, environment)
-                if source is not None and head in {"rename-item", "ren", "rename"}:
+                if source is not None and head in {"rename-item", "ren", "rename", "rni"}:
                     destination = source.parent / strip_quotes(paths[1])
                 elif source is not None and destination is not None and destination.is_dir():
                     destination /= source.name
@@ -284,15 +289,15 @@ def destructive_shell_denial(
                                   f"Shell cannot resolve the recursive removal or move target {unresolved!r} before execution.",
                                   "Obtain the exact target first, then supply its literal absolute path for review.", unresolved)
         if head in _CONTENT and "-whatif" not in flags:
-            paths = list(_option_paths(args, "-path", "-literalpath", "-filepath")) or list(shell_targets(args))[:1]
-            if head in {"mkdir", "md", "new-item"} and (name := next(_option_paths(args, "-name"), "")):
-                directory = next(_option_paths(args, "-path", "-literalpath"), ".")
+            paths = list(shell_option_paths(args, "-path", "-literalpath", "-filepath")) or list(shell_targets(args))[:1]
+            if head in {"mkdir", "md", "new-item"} and (name := next(shell_option_paths(args, "-name"), "")):
+                directory = next(shell_option_paths(args, "-path", "-literalpath"), ".")
                 paths = [str(Path(strip_quotes(directory)) / strip_quotes(name))]
             write_paths.extend(paths)
         if head in _COPY and "-whatif" not in flags:
             targets = list(shell_targets(args))
-            source = next(_option_paths(args, "-path", "-literalpath"), targets[0] if targets else "")
-            destination = next(_option_paths(args, "-destination"), targets[1] if len(targets) > 1 else "")
+            source = next(shell_option_paths(args, "-path", "-literalpath"), targets[0] if targets else "")
+            destination = next(shell_option_paths(args, "-destination"), targets[1] if len(targets) > 1 else "")
             if source and destination:
                 dest_path = literal_shell_path(destination, cwd, environment)
                 source_path = literal_shell_path(source, cwd, environment)
@@ -313,9 +318,6 @@ def destructive_shell_denial(
         if denial := checkpoint_denial(write_paths):
             return denial
         if transaction_root:
-            if write_targets is not None:
-                for path in _option_paths(args, "-outfile"):
-                    write_targets.add(literal_shell_path(path, cwd, environment) or Path())
             for path in write_paths + removal_paths:
                 target = literal_shell_path(path, cwd, environment)
                 if target is None:
@@ -325,8 +327,6 @@ def destructive_shell_denial(
                 if issue := _checkpoint_path_issue(target, transaction_root):
                     return reject(issue[0], issue[1],
                                   f"Use a literal path to a regular file or directory beneath {transaction_root}.", path)
-                if write_targets is not None:
-                    write_targets.add(target)
         elif any(_protected_path(path, cwd, roots, find_project, tree=False) for path in write_paths):
             return reject("shell_protected_write", "Shell cannot overwrite or clear a protected project or application file.",
                           "Use the dedicated VRCForge tool for the exact asset.")

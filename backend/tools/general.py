@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+from functools import partial
 from pathlib import Path
 from typing import Any, Mapping
 
 from agent_unity_path_guard import path_is_within
+from backend.approval.checkpoints import CHECKPOINT_POLICY_REASON, checkpoint_target_overlaps
 from backend.common.values import ensure_dict, normalize_bool
+from backend.tools.contracts import AgentGatewayError
 from backend.unity import scene as unity_scene
 from backend.workspace import guard as workspace_guard
 from general_agent_tools import (
@@ -320,7 +323,7 @@ def general_web_search_tool(params: object) -> dict[str, Any]:
     return result
 
 
-def register_general_tools(register_tool, register_write_handler, *, publish_local_image_preview=None) -> None:
+def register_general_tools(register_tool, register_write_handler, *, checkpoint_paths, publish_local_image_preview=None) -> None:
     register_tool(
         "vrcforge_list_directory",
         "when-to-use: inspect a bounded local directory tree during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it merely to explain what directory listing means.",
@@ -364,11 +367,31 @@ def register_general_tools(register_tool, register_write_handler, *, publish_loc
         "apply_patch": general_apply_patch_tool,
     }
 
+    def prepare_file_write(arguments, preview, *, tool):
+        targets = ("source", "destination") if tool == "move_path" else ("path",)
+        protected = checkpoint_paths()
+        for key in targets:
+            target = arguments.get(key)
+            if target and checkpoint_target_overlaps(
+                Path(str(target)), protected, removing=key == "source" or tool == "delete_path",
+            ):
+                raise AgentGatewayError(
+                    CHECKPOINT_POLICY_REASON, status_code=403, cause_code="checkpoint_storage_protected",
+                    operation_kind="write", tool=f"vrcforge_{tool}", mutation_started=False,
+                    committed=False, commit_state="not_started",
+                )
+        return arguments, preview
+
+    def execute_file_write(arguments, *, tool):
+        # A pending approval may predate a user-directed archive relocation.
+        prepare_file_write(arguments, None, tool=tool)
+        return general_write_handlers[tool](arguments)
+
     for metadata in GENERAL_AGENT_WRITE_TOOLS:
         model_name = str(metadata["name"])
         internal_name = f"vrcforge_{model_name}"
         description = str(metadata["description"])
-        handler = general_write_handlers[model_name]
+        handler = partial(execute_file_write, tool=model_name)
         register_tool(
             internal_name,
             description,
@@ -381,6 +404,7 @@ def register_general_tools(register_tool, register_write_handler, *, publish_loc
             description,
             "medium",
             handler,
+            request_preparer=partial(prepare_file_write, tool=model_name),
             manual_approval_resolver=(
                 lambda arguments, _preview, exact_name=model_name: general_write_manual_approval_reason(
                     exact_name, arguments

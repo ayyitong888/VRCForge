@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from agent_task_loop import prepare_approval_task_continuation
 from checkpoint_unity_evidence import restore_failure_terminal_plan
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
@@ -53,7 +55,14 @@ def _restore_failure_gateway(tmp_path, replies, *, manual_approval=True):
     return gateway, model, invoked
 
 
-def _approve_restore_failure(gateway, initial):
+def _finish_restore_failure(gateway, initial, mode):
+    if mode == "roslyn_full_auto":
+        assert not initial.get("approval_id")
+        failure = initial["plan"]["restoreFailure"]
+        assert failure["turnControl"] == {"stopCurrentTurn": True, "automaticRetry": False}
+        assert failure["restoredFiles"] == ["Assets/RecoveryProbe.txt"]
+        return initial
+    assert initial["plan"]["nextStep"] == "needs_user_action"
     approval = gateway._approvals[initial["approval_id"]]
     gateway.approval_transactions.approve(initial["approval_id"])
     applied = gateway.approval_transactions.apply_approved(
@@ -64,16 +73,16 @@ def _approve_restore_failure(gateway, initial):
     return gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
 
-def test_single_restore_failure_reports_separate_status_and_stops(tmp_path):
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_single_restore_failure_reports_separate_status_and_stops(tmp_path, mode):
     gateway, model, invoked = _restore_failure_gateway(tmp_path, [
         call("phase", "vrcforge_runtime_action", {"action": "enter_execution"}),
         call("restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "preview": False}),
     ])
-    _set_mode(gateway, "roslyn_full_auto")
+    _set_mode(gateway, mode)
 
     initial = run(gateway, tmp_path, maxAgenticTurns=5)
-    assert initial["plan"]["nextStep"] == "needs_user_action"
-    result = _approve_restore_failure(gateway, initial)
+    result = _finish_restore_failure(gateway, initial, mode)
 
     assert result["plan"]["nextStep"] == "tool_failed"
     assert result["plan"]["restoreFailureTurnStop"] is True
@@ -113,7 +122,8 @@ def test_auto_restore_failure_does_not_execute_a_followup_model_choice(tmp_path)
     assert len(invoked) == 1
 
 
-def test_restore_failure_cancels_every_remaining_native_call(tmp_path):
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_restore_failure_cancels_every_remaining_native_call(tmp_path, mode):
     receipt = call(
         "restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "preview": False},
     )
@@ -131,10 +141,10 @@ def test_restore_failure_cancels_every_remaining_native_call(tmp_path):
         call("phase", "vrcforge_runtime_action", {"action": "enter_execution"}),
         receipt,
     ])
-    _set_mode(gateway, "roslyn_full_auto")
+    _set_mode(gateway, mode)
 
     initial = run(gateway, tmp_path, maxAgenticTurns=5)
-    result = _approve_restore_failure(gateway, initial)
+    result = _finish_restore_failure(gateway, initial, mode)
 
     assert result["plan"]["nextStep"] == "tool_failed"
     assert len(model.requests) == 2

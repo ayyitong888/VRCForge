@@ -218,10 +218,6 @@ class AgentCheckpointRecoveryService:
         "_archive_prune_lock",
         "_archive_prune_timer",
         "_archive_prune_closed",
-        "_archive_prune_pending",
-        "_archive_prune_initialized",
-        "_archive_prune_store_dir",
-        "_archive_prune_baselines",
         "_active_checkpoint_ids",
         "_apply_recovery_reader",
     )
@@ -249,10 +245,6 @@ class AgentCheckpointRecoveryService:
         self._archive_prune_lock = Lock()
         self._archive_prune_timer: Timer | None = None
         self._archive_prune_closed = False
-        self._archive_prune_pending = False
-        self._archive_prune_initialized = False
-        self._archive_prune_store_dir = ""
-        self._archive_prune_baselines: dict[str, int] | None = None
         self._active_checkpoint_ids: set[str] = set()
         self._apply_recovery_reader = StatCachedApplyRecoveryReader()
 
@@ -284,6 +276,16 @@ class AgentCheckpointRecoveryService:
     @property
     def default_checkpoint_store_dir(self) -> Path:
         return self._ports.default_checkpoint_store_dir()
+
+    @property
+    def protected_storage_paths(self) -> tuple[Path, ...]:
+        """The live store and the ledgers needed to publish and recover it."""
+        ledger = self.checkpoint_log_path
+        return (
+            *store_relocation.storage_roots(self), ledger, self.adjustment_checkpoint_log_path,
+            self.apply_recovery_log_path, store_relocation.intent_path(self),
+            ledger.with_name("checkpoint-writes"), self._ports.audit_dir() / "checkpoint-archive-cleanup.jsonl",
+        )
 
     @contextmanager
     def project_storage_scope(self, project_root: str | Path | None, *, write: bool = True) -> Iterator[None]:
@@ -705,8 +707,6 @@ class AgentCheckpointRecoveryService:
                 fsync_directory_best_effort(log_path.parent)
                 changed = True
 
-            if changed:
-                self._archive_prune_baselines = None
             after = self._inspect_checkpoint_storage_locked()
             after_ok = after.get("status") == "ok"
             return {
@@ -745,7 +745,7 @@ class AgentCheckpointRecoveryService:
             return self._checkpoint_archive_usage_locked(config)
 
     def checkpoint_archive_usage_summary(self) -> dict[str, Any]:
-        """Measure quota and, if exceeded, the bytes exempt from automatic cleanup."""
+        """Report quota pressure and bytes needed by ongoing recovery."""
         with self._ports.state.checkpoint_storage_lock:
             return self._checkpoint_archive_quota(self._ports.ensure_config(), self._checkpoint_archive_files())
 
@@ -889,10 +889,7 @@ class AgentCheckpointRecoveryService:
     def delete_checkpoint_archives(self, checkpoint_ids: Any) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
             store_relocation.reconcile(self)
-            result = snapshot_lifecycle.delete_archives(self, checkpoint_ids)
-            if result.get("deletedCount"):
-                self._archive_prune_baselines = None
-            return result
+            return snapshot_lifecycle.delete_archives(self, checkpoint_ids)
 
     def relocate_checkpoint_archives(self, target_directory: Any) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
@@ -951,16 +948,10 @@ class AgentCheckpointRecoveryService:
             self._invalidate_checkpoint_log_cache()
         return changed
 
-    def schedule_archive_prune(self, *, startup: bool = False) -> None:
-        """Coalesce storage maintenance outside the write/request critical path."""
-        if (not normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb)
-                and not store_relocation.intent_path(self).exists()
-                and not (startup and archive_writes.pending(self))):
-            return
+    def start_archive_maintenance(self) -> None:
+        """Reconcile interrupted storage work once at startup, outside the write path."""
         with self._archive_prune_lock:
-            if self._archive_prune_closed:
-                return
-            self._archive_prune_pending = True
+            self._archive_prune_closed = False
             if self._archive_prune_timer is not None:
                 return
             timer = Timer(0.25, self._run_archive_prune)
@@ -969,58 +960,28 @@ class AgentCheckpointRecoveryService:
             self._archive_prune_timer = timer
             timer.start()
 
-    def _record_full_snapshot_baseline(self, project_key: str, baseline_bytes: int) -> None:
-        baselines = self._archive_prune_baselines
-        norm_dir = os.path.normcase(str(self._ports.checkpoint_store_dir()))
-        if baselines is not None and self._archive_prune_store_dir == norm_dir:
-            self._archive_prune_baselines = {**baselines, project_key: baseline_bytes}
-
     def _run_archive_prune(self) -> None:
         with self._archive_prune_lock:
             if self._archive_prune_closed:
                 return
-            self._archive_prune_pending = False
         try:
             if store_relocation.intent_path(self).exists():
                 with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
                     store_relocation.reconcile(self)
-            # A full prune opens every archive while all project writes wait. After the
-            # first scan on startup, repeat it only when the store can exceed its budget.
-            limit = normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb)
-            pending = archive_writes.pending(self)
-            if limit <= 0 and not pending:
-                return
-            store_dir = self._ports.checkpoint_store_dir()
-            norm_dir = os.path.normcase(str(store_dir))
-            run_full = not self._archive_prune_initialized or self._archive_prune_store_dir != norm_dir
-            if not run_full and not pending:
-                total = snapshot_lifecycle.stored_bytes(store_dir)
-                limit_bytes = limit * snapshot_lifecycle.MB
-                if total <= limit_bytes:
-                    return
-                baselines = self._archive_prune_baselines
-                if baselines is not None and total <= limit_bytes + sum(baselines.values()):
-                    return
-            self.prune_checkpoint_archives(headroom=True)
+            # Quota is advisory. Only unpublished debris and unreferenced
+            # objects may be reclaimed without an explicit desktop selection.
+            if archive_writes.pending(self) or self._ports.ensure_config().checkpoint_archive_max_size_mb:
+                self.prune_checkpoint_archives()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             if not (self._archive_prune_closed and isinstance(exc, InterruptedError)):
                 self._ports.append_audit({"event": "checkpoint_archive_prune_failed", "error": str(exc)})
         finally:
             with self._archive_prune_lock:
                 self._archive_prune_timer = None
-                rerun = self._archive_prune_pending and not self._archive_prune_closed
-            if rerun:
-                self.schedule_archive_prune()
-
-    def start_archive_maintenance(self) -> None:
-        with self._archive_prune_lock:
-            self._archive_prune_closed = False
-        self.schedule_archive_prune(startup=True)
 
     def stop_archive_maintenance(self) -> None:
         with self._archive_prune_lock:
             self._archive_prune_closed = True
-            self._archive_prune_pending = False
             timer = self._archive_prune_timer
         if timer is not None:
             timer.cancel()
@@ -1036,22 +997,12 @@ class AgentCheckpointRecoveryService:
         max_size_mb: int | None = None,
         *,
         protected_checkpoint_ids: set[str] | None = None,
-        headroom: bool = False,
     ) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
             store_relocation.reconcile(self)
-            baselines: dict[str, int] = {}
-            result = snapshot_lifecycle.prune_archives(
+            return snapshot_lifecycle.prune_archives(
                 self, max_size_mb, protected_checkpoint_ids=protected_checkpoint_ids,
-                headroom=headroom, baselines_out=baselines,
             )
-            if result.get("limitEnabled"):
-                self._archive_prune_initialized = True
-                self._archive_prune_store_dir = os.path.normcase(str(self._ports.checkpoint_store_dir()))
-                self._archive_prune_baselines = baselines
-            else:
-                self._archive_prune_baselines = None
-            return result
 
     @staticmethod
     def _project_visible_apply_recoveries(recoveries: list[dict[str, Any]], project_root: str) -> list[dict[str, Any]]:
@@ -1324,137 +1275,145 @@ class AgentCheckpointRecoveryService:
         if not checkpoint.get("ok"):
             return checkpoint
         entry = self._build_adjustment_checkpoint_entry(params, checkpoint, kind=kind, existing={})
-        entries = self._read_adjustment_checkpoint_entries()
-        requested_id = str(params.get("id") or "").strip()
-        if requested_id and any(item.get("id") == requested_id for item in entries) and not bool(params.get("overwrite")):
-            return {"ok": False, "error": "adjustment checkpoint id already exists; pass overwrite=true or use overwrite endpoint."}
-        if requested_id:
-            entry["id"] = requested_id
-            entries = [item for item in entries if item.get("id") != requested_id]
-        entries.insert(0, entry)
-        self._write_adjustment_checkpoint_entries(entries)
+        with self._ports.state.checkpoint_storage_lock:
+            entries = self._read_adjustment_checkpoint_entries(for_update=True)
+            requested_id = str(params.get("id") or "").strip()
+            if requested_id and any(item.get("id") == requested_id for item in entries) and not bool(params.get("overwrite")):
+                return {"ok": False, "error": "adjustment checkpoint id already exists; pass overwrite=true or use overwrite endpoint."}
+            if requested_id:
+                entry["id"] = requested_id
+                entries = [item for item in entries if item.get("id") != requested_id]
+            entries.insert(0, entry)
+            self._write_adjustment_checkpoint_entries(entries)
         self._ports.append_audit({"event": "adjustment_checkpoint_created", "checkpoint": entry})
         return {"ok": True, "schema": "vrcforge.adjustment_checkpoint_timeline.v1", "checkpoint": entry, "baseCheckpoint": checkpoint}
 
     def update_adjustment_checkpoint(self, entry_id: str, params: dict[str, Any]) -> dict[str, Any]:
-        entries = self._read_adjustment_checkpoint_entries()
-        for index, entry in enumerate(entries):
-            if entry.get("id") != entry_id:
-                continue
-            updated = dict(entry)
-            self._apply_adjustment_checkpoint_metadata(updated, params)
-            if "kind" in params:
-                updated["kind"] = self._normalize_adjustment_checkpoint_kind(params.get("kind"), required=True)
-            if "checkpointId" in params or "checkpoint_id" in params:
-                checkpoint = self._load_checkpoint(str(params.get("checkpointId") or params.get("checkpoint_id") or "").strip())
-                if not checkpoint:
-                    return {"ok": False, "error": "checkpointId was not found."}
-                updated["checkpointId"] = str(checkpoint.get("id") or "")
-                updated["targetTool"] = str(checkpoint.get("targetTool") or updated.get("targetTool") or "")
-            updated["updatedAt"] = utc_now_iso()
-            entries[index] = updated
-            self._write_adjustment_checkpoint_entries(entries)
-            self._ports.append_audit({"event": "adjustment_checkpoint_updated", "checkpoint": updated})
-            return {"ok": True, "schema": "vrcforge.adjustment_checkpoint_timeline.v1", "checkpoint": updated}
-        return {"ok": False, "error": "adjustment checkpoint was not found."}
+        with self._ports.state.checkpoint_storage_lock:
+            entries = self._read_adjustment_checkpoint_entries(for_update=True)
+            for index, entry in enumerate(entries):
+                if entry.get("id") != entry_id:
+                    continue
+                updated = dict(entry)
+                self._apply_adjustment_checkpoint_metadata(updated, params)
+                if "kind" in params:
+                    updated["kind"] = self._normalize_adjustment_checkpoint_kind(params.get("kind"), required=True)
+                if "checkpointId" in params or "checkpoint_id" in params:
+                    checkpoint = self._load_checkpoint(str(params.get("checkpointId") or params.get("checkpoint_id") or "").strip())
+                    if not checkpoint:
+                        return {"ok": False, "error": "checkpointId was not found."}
+                    updated["checkpointId"] = str(checkpoint.get("id") or "")
+                    updated["targetTool"] = str(checkpoint.get("targetTool") or updated.get("targetTool") or "")
+                updated["updatedAt"] = utc_now_iso()
+                entries[index] = updated
+                self._write_adjustment_checkpoint_entries(entries)
+                self._ports.append_audit({"event": "adjustment_checkpoint_updated", "checkpoint": updated})
+                return {"ok": True, "schema": "vrcforge.adjustment_checkpoint_timeline.v1", "checkpoint": updated}
+            return {"ok": False, "error": "adjustment checkpoint was not found."}
 
     def delete_adjustment_checkpoint(self, entry_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         hard_delete = bool(params.get("hardDelete") or params.get("hard_delete"))
-        entries = self._read_adjustment_checkpoint_entries()
-        for index, entry in enumerate(entries):
-            if entry.get("id") != entry_id:
-                continue
-            deleted = dict(entry)
-            if hard_delete:
-                entries.pop(index)
-            else:
-                deleted["deletedAt"] = utc_now_iso()
-                deleted["updatedAt"] = deleted["deletedAt"]
-                entries[index] = deleted
-            self._write_adjustment_checkpoint_entries(entries)
-            self._ports.append_audit({"event": "adjustment_checkpoint_deleted", "checkpoint": deleted, "hardDelete": hard_delete})
-            return {"ok": True, "schema": "vrcforge.adjustment_checkpoint_timeline.v1", "checkpoint": deleted, "hardDelete": hard_delete}
-        return {"ok": False, "error": "adjustment checkpoint was not found."}
+        with self._ports.state.checkpoint_storage_lock:
+            entries = self._read_adjustment_checkpoint_entries(for_update=True)
+            for index, entry in enumerate(entries):
+                if entry.get("id") != entry_id:
+                    continue
+                deleted = dict(entry)
+                if hard_delete:
+                    entries.pop(index)
+                else:
+                    deleted["deletedAt"] = utc_now_iso()
+                    deleted["updatedAt"] = deleted["deletedAt"]
+                    entries[index] = deleted
+                self._write_adjustment_checkpoint_entries(entries)
+                self._ports.append_audit({"event": "adjustment_checkpoint_deleted", "checkpoint": deleted, "hardDelete": hard_delete})
+                return {"ok": True, "schema": "vrcforge.adjustment_checkpoint_timeline.v1", "checkpoint": deleted, "hardDelete": hard_delete}
+            return {"ok": False, "error": "adjustment checkpoint was not found."}
 
     def select_adjustment_checkpoint(self, entry_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
-        entries = self._read_adjustment_checkpoint_entries()
-        selected_entry: dict[str, Any] | None = None
-        slot = self._normalize_adjustment_selection_slot(params.get("slot") or params.get("compareSlot") or params.get("compare_slot"))
-        for entry in entries:
-            if entry.get("id") == entry_id and not entry.get("deletedAt"):
-                selected_entry = dict(entry)
-                break
-        if not selected_entry:
-            return {"ok": False, "error": "adjustment checkpoint was not found."}
-        kind = str(selected_entry.get("kind") or "")
-        compare_group = str(params.get("compareGroup") or params.get("compare_group") or selected_entry.get("compareGroup") or kind)
-        now = utc_now_iso()
-        updated_entries: list[dict[str, Any]] = []
-        for entry in entries:
-            current = dict(entry)
-            if current.get("kind") == kind and str(current.get("compareGroup") or kind) == compare_group:
-                selected_slots = [
-                    item for item in ensure_string_list(current.get("selectedSlots"))
-                    if item.upper() != slot
-                ]
-                if current.get("id") == entry_id:
-                    selected_slots.append(slot)
-                    current["selectedSlots"] = selected_slots
-                    current["selectedAt"] = now
-                    current["selected"] = True
-                    current["selectionSlot"] = slot
-                else:
-                    current["selectedSlots"] = selected_slots
-                    if not selected_slots:
-                        current.pop("selectedAt", None)
-                        current["selected"] = False
-                        current.pop("selectionSlot", None)
-            updated_entries.append(current)
-        self._write_adjustment_checkpoint_entries(updated_entries)
-        selected = self._load_adjustment_checkpoint(entry_id) or selected_entry
-        self._ports.append_audit({"event": "adjustment_checkpoint_selected", "checkpoint": selected, "slot": slot})
-        return {
-            "ok": True,
-            "schema": "vrcforge.adjustment_checkpoint_timeline.v1",
-            "checkpoint": selected,
-            "selection": {"kind": kind, "compareGroup": compare_group, "slot": slot, "checkpointId": selected.get("checkpointId")},
-        }
+        with self._ports.state.checkpoint_storage_lock:
+            entries = self._read_adjustment_checkpoint_entries(for_update=True)
+            selected_entry: dict[str, Any] | None = None
+            slot = self._normalize_adjustment_selection_slot(params.get("slot") or params.get("compareSlot") or params.get("compare_slot"))
+            for entry in entries:
+                if entry.get("id") == entry_id and not entry.get("deletedAt"):
+                    selected_entry = dict(entry)
+                    break
+            if not selected_entry:
+                return {"ok": False, "error": "adjustment checkpoint was not found."}
+            kind = str(selected_entry.get("kind") or "")
+            compare_group = str(params.get("compareGroup") or params.get("compare_group") or selected_entry.get("compareGroup") or kind)
+            now = utc_now_iso()
+            updated_entries: list[dict[str, Any]] = []
+            for entry in entries:
+                current = dict(entry)
+                if current.get("kind") == kind and str(current.get("compareGroup") or kind) == compare_group:
+                    selected_slots = [
+                        item for item in ensure_string_list(current.get("selectedSlots"))
+                        if item.upper() != slot
+                    ]
+                    if current.get("id") == entry_id:
+                        selected_slots.append(slot)
+                        current["selectedSlots"] = selected_slots
+                        current["selectedAt"] = now
+                        current["selected"] = True
+                        current["selectionSlot"] = slot
+                    else:
+                        current["selectedSlots"] = selected_slots
+                        if not selected_slots:
+                            current.pop("selectedAt", None)
+                            current["selected"] = False
+                            current.pop("selectionSlot", None)
+                updated_entries.append(current)
+            self._write_adjustment_checkpoint_entries(updated_entries)
+            selected = self._load_adjustment_checkpoint(entry_id) or selected_entry
+            self._ports.append_audit({"event": "adjustment_checkpoint_selected", "checkpoint": selected, "slot": slot})
+            return {
+                "ok": True,
+                "schema": "vrcforge.adjustment_checkpoint_timeline.v1",
+                "checkpoint": selected,
+                "selection": {"kind": kind, "compareGroup": compare_group, "slot": slot, "checkpointId": selected.get("checkpointId")},
+            }
 
     def overwrite_adjustment_checkpoint(self, entry_id: str, params: dict[str, Any]) -> dict[str, Any]:
-        entries = self._read_adjustment_checkpoint_entries()
-        for index, entry in enumerate(entries):
-            if entry.get("id") != entry_id:
-                continue
-            # An overwrite captures the current project unless the caller selected a snapshot.
-            checkpoint = self._resolve_or_create_adjustment_base_checkpoint({
-                "projectRoot": entry.get("projectRoot"), "avatarPath": entry.get("avatarPath"), **params,
-            })
-            if not checkpoint.get("ok"):
-                return checkpoint
-            updated = self._build_adjustment_checkpoint_entry(
-                params,
-                checkpoint,
-                kind=self._normalize_adjustment_checkpoint_kind(params.get("kind") or entry.get("kind"), required=True),
-                existing=entry,
-            )
-            updated["id"] = entry_id
-            revisions = ensure_list(entry.get("revisions"))
-            revisions.append(
-                {
-                    "checkpointId": entry.get("checkpointId"),
-                    "overwrittenAt": utc_now_iso(),
-                    "label": entry.get("label"),
-                }
-            )
-            updated["revisions"] = revisions
-            updated["overwriteCount"] = len(revisions)
-            entries[index] = updated
-            self._write_adjustment_checkpoint_entries(entries)
-            self._ports.append_audit({"event": "adjustment_checkpoint_overwritten", "checkpoint": updated})
-            return {"ok": True, "schema": "vrcforge.adjustment_checkpoint_timeline.v1", "checkpoint": updated, "baseCheckpoint": checkpoint}
-        return {"ok": False, "error": "adjustment checkpoint was not found."}
+        previous = self._load_adjustment_checkpoint(entry_id)
+        if not previous:
+            return {"ok": False, "error": "adjustment checkpoint was not found."}
+        # Capture outside the ledger lock. This can itself publish another adjustment.
+        checkpoint = self._resolve_or_create_adjustment_base_checkpoint({
+            "projectRoot": previous.get("projectRoot"), "avatarPath": previous.get("avatarPath"), **params,
+        })
+        if not checkpoint.get("ok"):
+            return checkpoint
+        with self._ports.state.checkpoint_storage_lock:
+            entries = self._read_adjustment_checkpoint_entries(for_update=True)
+            for index, entry in enumerate(entries):
+                if entry.get("id") != entry_id:
+                    continue
+                updated = self._build_adjustment_checkpoint_entry(
+                    params,
+                    checkpoint,
+                    kind=self._normalize_adjustment_checkpoint_kind(params.get("kind") or entry.get("kind"), required=True),
+                    existing=entry,
+                )
+                updated["id"] = entry_id
+                revisions = ensure_list(entry.get("revisions"))
+                revisions.append(
+                    {
+                        "checkpointId": entry.get("checkpointId"),
+                        "overwrittenAt": utc_now_iso(),
+                        "label": entry.get("label"),
+                    }
+                )
+                updated["revisions"] = revisions
+                updated["overwriteCount"] = len(revisions)
+                entries[index] = updated
+                self._write_adjustment_checkpoint_entries(entries)
+                self._ports.append_audit({"event": "adjustment_checkpoint_overwritten", "checkpoint": updated})
+                return {"ok": True, "schema": "vrcforge.adjustment_checkpoint_timeline.v1", "checkpoint": updated, "baseCheckpoint": checkpoint}
+            return {"ok": False, "error": "adjustment checkpoint was not found."}
 
     def preview_restore_adjustment_checkpoint(self, entry_id: str) -> dict[str, Any]:
         entry = self._load_adjustment_checkpoint(entry_id)
@@ -1504,6 +1463,10 @@ class AgentCheckpointRecoveryService:
         checkpoint = self._load_checkpoint(str(params.get("checkpoint_id") or params.get("checkpointId") or "").strip())
         if not checkpoint or self._checkpoint_requested_project_error(checkpoint, params):
             return params, preview
+        # An ID-only restore still belongs to its recorded project. Dispatch and
+        # offline readback must see the same scope as the archive owner.
+        if checkpoint.get("projectRoot") and not params.get("projectRoot"):
+            params = {**params, "projectRoot": checkpoint["projectRoot"]}
         if "restorePublication" in checkpoint or params.get("restoreMode") == "history":
             current = self.preview_restore_checkpoint(params)
             if not current.get("ok"):
@@ -2602,7 +2565,6 @@ class AgentCheckpointRecoveryService:
                 flush_s = time.perf_counter() - t_flush
                 total_ms = ms(time.perf_counter() - started_clock)
                 parent_id = baseline_timings.pop("parentCheckpointId")
-                baseline_object_bytes = baseline_timings.pop("baselineObjectBytes", 0)
                 result.update(
                     ok=True, status="pending_shell", fileCount=file_count, uncompressedBytes=uncompressed,
                     archiveBytes=archive_path.stat().st_size,
@@ -2625,9 +2587,7 @@ class AgentCheckpointRecoveryService:
                 if result.get("executionId"):
                     with self._ports.state.checkpoint_storage_lock:
                         self._active_checkpoint_ids.add(result["id"])
-                self._record_full_snapshot_baseline(directory.name, result["archiveBytes"] + baseline_object_bytes)
                 self._ports.append_audit({"event": "checkpoint_created", "checkpoint": result})
-                self.schedule_archive_prune()
             return result
 
     def bind_shell_operation_checkpoint(self, checkpoint: dict[str, Any], session_id: str) -> dict[str, Any]:
@@ -2743,8 +2703,6 @@ class AgentCheckpointRecoveryService:
                 self._append_checkpoint(settled)
             finally:
                 self.release_checkpoint(settled["id"])
-                if settled.get("status") != "ready":
-                    self._archive_prune_baselines = None
         return settled
 
     @staticmethod
@@ -2821,7 +2779,6 @@ class AgentCheckpointRecoveryService:
             self._append_checkpoint({**checkpoint, "shellPendingUnityRefresh": {}})
         if result.get("ok") and result.get("status") == "restored":
             result.update(committed=True, commitState="committed", persistenceState="persisted")
-            self.schedule_archive_prune()
         return result
 
     def _restore_shell_archive(self, checkpoint: dict[str, Any], plan: tuple[dict, dict, list[str], list[dict[str, str]]],
@@ -3007,7 +2964,6 @@ class AgentCheckpointRecoveryService:
         record["rollbackCoverageAudit"] = self._build_checkpoint_rollback_coverage_audit(record, phase="checkpoint")
         self._append_checkpoint(record)
         self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
-        self.schedule_archive_prune()
         return record
 
     def settle_archive_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
@@ -3025,7 +2981,6 @@ class AgentCheckpointRecoveryService:
                 return settled
             except Exception as exc:
                 # Desktop inputs and background job callbacks also settle here, outside a write request.
-                self._archive_prune_baselines = None
                 return {**checkpoint, "afterStateError": str(exc)}
             finally:
                 self.release_checkpoint(cid)
@@ -3169,10 +3124,7 @@ class AgentCheckpointRecoveryService:
         if record.get("executionId") and (record["status"] == "pending_operation" or footprint):
             with self._ports.state.checkpoint_storage_lock:
                 self._active_checkpoint_ids.add(record["id"])
-        if is_full_snapshot:
-            self._record_full_snapshot_baseline(project_key, record["archiveBytes"] + archive.unique_object_bytes)
         self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
-        self.schedule_archive_prune()
         return record
 
     def _create_scene_precision_checkpoint(
@@ -5208,7 +5160,12 @@ class AgentCheckpointRecoveryService:
                 handle.write(line)
                 handle.flush()
             flush_and_fsync(handle)
-        self._maybe_record_adjustment_checkpoint(record)
+        try:
+            self._maybe_record_adjustment_checkpoint(record)
+        except (AgentGatewayError, OSError) as exc:
+            # A secondary index failure cannot unpublish the durable recovery point.
+            self._ports.append_audit({"event": "adjustment_checkpoint_record_failed",
+                                      "checkpointId": record.get("id"), "error": str(exc)})
 
     def _checkpoint_archive_files(self) -> list[dict[str, Any]]:
         return snapshot_lifecycle.archive_files(self._ports.checkpoint_store_dir())
@@ -5361,8 +5318,6 @@ class AgentCheckpointRecoveryService:
             with log_path.open("a+b") as handle:
                 append_recovery_line(handle, line)
                 flush_and_fsync(handle)
-        if payload.get("checkpointId") and not self._recovery_is_unsettled(payload):
-            self.schedule_archive_prune()
         return payload
 
     def _recovery_is_unsettled(self, recovery: dict[str, Any]) -> bool:
@@ -5569,27 +5524,31 @@ class AgentCheckpointRecoveryService:
             return "package_or_compile_conflict"
         return "write_interrupted"
 
-    def _read_adjustment_checkpoint_entries(self) -> list[dict[str, Any]]:
-        if not self._ports.adjustment_checkpoint_log_path().exists():
-            return []
+    def _read_adjustment_checkpoint_entries(self, *, for_update: bool = False) -> list[dict[str, Any]]:
         try:
-            payload = json.loads(self._ports.adjustment_checkpoint_log_path().read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            payload = json.loads(self.adjustment_checkpoint_log_path.read_text(encoding="utf-8"))
+            rows = payload.get("checkpoints") if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                raise ValueError("Invalid adjustment timeline.")
+            entries = [item for item in rows if isinstance(item, dict)]
+            if for_update and len(entries) != len(rows):
+                raise ValueError("Incomplete adjustment timeline.")
+        except FileNotFoundError:
             return []
-        raw_entries = payload.get("checkpoints") if isinstance(payload, dict) else []
-        if not isinstance(raw_entries, list):
+        except (OSError, ValueError) as exc:
+            if for_update:
+                raise AgentGatewayError(
+                    "The adjustment timeline could not be read. The existing file was preserved.", status_code=409,
+                ) from exc
             return []
-        entries = [item for item in raw_entries if isinstance(item, dict)]
         return sorted(entries, key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""), reverse=True)
 
     def _write_adjustment_checkpoint_entries(self, entries: list[dict[str, Any]]) -> None:
-        self._ports.adjustment_checkpoint_log_path().parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+        atomic_write_json(self.adjustment_checkpoint_log_path, {
             "schema": "vrcforge.adjustment_checkpoint_timeline.v1",
             "updatedAt": utc_now_iso(),
             "checkpoints": entries,
-        }
-        self._ports.adjustment_checkpoint_log_path().write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        })
 
     def _load_adjustment_checkpoint(self, entry_id: str) -> dict[str, Any] | None:
         if not entry_id:
@@ -5718,16 +5677,17 @@ class AgentCheckpointRecoveryService:
         kind = ADJUSTMENT_CHECKPOINT_TARGETS.get(target_tool)
         if not kind or not record.get("ok") or not record.get("id"):
             return
-        entries = self._read_adjustment_checkpoint_entries()
-        checkpoint_id = str(record.get("id") or "")
-        if any(entry.get("checkpointId") == checkpoint_id for entry in entries):
-            return
-        entry = self._build_adjustment_checkpoint_entry(
-            {"source": "automatic", "projectRoot": record.get("projectRoot") or ""},
-            record,
-            kind=kind,
-            existing={},
-        )
-        entry["source"] = "automatic"
-        entries.insert(0, entry)
-        self._write_adjustment_checkpoint_entries(entries)
+        with self._ports.state.checkpoint_storage_lock:
+            entries = self._read_adjustment_checkpoint_entries(for_update=True)
+            checkpoint_id = str(record.get("id") or "")
+            if any(entry.get("checkpointId") == checkpoint_id for entry in entries):
+                return
+            entry = self._build_adjustment_checkpoint_entry(
+                {"source": "automatic", "projectRoot": record.get("projectRoot") or ""},
+                record,
+                kind=kind,
+                existing={},
+            )
+            entry["source"] = "automatic"
+            entries.insert(0, entry)
+            self._write_adjustment_checkpoint_entries(entries)

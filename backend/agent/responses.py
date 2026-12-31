@@ -198,6 +198,28 @@ def classify_queued_call(call, tools) -> tuple[str, tuple[str, dict[str, Any]] |
     return scope, (tool.runtime_name, arguments)
 
 
+def task_selection(payload, action):
+    """Keep the outer decision out of tool arguments and operation identity."""
+    fields = {}
+    if isinstance(change := payload.get("requested_change"), str) and change.strip():
+        fields["requestedChange"] = change.strip()
+    if action in ("skill", "write") and payload.get("progressDelta"):
+        fields["progressDelta"] = payload["progressDelta"]
+    return fields
+
+
+def checkpoint_selection(payload):
+    checkpoint_choice = payload.get("checkpoint_choice") or payload.get("checkpointChoice")
+    return (
+        {"mode": checkpoint_choice.get("mode"), "quote": checkpoint_choice.get("quote")}
+        if isinstance(checkpoint_choice, dict)
+        and checkpoint_choice.get("mode") in {"skip", "require"}
+        and isinstance(checkpoint_choice.get("quote"), str)
+        and checkpoint_choice.get("quote", "").strip()
+        else None
+    )
+
+
 def native_action_payload(receipt, tools, *, catalog=None, turn=None, project_root=None):
     calls = receipt.get("tool_calls") or []
     if not calls:

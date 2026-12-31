@@ -828,19 +828,11 @@ class RuntimePlannerService:
             completion_claim = ensure_dict(
                 payload.get("completion_claim") or payload.get("completionClaim")
             )
-            checkpoint_choice = payload.get("checkpoint_choice") or payload.get("checkpointChoice")
-            checkpoint_choice = (
-                {"mode": checkpoint_choice.get("mode"), "quote": checkpoint_choice.get("quote")}
-                if isinstance(checkpoint_choice, dict)
-                and checkpoint_choice.get("mode") in {"skip", "require"}
-                and isinstance(checkpoint_choice.get("quote"), str)
-                and checkpoint_choice.get("quote", "").strip()
-                else None
-            )
+            checkpoint_choice = planner_responses.checkpoint_selection(payload)
 
             base = {
                 **({"nativeCallIds": native_call_ids} if native_call_ids else {}),
-                **({"progressDelta": payload["progressDelta"]} if action in ("skill", "write") and payload.get("progressDelta") else {}),
+                **planner_responses.task_selection(payload, action),
                 **({"publicMessages": public_messages} if public_messages else {}),
                 **({"_modelReply": reply} if reply else {}),
                 **({"formatCorrection": dict(format_correction)} if format_correction else {}),

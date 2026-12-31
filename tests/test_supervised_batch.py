@@ -14,6 +14,7 @@ from backend.unity.batch_writes import member_arguments
 from tests.test_batch_writes import group
 from tests.test_native_batch_approval import setup_group
 from tests.test_native_call_batch import batch_result
+from tests.test_native_permission_modes import _set_mode
 from tests.test_native_runtime_gateway import run
 from tests.test_prepared_add_outfit_workflow import _mcp, _patch_outfit_core, _patch_outfit_settings
 from tests.test_unity_edit_transaction import transaction_service
@@ -112,16 +113,20 @@ def supervised(group, monkeypatch):
     return group
 
 
-def test_three_registered_additions_share_one_preimage_and_independent_readbacks(supervised):
+@pytest.mark.parametrize("mode", ["auto", "roslyn_full_auto"])
+def test_three_registered_additions_share_one_preimage_and_independent_readbacks(supervised, mode):
     state = supervised
-    result = state["run"]()
+    result = state["run"](mode)
     assert result["status"] == "done", str(result.get("error") or result.get("reason") or result)[:620]
     expected = ["Root/" + step["id"] for step in state["source"]]
     assert state["apply"] == expected and state["reads"] == expected
     assert len(set(state["checkpoint"])) == 1
-    review, = state["review"]
-    assert [row["preview"]["plan"]["outfitPath"] for row in review["preview"]["scope"]["diff"]] == expected
     approval, = state["owner"]._ports.state.approvals.values()
+    assert approval["status"] == "applied" and len(state["review"]) == int(mode == "auto")
+    assert [row["preview"]["plan"]["outfitPath"] for row in approval["preview"]["scope"]["diff"]] == expected
+    if mode == "auto":
+        review, = state["review"]
+        assert [row["preview"]["plan"]["outfitPath"] for row in review["preview"]["scope"]["diff"]] == expected
     assert set(approval["checkpoint"]["archiveFiles"]) == {SCENE, SCENE + ".meta"}
     assert not state["owner"]._ports.checkpoint.active_apply_recoveries()
     assert result["result"]["persistenceState"] == "in_memory" and not result["result"]["persistedReadback"]
@@ -212,8 +217,9 @@ def test_native_group_then_ordinary_observation(supervised, monkeypatch, fail, m
     assert not state["owner"]._ports.checkpoint.active_apply_recoveries()
 
 
+@pytest.mark.parametrize("mode", ["roslyn_full_auto", "auto", "approval"])
 @pytest.mark.parametrize("reload_verified", [False, True])
-def test_failed_group_requires_separate_restore_and_verified_reopen(supervised, monkeypatch, reload_verified):
+def test_failed_group_requires_separate_restore_and_verified_reopen(supervised, monkeypatch, reload_verified, mode):
     from backend.workspace import processes
     from tests.test_checkpoint_restore_resume import _apply
 
@@ -241,6 +247,7 @@ def test_failed_group_requires_separate_restore_and_verified_reopen(supervised, 
 
     service.checkpoint_restore_prepare_handler = lambda *a, **kw: phase(False)
     service.checkpoint_restore_handler = lambda *a, **kw: phase(True)
+    _set_mode(gateway, mode)
     args = {"checkpointId": active["checkpointId"], "projectRoot": str(project), "restoreMode": "history"}
     preview = service.preview_restore_checkpoint(args)
     assert preview["ok"], str(preview)[:560]
@@ -248,8 +255,14 @@ def test_failed_group_requires_separate_restore_and_verified_reopen(supervised, 
         "target_tool": "vrcforge_restore_checkpoint", "reason": "Restore only the reviewed group checkpoint",
         "arguments": args, "preview": preview,
     })
-    assert proposal["status"] == "pending" and proposal["approval"]["requiresExplicitApproval"]
-    applied = _apply(gateway, proposal["approval"]["id"])
+    if mode == "roslyn_full_auto":
+        assert proposal["autoApproved"] and not state["review"]
+        assert not any(row["status"] == "pending" for row in owner.list_approvals())
+        applied = proposal
+    else:
+        assert proposal["status"] == "pending" and proposal["approval"]["requiresExplicitApproval"]
+        applied = _apply(gateway, proposal["approval"]["id"])
+    assert applied["status"] == ("done" if reload_verified else "rollback_failed")
     payload = applied["result"]
     assert payload["recoveryVerified"] is reload_verified, str(payload.get("transactionReadback"))[:610]
     assert bool(owner._ports.checkpoint.active_apply_recoveries()) is not reload_verified

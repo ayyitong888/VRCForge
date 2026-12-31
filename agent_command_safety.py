@@ -72,16 +72,11 @@ def literal_shell_path(raw: str, cwd: Path, environment: dict[str, str], *, patt
         return None
 
 
-def shell_target_overlaps(path: Path, protected_paths: tuple[Path, ...], *, removing: bool) -> bool:
-    try:
-        path = path.resolve()
-        wildcard = "*" in str(path) or "?" in str(path)
-        for protected in protected_paths:
-            protected = protected.resolve()
-            if path.is_relative_to(protected) or (removing and protected.is_relative_to(path)):
-                return True
-            if wildcard and (protected.match(path) or (removing and any(p.match(path) for p in protected.parents))):
-                return True
-    except (OSError, RuntimeError, ValueError):
-        return False
-    return False
+def shell_option_paths(words: list[str], *options: str) -> Iterator[str]:
+    for index, word in enumerate(words):
+        flag, sep, value = word.partition(":")
+        if flag.casefold() in options:
+            if not sep and index + 1 < len(words):
+                value = words[index + 1]
+            if value:
+                yield value

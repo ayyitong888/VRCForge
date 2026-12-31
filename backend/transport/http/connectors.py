@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from backend.application.external_agent import ExternalAgentConnections
 from backend.external.config import ExternalConfigStore
 from backend.external.connectors import ExternalConnectors
-from backend.transport.auth import authenticate_agent_request
+from backend.transport.auth import DashboardAuth, authenticate_agent_request
 from backend.transport.errors import runtime_http_error
 from dashboard_api_models import (
     ExternalAgentConnectorActionRequest, ExternalAgentConnectorRequest, ExternalAgentGatewayUpdateRequest,
@@ -26,7 +26,7 @@ def build_connectors_router(config: ExternalConfigStore, connectors: ExternalCon
     return router
 
 
-def build_app_connectors_router(connections: ExternalAgentConnections) -> APIRouter:
+def build_app_connectors_router(connections: ExternalAgentConnections, auth: DashboardAuth) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/app/external-agent/connectors")
@@ -46,7 +46,9 @@ def build_app_connectors_router(connections: ExternalAgentConnections) -> APIRou
             raise runtime_http_error("internal_error", 400, exc) from exc
 
     @router.post("/api/app/external-agent/gateway")
-    def app_update_external_agent_gateway(request: ExternalAgentGatewayUpdateRequest) -> dict[str, Any]:
+    def app_update_external_agent_gateway(request: ExternalAgentGatewayUpdateRequest, http: Request) -> dict[str, Any]:
+        if request.delete_checkpoint_archive_ids or request.checkpoint_archive_directory:
+            auth.require_checkpoint_owner(http)
         return connections.update_external_agent_gateway_sync(request.model_dump(by_alias=True))
 
     @router.post("/api/app/external-agent/connectors/install")

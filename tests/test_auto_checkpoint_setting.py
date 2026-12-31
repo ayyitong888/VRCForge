@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.application.external_agent import ExternalAgentConnections
 from backend.external.config import AgentGatewayConfig, ExternalConfigStore
+from backend.transport.auth import DashboardAuth
 from backend.transport.http.connectors import build_app_connectors_router, build_connectors_router
 
 
@@ -18,7 +19,7 @@ def _settings_app(config: ExternalConfigStore) -> FastAPI:
         "gateway": {"autoCheckpointsEnabled": config.ensure_config().auto_checkpoints_enabled}
     }
     app = FastAPI()
-    app.include_router(build_app_connectors_router(connections))
+    app.include_router(build_app_connectors_router(connections, DashboardAuth("", False)))
     return app
 
 

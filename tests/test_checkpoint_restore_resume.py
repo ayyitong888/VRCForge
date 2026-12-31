@@ -22,15 +22,19 @@ def _gateway(root):
     return gateway
 
 
-def _request(gateway, cid):
+def _restore_request(gateway, cid):
     service = gateway.approval_transactions
     args = {"checkpointId": cid}
     preview = gateway.checkpoint_recovery.preview_restore_checkpoint(args)
     assert preview["ok"], preview
-    request = service.create_apply_request({
+    return service.create_apply_request({
         "target_tool": "vrcforge_restore_checkpoint", "reason": "Restore the reviewed files",
         "arguments": {**args, "projectRoot": preview["checkpoint"]["projectRoot"]}, "preview": preview,
     })
+
+
+def _request(gateway, cid):
+    request = _restore_request(gateway, cid)
     assert request["status"] == "pending" and request["approval"]["requiresExplicitApproval"], request
     return request["approval"]["id"]
 

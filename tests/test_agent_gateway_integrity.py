@@ -2472,6 +2472,58 @@ def test_external_restore_requires_external_user_confirmation_then_executes(tmp_
     assert executed == [arguments]
 
 
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+@pytest.mark.parametrize("restore_mode", ["operation", "history"])
+def test_external_restore_binds_archive_readback_to_the_actual_dispatch(tmp_path, monkeypatch, mode, restore_mode):
+    from backend.approval.snapshot_store import SnapshotArchive
+    from backend.host.register_controls import register_checkpoint_writes
+
+    gateway = _external_gateway(tmp_path, execution_mode=mode)
+    service, owner = gateway.approval_transactions, gateway.checkpoint_recovery
+    register_checkpoint_writes(service.register_write_handler, service, owner)
+    monkeypatch.setattr("backend.workspace.processes.project_editor_state", lambda _root: "absent")
+    project = tmp_path / "UnityProject"
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir(parents=True)
+    target = project / "Assets/Probe.txt"
+    target.write_bytes(b"original")
+    source = owner._create_archive_checkpoint(project, {
+        "id": "ckpt_external", "createdAt": "2026-12-31T00:00:00Z", "targetTool": "fixture",
+        "projectRoot": str(project), "archiveFiles": ["Assets/Probe.txt"],
+    })
+    assert source["ok"]
+    target.write_bytes(b"later")
+    app = create_agent_mcp_app(gateway)
+    args = {"checkpointId": source["id"], "restoreMode": restore_mode, "preview": False}
+
+    def call(request_id, **extra):
+        return _external_mcp_call(
+            app, "tools/call", {"name": "vrcforge_restore_checkpoint", "arguments": {**args, **extra}},
+            bearer=gateway.external_config.ensure_config().token, request_id=request_id,
+        )["result"]["structuredContent"]
+
+    result = call(1)
+    if mode != "roslyn_full_auto":
+        assert result["status"] == "awaiting_approval" and target.read_bytes() == b"later"
+        if restore_mode == "history":
+            confirmation = review_external_proposal(gateway, result)
+            target.write_bytes(b"newer")
+            stale = call(2, confirmation=confirmation)
+            assert stale["reason"] == "checkpoint_restore_preview_required" and not stale["mutationStarted"]
+            assert target.read_bytes() == b"newer" and len(owner.list_checkpoints()["checkpoints"]) == 1
+            result = call(3)
+        result = call(4, confirmation=review_external_proposal(gateway, result))
+    restored = result["result"]
+    assert result["status"] == restored["status"] == "pending"
+    assert restored["diskRestored"] and restored["diskVerified"] and target.read_bytes() == b"original"
+    assert restored["unityReloadPending"] and not restored["restored"] and not restored["recoveryVerified"]
+    safety = restored["safetyBackup"]
+    assert safety["safetyBackupForCheckpointId"] == source["id"] and Path(safety["projectRoot"]) == project
+    with SnapshotArchive(safety["archivePath"]) as backup, SnapshotArchive(source["archivePath"]) as original:
+        assert backup.read("Assets/Probe.txt") == (b"later" if mode == "roslyn_full_auto" or restore_mode == "operation" else b"newer")
+        assert original.read("Assets/Probe.txt") == b"original"
+
+
 def test_external_write_preparation_and_handler_failures_return_structured_facts(tmp_path: Path) -> None:
     gateway = _external_gateway(tmp_path, execution_mode="roslyn_full_auto")
     project = tmp_path / "UnityProject"
@@ -3139,17 +3191,33 @@ def test_full_permission_overrides_manual_markers_after_user_selected_the_mode(t
     "execution_mode",
     ["roslyn_full_auto", "full_auto", "full_permission"],
 )
-def test_full_permission_never_auto_executes_checkpoint_restore(
+def test_full_permission_restores_checkpoint_without_manual_approval(
     tmp_path: Path,
     execution_mode: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from backend.approval.snapshot_store import SnapshotArchive
+
     gateway = _gateway(tmp_path)
-    executed: list[dict] = []
+    project = tmp_path / "UnityProject"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (project / directory).mkdir(parents=True)
+    target = project / "Assets/Probe.txt"
+    target.write_text("original", encoding="utf-8")
+    owner = gateway.checkpoint_recovery
+    checkpoint = owner._create_archive_checkpoint(project, {
+        "id": "ckpt_test", "createdAt": "2026-12-31T00:00:00Z", "targetTool": "fixture",
+        "projectRoot": str(project), "archiveFiles": ["Assets/Probe.txt"],
+    })
+    assert checkpoint["ok"]
+    target.write_text("later", encoding="utf-8")
+    monkeypatch.setattr("backend.workspace.processes.project_editor_state", lambda _root: "absent")
     gateway.approval_transactions.register_write_handler(
         "vrcforge_restore_checkpoint",
         "Restore checkpoint.",
         "high",
-        lambda params: executed.append(params) or {"ok": True},
+        owner.restore_checkpoint,
+        request_preparer=owner.prepare_restore_approval,
     )
     config = gateway.external_config.ensure_config()
     config.enabled = True
@@ -3164,16 +3232,22 @@ def test_full_permission_never_auto_executes_checkpoint_restore(
                 "checkpointId": "ckpt_test",
                 "preview": False,
             },
-            "reason": "Agent proposed recovery.",
+            "reason": "Restore the selected checkpoint.",
         }
     )
 
-    assert result["status"] == "pending"
-    assert result.get("autoApproved") is not True
-    assert result["approval"]["requiresExplicitApproval"] is True
-    assert result["approval"]["autoApprovalBlocked"] is True
-    assert "always requires manual user approval" in result["approval"]["explicitApprovalReason"]
-    assert executed == []
+    assert result["autoApproved"] and result["permissionMode"] == "roslyn_full_auto"
+    assert result["approval"]["projectRoot"] == str(project)
+    assert not result["approval"].get("requiresExplicitApproval")
+    assert not result["approval"].get("autoApprovalBlocked")
+    restored = result["result"]
+    assert restored["diskRestored"] and restored["diskVerified"]
+    assert restored["status"] == "pending" and restored["unityReloadPending"] and not restored["restored"]
+    assert target.read_text(encoding="utf-8") == "original"
+    with SnapshotArchive(restored["safetyBackup"]["archivePath"]) as backup:
+        assert backup.read("Assets/Probe.txt") == b"later"
+    with SnapshotArchive(checkpoint["archivePath"]) as source:
+        assert source.read("Assets/Probe.txt") == b"original"
 
 
 def test_selecting_full_permission_persists_the_app_policy(tmp_path: Path) -> None:

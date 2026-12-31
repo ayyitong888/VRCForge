@@ -94,26 +94,29 @@ def test_missing_effect_uses_the_existing_write_approval(mode: str, tmp_path: Pa
     assert gateway.runtime_skills.execute(name, {}, "fixture")["status"] == "blocked"
 
     result = run(gateway, project, message="Use the fixture write", maxAgenticTurns=1)
-    assert result["write"]["status"] == "awaiting_approval"
-    assert not handled
-    approval_id = result["approval_id"]
-    approval = gateway._approvals[approval_id]
-    assert approval["targetTool"] == name and approval["requiresExplicitApproval"]
+    [approval] = gateway.approval_transactions.list_approvals()
+    assert approval["targetTool"] == name
     assert approval["arguments"]["projectPath"] == str(project)
-
-    gateway.approval_transactions.approve(approval_id)
-    applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
+    if mode == "roslyn_full_auto":
+        assert result["write"]["status"] == "done"
+        assert approval["status"] == "applied" and not approval.get("requiresExplicitApproval")
+    else:
+        assert result["write"]["status"] == "awaiting_approval" and not handled
+        assert approval["requiresExplicitApproval"] and approval["id"] == result["approval_id"]
+        gateway.approval_transactions.approve(approval["id"])
+    applied = gateway.approval_transactions.apply_approved({"approval_id": approval["id"]})
     assert applied["status"] == "done"
     assert applied["checkpoint"]["ok"] is True
     assert len(handled) == 1 and handled[0]["value"] == "exact"
 
 
-def test_missing_effect_requires_app_confirmation_for_external_mcp(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_missing_effect_uses_the_current_write_mode_for_external_mcp(mode: str, tmp_path: Path) -> None:
     from tests.external_mcp_approval_support import review_external_proposal
     from tests.test_native_permission_modes import _set_mode
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    _set_mode(gateway, "roslyn_full_auto")
+    _set_mode(gateway, mode)
     project = tmp_path / "UnityProject"
     for folder in ("Assets", "Packages", "ProjectSettings"):
         (project / folder).mkdir(parents=True)
@@ -136,19 +139,24 @@ def test_missing_effect_requires_app_confirmation_for_external_mcp(tmp_path: Pat
     # An unclassified tool cannot turn its write into a trusted preview.
     args = {"projectPath": str(project), "value": "exact", "preview": True}
     direct = gateway.tool_calls.call_tool(name, args, agent_name="fixture")
-    assert direct["status"] == "pending"
-    assert direct["approval"]["requiresExplicitApproval"] is True
-    assert not handled
-    proposal = gateway.external_tools.call_external_mcp_tool(name, args)
-    assert proposal["status"] == "awaiting_approval"
-    assert not handled
-    rejected = gateway.external_tools.call_external_mcp_tool(
-        name, {**args, "confirmation": {**proposal["confirmation"], "decision": "approve"}},
-    )
-    assert rejected["status"] == "awaiting_approval" and not handled
-
-    confirmation = review_external_proposal(gateway, proposal)
-    applied = gateway.external_tools.call_external_mcp_tool(name, {**args, "confirmation": confirmation})
+    if mode == "roslyn_full_auto":
+        assert direct["status"] == "done" and direct["approval"]["checkpoint"]["ok"]
+        assert len(handled) == 1
+        handled.clear()
+        applied = gateway.external_tools.call_external_mcp_tool(name, args)
+    else:
+        assert direct["status"] == "pending"
+        assert direct["approval"]["requiresExplicitApproval"] is True
+        assert not handled
+        proposal = gateway.external_tools.call_external_mcp_tool(name, args)
+        assert proposal["status"] == "awaiting_approval"
+        assert not handled
+        rejected = gateway.external_tools.call_external_mcp_tool(
+            name, {**args, "confirmation": {**proposal["confirmation"], "decision": "approve"}},
+        )
+        assert rejected["status"] == "awaiting_approval" and not handled
+        confirmation = review_external_proposal(gateway, proposal)
+        applied = gateway.external_tools.call_external_mcp_tool(name, {**args, "confirmation": confirmation})
     assert applied["status"] == "done"
     assert applied["checkpointId"] == applied["checkpoint"]["id"]
     assert applied["checkpoint"]["status"] in {"created", "ready"}

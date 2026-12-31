@@ -22,6 +22,15 @@ const bundle = await build({
       window.commands.push([command, args]);
       if (command === "select_folder") return window.nextFolder ?? null;
       if (command === "update_external_agent_gateway") {
+        const directory = args.request.checkpointArchiveDirectory;
+        if (directory.startsWith("/")) {
+          const ok = directory.startsWith("/new folder/");
+          return { gateway: {
+            checkpointArchiveUsage: { directory: ok ? directory : window.previousMove },
+            checkpointArchiveRelocate: ok ? { ok, copiedCount: 0 } : { ok, error: "restore in progress" },
+          } };
+        }
+        window.previousMove = directory;
         return new Promise(resolve => {
           window.finishMove = () => resolve({ gateway: {
             checkpointArchiveUsage: { directory: args.request.checkpointArchiveDirectory },
@@ -86,7 +95,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   const dialog = page.getByRole("dialog");
   const capacity = page.locator("[data-checkpoint-archive-quota=capacity]");
-  const inlineOverage = page.getByRole("status").filter({ hasText: "protected from automatic cleanup alone use" });
+  const inlineOverage = page.getByRole("status").filter({ hasText: "Archives protected for recovery" });
   async function refresh(next, expectedCapacity, expectedNotice) {
     await page.evaluate(next => window.setQuota(next), next);
     await page.waitForFunction(state => document.querySelector("[data-checkpoint-archive-quota=capacity]")?.dataset.limitState === state,
@@ -117,7 +126,6 @@ try {
   await page.getByText(moves[0], { exact: true }).waitFor({ timeout: 3000 });
   await page.getByText("Moved 3 archive(s) to the new directory.").waitFor({ timeout: 3000 });
   assert.deepEqual(await page.evaluate(() => window.deleted), []);
-  await page.evaluate(() => { delete window.__TAURI_INTERNALS__; });
   await refresh({}, "over", false);
   assert.match(await capacity.innerText(), /1.5 MB/);
   await refresh({ protectedSizeBytes: 1_572_864 }, "over", true);
@@ -135,7 +143,7 @@ try {
   assert.equal(await boxes.count(), 3);
   assert.equal(await boxes.nth(0).isEnabled(), true);
   assert.equal(await boxes.nth(1).isEnabled(), true);
-  assert.equal(await boxes.nth(2).isEnabled(), true);
+  assert.equal(await boxes.nth(2).isDisabled(), true, "a pending recovery still needs its archive");
   await page.evaluate(() => window.setWriteActive(true));
   const running = page.getByRole("checkbox", { name: "Running write" });
   assert.equal(await running.isDisabled(), true);
@@ -149,43 +157,41 @@ try {
   await page.getByRole("button", { name: "Invert", exact: true }).click();
   assert.equal(await automatic.isChecked(), true, "archive selections never toggle automatic backups");
   await boxes.nth(0).check();
-  await boxes.nth(2).check();
+  assert.equal(await boxes.nth(2).isChecked(), false);
   await page.getByRole("button", { name: "Delete selected", exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.deleted), []);
   const warning = page.getByRole("alert");
-  assert.match(await warning.innerText(), /Unresolved recoveries depend/);
-  assert.match(await warning.innerText(), /recovering/);
+  assert.match(await warning.innerText(), /permanently remove/);
+  assert.doesNotMatch(await warning.innerText(), /recovering/);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.deleted), []);
   await page.getByRole("button", { name: "Delete selected", exact: true }).click();
-  await page.getByRole("button", { name: /Delete 2 selected archive/ }).click();
-  assert.deepEqual(await page.evaluate(() => window.deleted), [["latest1", "recovering"]]);
-  assert.equal(await boxes.count(), 1, "list refreshes after deletion");
+  const confirm = page.getByRole("button", { name: /Delete 1 selected archive/ });
+  await confirm.evaluate(button => button.click());
+  assert.deepEqual(await page.evaluate(() => window.deleted), [], "synthetic click cannot confirm a deletion");
+  await confirm.click();
+  assert.deepEqual(await page.evaluate(() => window.deleted), [["latest1"]]);
+  assert.equal(await boxes.count(), 2, "list refreshes and leaves the recovery intact");
   assert.equal(await inlineOverage.count(), 0, "the issue no longer appears when usage falls under budget");
   const cleanupId = page.getByText("auto-deleted-1", { exact: true });
   assert.equal(await cleanupId.isVisible(), false);
   await page.getByText("Automatic cleanup history", { exact: true }).click();
   assert.equal(await cleanupId.isVisible(), true);
   assert.equal(await page.getByText("/fixture/checkpoint-archive-cleanup.jsonl", { exact: true }).isVisible(), true);
-  await page.route("**/api/app/external-agent/gateway", route => {
-    const { checkpointArchiveDirectory: directory } = route.request().postDataJSON();
-    const ok = directory === "/new folder";
-    return route.fulfill({ json: { gateway: {
-      checkpointArchiveUsage: { directory: ok ? directory : "/fixture" },
-      checkpointArchiveRelocate: ok ? { ok, copiedCount: 0 } : { ok, error: "restore in progress" },
-    } } });
-  });
-  const target = page.getByRole("textbox");
-  const move = page.getByRole("button", { name: "Move", exact: true });
-  await target.fill("/blocked");
-  await move.click();
+  await page.evaluate(() => { window.nextFolder = "/blocked"; });
+  await choose.click();
   await page.getByText("Could not move archives: restore in progress").waitFor({ timeout: 5000 });
-  assert.ok(await page.getByText("/fixture", { exact: true }).isVisible());
-  await target.fill("/new folder");
-  await move.click();
+  assert.ok(await page.getByText(moves[0], { exact: true }).isVisible());
+  await page.evaluate(() => { window.nextFolder = "/new folder"; });
+  await choose.click();
   await page.getByText("Archive folder changed. New backups will be saved there.").waitFor({ timeout: 5000 });
-  assert.ok(await page.getByText("/new folder", { exact: true }).isVisible());
+  assert.ok(await page.getByText("/new folder/checkpoint-archives", { exact: true }).isVisible());
   assert.equal(await page.getByText(/restore in progress/).count(), 0);
+  await page.evaluate(() => { delete window.__TAURI_INTERNALS__; window.setQuota({}); });
+  await page.getByText("Use the desktop app to delete or move archives.").waitFor({ timeout: 3000 });
+  assert.equal(await choose.count(), 0);
+  assert.equal(await boxes.nth(0).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Delete selected", exact: true }).isDisabled(), true);
   assert.deepEqual(errors, []);
   console.log("PASS browser fixture: Storage capacity and protected overage, cancel, confirmed delete, and automatic cleanup history");
 } finally {

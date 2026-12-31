@@ -149,6 +149,7 @@ def test_restart_uses_committed_directory_before_prune_and_can_retry(tmp_path, c
     _exit_at(tmp_path, cut)
     old, new = tmp_path / "custom", tmp_path / "dest"
     expected, retired = (new, old) if cut in ("after", "cleanup") else (old, new)
+    assert {new, old} <= set(_open(tmp_path).protected_storage_paths)
     for _ in range(2):
         owner, observed = _startup(tmp_path)
         assert observed == ([] if cut == "quota-off" else [expected])

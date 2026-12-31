@@ -4,6 +4,7 @@ import i18n from "../../i18n";
 import { useEffect, useRef, useState } from "react";
 import { ActionDialog, type DialogAction } from "../ui/action-dialog";
 import { isSceneInMemoryCheckpoint, restorableRecoveryCheckpoint, type AdjustmentCheckpoint, type AgentCheckpoint, type AgentCheckpointPreview, type InterruptedApplyRecovery, type InterruptedApplyRecoveryPreview } from "../../lib/api";
+import { isTauriRuntime } from "../../lib/app-runtime";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -87,6 +88,7 @@ export function CheckpointWorkspace({
 }) {
   const selectedId = preview?.checkpoint?.id || "";
   const [action, setAction] = useState<DialogAction | null>(null);
+  const editingDisabled = !isTauriRuntime() || Boolean(adjustmentBusyId);
   const selectedRecoveryId = recoveryPreview?.recovery?.id || "";
   const recoveryHeading = useRef<HTMLHeadingElement>(null);
   const selectedAdjustmentId = adjustmentPreview?.adjustmentCheckpoint?.id || "";
@@ -342,8 +344,8 @@ export function CheckpointWorkspace({
                         type="button"
                         variant={slotA ? "primary" : "outline"}
                         size="xs"
-                        onClick={() => onSelectAdjustment(checkpoint.id, "A")}
-                        disabled={Boolean(adjustmentBusyId)}
+                        onClick={event => { if (event.nativeEvent.isTrusted) onSelectAdjustment(checkpoint.id, "A"); }}
+                        disabled={editingDisabled}
                       >
                         A
                       </Button>
@@ -351,8 +353,8 @@ export function CheckpointWorkspace({
                         type="button"
                         variant={slotB ? "primary" : "outline"}
                         size="xs"
-                        onClick={() => onSelectAdjustment(checkpoint.id, "B")}
-                        disabled={Boolean(adjustmentBusyId)}
+                        onClick={event => { if (event.nativeEvent.isTrusted) onSelectAdjustment(checkpoint.id, "B"); }}
+                        disabled={editingDisabled}
                       >
                         B
                       </Button>
@@ -381,14 +383,15 @@ export function CheckpointWorkspace({
                         size="xs"
                         aria-label={i18n.t("checkpoint.overwrite")}
                         data-app-tooltip={i18n.t("checkpoint.overwrite")}
-                        onClick={() => setAction({
+                        onClick={event => event.nativeEvent.isTrusted && setAction({
+                          requireUserGesture: true,
                           title: i18n.t("checkpoint.overwrite"),
                           destructive: true,
                           description: i18n.t("checkpoint.overwriteBody", { name: checkpoint.label || checkpoint.id }),
                           confirmLabel: i18n.t("common.confirm"),
                           onConfirm: () => onOverwriteAdjustment(checkpoint.id),
                         })}
-                        disabled={Boolean(adjustmentBusyId)}
+                        disabled={editingDisabled}
                       >
                         <Archive className="h-3.5 w-3.5" />
                       </Button>
@@ -398,11 +401,12 @@ export function CheckpointWorkspace({
                         size="xs"
                         aria-label={i18n.t("checkpoint.rename")}
                         data-app-tooltip={i18n.t("checkpoint.rename")}
-                        onClick={() => setAction({
+                        onClick={event => event.nativeEvent.isTrusted && setAction({
+                          requireUserGesture: true,
                           title: i18n.t("checkpoint.rename"), initialValue: checkpoint.label || checkpoint.id,
                           confirmLabel: i18n.t("common.save"), onConfirm: label => onRenameAdjustment(checkpoint, label),
                         })}
-                        disabled={Boolean(adjustmentBusyId)}
+                        disabled={editingDisabled}
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
@@ -413,14 +417,15 @@ export function CheckpointWorkspace({
                         className="text-destructive"
                         aria-label={i18n.t("checkpoint.deleteAdjustment")}
                         data-app-tooltip={i18n.t("checkpoint.deleteAdjustment")}
-                        onClick={() => setAction({
+                        onClick={event => event.nativeEvent.isTrusted && setAction({
+                          requireUserGesture: true,
                           title: i18n.t("checkpoint.deleteAdjustment"),
                           destructive: true,
                           description: checkpoint.label || checkpoint.id,
                           confirmLabel: i18n.t("checkpoint.deleteAdjustment"),
                           onConfirm: () => onDeleteAdjustment(checkpoint.id),
                         })}
-                        disabled={Boolean(adjustmentBusyId)}
+                        disabled={editingDisabled}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>

@@ -24,16 +24,23 @@ def _gateway(root: Path) -> AgentGateway:
     return AgentGateway(root / "config.json", root / "audit")
 
 
+@pytest.mark.parametrize("mode", ["auto", "roslyn_full_auto"])
 @pytest.mark.parametrize("change", ["", "new_asset", "new_target", "preview_only", "new_operation", "edited", "closed", "revised"])
-def test_custom_answer_cannot_extend_an_existing_asset_assignment(tmp_path, change):
+def test_current_mode_governs_prepared_edits_independently_of_prior_work(tmp_path, change, mode):
     gateway = _gateway(tmp_path)
     service = gateway.approval_transactions
     config = gateway.external_config.ensure_config()
-    config.execution_mode = "roslyn_full_auto"
+    config.execution_mode = mode
     config.enabled = True
     gateway.external_config.save_config(config)
     writes, reviews = [], []
-    service.auto_approval_reviewer = lambda record: reviews.append(record) or "manual"
+    def review(record):
+        if mode != "auto":
+            pytest.fail("Full permission must not send a prepared edit to a reviewer.")
+        reviews.append(record)
+        return "manual"
+
+    service.auto_approval_reviewer = review
     service.register_write_handler("fixture_edit", "Edit a project asset.", "low",
                                    lambda args: writes.append(args) or {"ok": True}, pre_write_checkpoint_required=False)
     root = tmp_path.as_posix()
@@ -66,22 +73,24 @@ def test_custom_answer_cannot_extend_an_existing_asset_assignment(tmp_path, chan
         request["openWork"][0]["status"] = "completed"
     elif change == "revised":
         request.update(revisionOf="proposal", requestedRevision={"reason": "Do not edit A. Use B instead."})
+        arguments["objectPath"] = "B"
     context = {"taskId": "active", "sessionId": "s", "projectRoot": root, "actions": actions,
                "schema": "vrcforge.agent_task_loop.v2", "objective": "Edit the set", "currentWriteRequest": request}
     if change == "revised":
         context["approvalRevisionUsed"] = True
-    if change:
-        with pytest.raises(AgentGatewayError) as denied:
-            service.create_apply_request({"targetTool": "fixture_edit", "arguments": arguments},
-                                         task_context=context, internal_runtime=True)
-        assert denied.value.status_code == 403
-        assert not any(row["status"] == "pending" for row in service.list_approvals())
+    result = service.create_apply_request({"targetTool": "fixture_edit", "arguments": arguments},
+                                          task_context=context, internal_runtime=True)
+    if mode == "auto":
+        assert result["approval"]["status"] == "pending"
+        assert len(reviews) == 1 and not writes
+        service.reject(result["approval"]["id"])
+        assert service.apply_approved({"approval_id": result["approval"]["id"]})["status"] == "denied"
         assert not writes
     else:
-        result = service.create_apply_request({"targetTool": "fixture_edit", "arguments": arguments},
-                                              task_context=context, internal_runtime=True)
-        assert writes and result["approval"]["status"] == "applied"
-    assert bool(reviews) == bool(change)
+        assert not reviews and result["approval"]["status"] == "applied"
+        assert len(writes) == 1 and writes[0]["objectPath"] == arguments["objectPath"]
+        assert writes[0]["assetPath"] == arguments["assetPath"]
+    assert not any(row["status"] == "pending" for row in service.list_approvals())
 
 
 def test_shell_approval_reads_return_independent_snapshots(tmp_path: Path) -> None:
@@ -132,6 +141,25 @@ def test_full_permission_history_survives_downgrade_and_restart_without_acknowle
     assert readback["roslynFullAutoEverEnabled"] is True
     assert readback["roslynRiskAcknowledged"] is False
     assert restarted.settings.advanced_settings_state()["roslynFullAutoEverEnabled"] is True
+
+
+@pytest.mark.parametrize(("start", "selected"), [("approval", "roslyn_full_auto"), ("auto", "approval")])
+@pytest.mark.parametrize("grant_first", [False, True])
+def test_switch_does_not_keep_an_old_approval_or_dispatch_it(tmp_path, start, selected, grant_first):
+    service = _gateway(tmp_path).approval_transactions
+    service.update_permission_state(start)
+    calls = []
+    service.register_write_handler("fixture_write", "Write once.", "high", calls.append)
+    request = {"target_tool": "fixture_write", "arguments": {"value": 3}, "requiresExplicitApproval": True}
+    proposal = service.create_apply_request(request)
+    approval_id = proposal["approval"]["id"]
+    if grant_first:
+        assert service.approve(approval_id)["ok"]
+    service.update_permission_state(selected)
+    assert service.list_approvals()[0]["status"] == "cancelled"
+    assert service.apply_approved({"approvalId": approval_id})["status"] == "not_executed"
+    assert not service.approve(approval_id)["ok"]
+    assert not calls and not _gateway(tmp_path).approval_transactions.list_approvals()
 
 
 @pytest.mark.parametrize(("last_mode", "risk_acknowledged"), [("roslyn_full_auto", False), ("approval", True)])
@@ -420,21 +448,14 @@ def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
     assert calls == [] and not gateway._approvals
 
 
-@pytest.mark.parametrize(("request_change", "mode"), [
-    ({}, "roslyn_full_auto"),
-    ({"outside": True}, "roslyn_full_auto"),
-    ({"selectedOptionId": "skip"}, "roslyn_full_auto"),
-    ({"selectedOptionId": "custom"}, "roslyn_full_auto"),
-    ({"replacesClientTurnId": "prior"}, "roslyn_full_auto"),
-    ({"inputId": "followup"}, "roslyn_full_auto"),
-    ({"questionKind": "visual_checkpoint"}, "roslyn_full_auto"),
-    ({"selectedOptionId": "unlisted"}, "roslyn_full_auto"),
-    ({"assignmentTaskId": "another"}, "roslyn_full_auto"),
-    ({"openWork": []}, "roslyn_full_auto"),
-    ({"openWork": [{"progressId": "work", "instanceId": "one", "title": "Finish work", "status": "completed"}]}, "roslyn_full_auto"),
-    ({}, "auto"),
+@pytest.mark.parametrize("mode", ["approval", "auto"])
+@pytest.mark.parametrize("request_change", [
+    {}, {"outside": True}, {"selectedOptionId": "skip"}, {"selectedOptionId": "custom"},
+    {"replacesClientTurnId": "prior"}, {"inputId": "followup"}, {"questionKind": "visual_checkpoint"},
+    {"selectedOptionId": "unlisted"}, {"assignmentTaskId": "another"}, {"openWork": []},
+    {"openWork": [{"progressId": "work", "instanceId": "one", "title": "Finish work", "status": "completed"}]},
 ])
-def test_question_choice_alone_never_approves_a_write(tmp_path, request_change, mode):
+def test_restricted_mode_never_approves_a_write_from_a_question_choice_alone(tmp_path, request_change, mode):
     gateway = _gateway(tmp_path)
     config = gateway.external_config.ensure_config()
     config.execution_mode = mode
@@ -463,31 +484,20 @@ def test_question_choice_alone_never_approves_a_write(tmp_path, request_change, 
                "currentWriteRequest": {**request, **request_change}}
     request = {"targetTool": "fixture_choice_write",
                "arguments": {"projectRoot": context["projectRoot"], **extra}}
-    if outside:
-        result = service.create_apply_request(request, task_context=context, internal_runtime=True)
-        assert not writes and not reviews
-        assert result["approval"]["status"] == "pending"
+    result = service.create_apply_request(request, task_context=context, internal_runtime=True)
+    assert not result.get("autoApproved") and not writes
+    assert result["approval"]["status"] == "pending"
+    assert len(reviews) == int(mode == "auto" and not outside)
+    if outside and mode == "auto":
         assert "outside the selected project" in result["approval"]["explicitApprovalReason"]
         assert "Auto Approve mode" not in result["approval"]["explicitApprovalReason"]
-    elif mode == "roslyn_full_auto":
-        with pytest.raises(AgentGatewayError) as denied:
-            service.create_apply_request(request, task_context=context, internal_runtime=True)
-        assert denied.value.status_code == 403
-        assert not any(row["status"] == "pending" for row in service.list_approvals())
-        assert len(reviews) == 1
-        assert not writes
-    else:
-        result = service.create_apply_request(request, task_context=context, internal_runtime=True)
-        assert not result.get("autoApproved") and not writes
-        assert result["approval"]["status"] == "pending"
-        assert len(reviews) == 1
 
 
 @pytest.mark.parametrize(("mode", "has_code"), [
-    ("roslyn_full_auto", False), ("roslyn_full_auto", True), ("auto", True),
+    ("roslyn_full_auto", False), ("roslyn_full_auto", True), ("auto", False), ("auto", True),
 ])
-def test_import_reviews_the_prepared_package_and_limits_each_decision(tmp_path, monkeypatch, mode, has_code):
-    from backend.approval.review import AssignmentReview, review_auto_approval
+def test_import_dispatch_and_review_use_the_prepared_package_and_current_mode(tmp_path, monkeypatch, mode, has_code):
+    from backend.approval.review import review_auto_approval
     from tests.test_followup_write_scope import _active_context
 
     gateway = _gateway(tmp_path)
@@ -504,16 +514,17 @@ def test_import_reviews_the_prepared_package_and_limits_each_decision(tmp_path, 
         selectedOptionId="a", text="A.unitypackage", questionOptions=[
             {"id": "a", "label": "A.unitypackage"}, {"id": "b", "label": "B.unitypackage"}],
     )
-    scope = AssignmentReview()
     tool = "vrcforge_import_outfit_package"
     reason = "The proposed package was not selected."
 
     def decide(prompt):
+        if mode != "auto":
+            pytest.fail("A package choice must not trigger independent review in full permission.")
         evidence = json.loads(prompt.splitlines()[-1])
         reviews.append(evidence)
-        if Path(evidence["source"]["path"]).name == evidence["currentAnswer"]:
+        if Path(evidence["source"]["path"]).name == evidence.get("currentAnswer"):
             return '{"decision":"allow_auto"}'
-        return json.dumps({"decision": "deny" if mode == "roslyn_full_auto" else "manual", "reason": reason})
+        return json.dumps({"decision": "manual", "reason": reason})
 
     def stop_before_apply(self, params, *, automatic_mode):
         executions.append(automatic_mode)
@@ -538,8 +549,20 @@ def test_import_reviews_the_prepared_package_and_limits_each_decision(tmp_path, 
         return service.create_apply_request(
             {"targetTool": tool, "arguments": {"projectRoot": str(project),
                                                "packagePath": str(tmp_path / f"{package}.unitypackage")}},
-            task_context=task, internal_runtime=True, assignment_review=scope,
+            task_context=task, internal_runtime=True,
         )
+
+    if mode == "auto" and not has_code:
+        selected = request("A")
+        alternative = request("B")
+        assert selected["autoApproved"] and executions == ["auto"]
+        assert alternative["approval"]["status"] == "pending"
+        assert reason in alternative["approval"]["explicitApprovalReason"]
+        assert [Path(row["source"]["path"]).name for row in reviews] == ["A.unitypackage", "B.unitypackage"]
+        assert all(row["permissionMode"] == mode and row["currentAnswer"] == "A.unitypackage" for row in reviews)
+        service.reject(alternative["approval"]["id"])
+        assert executions == ["auto"]
+        return
 
     first, selected = request("A", initial=True), request("A")
     if mode == "auto":
@@ -550,36 +573,23 @@ def test_import_reviews_the_prepared_package_and_limits_each_decision(tmp_path, 
         return
 
     assert first["autoApproved"] and selected["autoApproved"]
-    assert len(reviews) == 1 and executions == [mode, mode]
-    with pytest.raises(AgentGatewayError) as denied:
-        request("B")
-    assert denied.value.status_code == 403 and reason in str(denied.value)
+    assert not reviews and executions == [mode, mode]
     assert all(row["status"] != "pending" for row in service.list_approvals())
-    assert all(row["permissionMode"] == mode for row in reviews)
-    assert [Path(row["source"]["path"]).name for row in reviews] == ["A.unitypackage", "B.unitypackage"]
-    events = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
-    event, = [row for row in events if row["event"] == "write_scope_checked"
-              and row["targetTool"] == tool and row["reviewerDecision"] == "deny"]
-    assert event["permissionMode"] == mode and event["reviewerReason"] == reason
-    assert not event["manualPolicyRequired"]
-
-    service.auto_approval_reviewer = lambda _: "resume_task"
-    with pytest.raises(AgentGatewayError) as rejected_resume:
-        request("B")
-    assert rejected_resume.value.status_code == 403
-    assert not scope.confirmed and executions == [mode, mode]
+    for result in (first, selected):
+        record = service._ports.state.approvals[result["approvalId"]]
+        assert record["preview"]["plan"]["source"]["actualPackagePath"] == str(tmp_path / "A.unitypackage")
+        assert bool(record["preview"]["importSummary"]["codePayloadPaths"]) == has_code
 
 
-@pytest.mark.parametrize("review_result", ["allow_auto", "deny", "unavailable"])
-def test_full_permission_preference_answer_does_not_create_manual_import_wait(
-    tmp_path: Path, monkeypatch, review_result: str,
+@pytest.mark.parametrize("mode", ["roslyn_full_auto", "auto", "approval"])
+def test_preference_answer_keeps_dependency_import_in_the_current_mode(
+    tmp_path: Path, monkeypatch, mode: str,
 ) -> None:
-    from backend.approval.review import AssignmentReview, review_auto_approval
     from tests.test_followup_write_scope import _active_context
 
     gateway = _gateway(tmp_path)
     config = gateway.external_config.ensure_config()
-    config.execution_mode = "roslyn_full_auto"
+    config.execution_mode = mode
     config.auto_checkpoints_enabled = True
     gateway.external_config.save_config(config)
     service = gateway.approval_transactions
@@ -596,19 +606,9 @@ def test_full_permission_preference_answer_does_not_create_manual_import_wait(
             {"id": "long-coat", "label": "Long coat"},
         ],
     )
-    records, executed = [], []
+    executed = []
     package_name = "IncludedLayeredOutfit.unitypackage"
     tool = "vrcforge_import_outfit_package"
-
-    def review_text(prompt: str) -> str:
-        records.append(json.loads(prompt.splitlines()[-1]))
-        if review_result == "unavailable":
-            raise TimeoutError("isolated reviewer failure")
-        return json.dumps({
-            "decision": review_result,
-            **({"reason": "The prepared package is outside the original avatar assignment."}
-               if review_result == "deny" else {}),
-        })
 
     def apply(self, params, *, automatic_mode):
         executed.append(params)
@@ -616,7 +616,7 @@ def test_full_permission_preference_answer_does_not_create_manual_import_wait(
         return {"status": "applied", "result": {"ok": True}}
 
     monkeypatch.setattr(type(service), "apply_approved", apply)
-    service.auto_approval_reviewer = lambda record: review_auto_approval(record, review_text)
+    service.auto_approval_reviewer = lambda _: pytest.fail("This import must not trigger a reviewer.")
     service.register_write_handler(
         tool, "Import the selected avatar outfit and its package dependencies.", "medium",
         lambda _: pytest.fail("Unexpected inline package apply"),
@@ -637,34 +637,27 @@ def test_full_permission_preference_answer_does_not_create_manual_import_wait(
                       "packagePath": str(tmp_path / "AuthorizedAvatarAssets" / package_name)},
     }
 
-    if review_result == "allow_auto":
-        result = service.create_apply_request(request, task_context=context, internal_runtime=True,
-                                              assignment_review=AssignmentReview())
+    result = service.create_apply_request(request, task_context=context, internal_runtime=True)
+    record, = service._ports.state.approvals.values()
+    assert record["permissionMode"] == mode
+    if mode == "roslyn_full_auto":
         assert result["autoApproved"]
-        assert len(executed) == 1
+        assert executed == [{"approval_id": record["id"]}]
         assert not any(row["status"] == "pending" for row in service.list_approvals())
     else:
-        with pytest.raises(AgentGatewayError) as denied:
-            service.create_apply_request(request, task_context=context, internal_runtime=True,
-                                         assignment_review=AssignmentReview())
-        assert denied.value.status_code == 403
-        assert not executed
-        assert not any(row["status"] == "pending" for row in service.list_approvals())
-
-    [review] = records
-    assert review["userObjective"] == objective
-    assert review["currentAnswer"] == "Native avatar outfit"
-    assert review["question"] == "Which avatar outfit is the default?"
-    assert review["selectedOptionId"] == "native-avatar"
-    assert review["source"]["path"].endswith(package_name)
-    assert review["importSummary"]["overwriteFiles"] == []
-    assert len(review["importSummary"]["codePayloadPaths"]) == 28
-    assert "IsolatedAvatarProject" not in json.dumps(review)
-    audit = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
-    [scope_check] = [row for row in audit if row["event"] == "write_scope_checked"]
-    assert scope_check["permissionMode"] == "roslyn_full_auto"
-    assert scope_check["targetTool"] == tool
-    assert scope_check["reviewerDecision"] == review_result
+        assert record["status"] == "pending" and not executed
+        if mode == "auto":
+            assert "Auto Approve mode" in record["explicitApprovalReason"]
+    task = record["taskContext"]
+    assert task["objective"] == objective
+    answer = task["currentWriteRequest"]
+    assert answer["text"] == "Native avatar outfit"
+    assert answer["question"] == "Which avatar outfit is the default?"
+    assert answer["selectedOptionId"] == "native-avatar"
+    preview = record["preview"]
+    assert preview["plan"]["source"]["actualPackagePath"].endswith(package_name)
+    assert preview["importSummary"]["overwriteFiles"] == []
+    assert len(preview["importSummary"]["codePayloadPaths"]) == 28
 
 
 def test_auto_import_without_summary_waits_for_manual_approval(tmp_path: Path) -> None:

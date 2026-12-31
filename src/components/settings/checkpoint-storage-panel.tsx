@@ -85,13 +85,14 @@ export function CheckpointStoragePanel({
     [usage?.archives],
   );
   const selectableIds = useMemo(
-    () => archives.filter((item) => item.protectionReason !== "active_write").map((item) => item.checkpointId),
-    [archives],
+    () => isDesktop ? archives.filter((item) =>
+      !isActiveRecoveryProtection(item) || item.protectionReason === "operation_original"
+    ).map((item) => item.checkpointId) : [],
+    [archives, isDesktop],
   );
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
-  const [relocateInput, setRelocateInput] = useState("");
   const [moving, setMoving] = useState(false);
 
   useEffect(() => {
@@ -222,34 +223,16 @@ export function CheckpointStoragePanel({
           </Button>
           {isDesktop && (
             <Button type="button" size="sm" disabled={disabled || !directory}
-              onClick={() => void pickDirectory()}>
+              onClick={event => { if (event.nativeEvent.isTrusted) void pickDirectory(); }}>
               {moving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderInput className="h-4 w-4" />}
               {moving ? t("settings.checkpointArchiveMoving") : t("settings.checkpointArchivePickFolder")}
             </Button>
           )}
         </div>
         <p className="mt-2 select-text break-all text-sm">{directory || "—"}</p>
-        {isDesktop ? (
-          <p className="mt-1 text-xs text-muted-foreground">{t("settings.checkpointArchiveNewDirectoryHint")}</p>
-        ) : (
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Input
-              aria-label={t("settings.checkpointArchiveNewDirectory")}
-              placeholder={t("settings.checkpointArchiveNewDirectory")}
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              value={relocateInput}
-              onChange={(event) => setRelocateInput(event.target.value)}
-              disabled={disabled}
-              className="min-w-48 flex-1"
-            />
-            <Button type="button" variant="outline" disabled={disabled || !relocateInput.trim()}
-              onClick={() => onRelocate(relocateInput)}>
-              {t("settings.checkpointArchiveChangeDirectory")}
-            </Button>
-          </div>
-        )}
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t(isDesktop ? "settings.checkpointArchiveNewDirectoryHint" : "settings.checkpointArchiveDesktopOnly")}
+        </p>
         {message?.move && feedback}
       </div>
 
@@ -289,7 +272,7 @@ export function CheckpointStoragePanel({
           })}
         </p>
       ) : null}
-      {prune ? (
+      {prune?.deletedCount ? (
         <div className="mt-3 text-xs text-muted-foreground">
           {t("settings.checkpointArchivePruned", {
             count: prune.deletedCount ?? 0,
@@ -330,7 +313,8 @@ export function CheckpointStoragePanel({
           <Button type="button" variant="outline" disabled={disabled || !selectableIds.length} onClick={invertSelection}>
             {t("settings.checkpointArchiveInvertSelection")}
           </Button>
-          <Button type="button" variant="danger" disabled={disabled || selectedCount === 0} onClick={cleanSelected}>
+          <Button type="button" variant="danger" disabled={disabled || selectedCount === 0}
+            onClick={event => { if (event.nativeEvent.isTrusted) cleanSelected(); }}>
             <Trash2 className="h-4 w-4 shrink-0" />
             {hasPendingDelete
               ? t("settings.checkpointArchiveDeleteConfirm", { count: pendingDeleteCount })
@@ -389,7 +373,7 @@ export function CheckpointStoragePanel({
                   <Checkbox
                     checked={checked}
                     aria-label={localTime ? title + ", " + localTime : title}
-                    disabled={disabled || writing}
+                    disabled={disabled || !selectableIds.includes(id)}
                     onCheckedChange={() => toggleOne(id)}
                     className="disabled:opacity-50"
                   />

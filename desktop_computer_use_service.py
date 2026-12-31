@@ -125,8 +125,8 @@ class DesktopComputerUseService:
         self._desktop_action_condition = threading.Condition(self._lock)
         self._desktop_capture_lock = threading.Lock()
         self._unity_confirmation: tuple[str, WindowsDesktopActivityOverlay | None] | None = None
-        self._app_prompts: dict[str, dict[str, str]] = {}
-        self._turn_apps: set[tuple[str, str, str]] = set()
+        self._app_prompts: dict[str, dict[str, Any]] = {}
+        self._turn_apps: set[tuple[str, str, str, str]] = set()
         self.browser = BrowserService()
         self._worker = EmbeddedDesktopWorker(
             self,
@@ -262,7 +262,8 @@ class DesktopComputerUseService:
             params["_projectType"] = parent_project
             params["_projectContextActive"] = parent_project == "unity" and bool(project_root)
             desktop_foreground = True
-        executing = desktop_foreground and params.get("planMode") is not True and params.get("agentMode") != "plan"
+        execution_turn = params.get("planMode") is not True and params.get("agentMode") != "plan"
+        executing = desktop_foreground and execution_turn
         unity = params.get("_projectType") == "unity"
         context.enabled = executing and (not unity or bool(project_root and self._worker.available))
         context.unity_scope = context.enabled and unity
@@ -270,7 +271,7 @@ class DesktopComputerUseService:
         context.user_instruction = self._text(instruction, 800)
         context.browser_requested = browser_requested
         context.browser_available = browser_available
-        context.browser_foreground = params.get("planMode") is not True and (
+        context.browser_foreground = execution_turn and (
             authenticated_foreground or browser_requested or bool(browser_available and browser_parent_turn_id)
         )
         context.browser_open_decision = browser_open_decision
@@ -815,16 +816,24 @@ class DesktopComputerUseService:
 
     def application_allowed(self, action: dict[str, Any], app: str) -> bool:
         with self._lock:
-            key = (action.get("sessionId", ""), action.get("turnId") or action["actionId"], app.casefold())
+            config = self._ports.ensure_config()
+            mode = self._ports.normalize_execution_mode(config.execution_mode)
+            key = (action.get("sessionId", ""), action.get("turnId") or action["actionId"], app.casefold(), mode)
             if key in self._turn_apps:
                 return True
-            config = self._ports.ensure_config()
             scoped_unity = action.get("requiredUnityProcessId") and action.get("unityDesktopWithTaskApps") is not True
             granted_apps = action.get("taskApplicationAuthority") is True
-            if ((scoped_unity or granted_apps)
-                    and self._ports.normalize_execution_mode(config.execution_mode) == "roslyn_full_auto"):
+            if (scoped_unity or granted_apps) and mode == "roslyn_full_auto":
                 return True
             return any(path.casefold() == key[2] for path in config.computer_use_apps)
+
+    def permission_mode_changed(self) -> None:
+        with self._desktop_action_condition:
+            self._turn_apps.clear()
+            for prompt in self._app_prompts.values():
+                if not prompt.get("choice"):
+                    prompt["recheck"] = True
+            self._desktop_action_condition.notify_all()
 
     def pending_application(self, action_id: str) -> str | None:
         with self._lock:
@@ -840,6 +849,9 @@ class DesktopComputerUseService:
                 if app not in config.computer_use_apps:
                     config.computer_use_apps.append(app)
                     self._ports.save_config(config)
+            elif choice == "once":
+                config = self._ports.ensure_config()
+                self._app_prompts[action_id]["mode"] = self._ports.normalize_execution_mode(config.execution_mode)
             self._app_prompts[action_id]["choice"] = choice
             self._desktop_action_condition.notify_all()
 
@@ -873,13 +885,16 @@ class DesktopComputerUseService:
                 handoff(app, resume)
             with self._desktop_action_condition:
                 while self._app_prompts.get(action_id) is prompt and not prompt.get("choice") and not cancelled():
+                    if prompt.pop("recheck", False) and self.application_allowed(action, app):
+                        return
                     self._desktop_action_condition.wait(0.1)
                 if self._app_prompts.get(action_id) is not prompt or cancelled():
                     raise DesktopActionCancelled("User stopped Computer Use.")
                 if prompt["choice"] == "always":
                     return
                 if prompt["choice"] == "once":
-                    self._turn_apps.add((action.get("sessionId", ""), action.get("turnId") or action_id, app.casefold()))
+                    self._turn_apps.add((action.get("sessionId", ""), action.get("turnId") or action_id,
+                                         app.casefold(), prompt["mode"]))
                 else:
                     raise DesktopExecutorError("The user declined access to this application.", retryable=False)
         finally:

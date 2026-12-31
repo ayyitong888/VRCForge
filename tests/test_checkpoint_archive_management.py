@@ -43,7 +43,7 @@ def test_user_can_delete_last_two_archives_and_usage_refreshes(archive_gateway: 
     assert service.checkpoint_archive_usage()["archives"] == []
 
 
-def test_automatic_cleanup_keeps_legacy_recovery_references_until_closed(archive_gateway: AgentGateway) -> None:
+def test_cleanup_keeps_legacy_recovery_references_until_closed(archive_gateway: AgentGateway) -> None:
     service = archive_gateway.checkpoint_recovery
     main, previous_safety, current_safety, settled, *recent = make_archives(archive_gateway, 6, size=600_000)
     for index, path in enumerate([main, previous_safety, current_safety, settled, *recent]):
@@ -62,11 +62,12 @@ def test_automatic_cleanup_keeps_legacy_recovery_references_until_closed(archive
         "checkpointId": settled.stem,
     })
 
-    result = service.prune_checkpoint_archives(max_size_mb=1)
-    assert [entry["checkpointId"] for entry in result["deleted"]] == [path.stem for path in [settled, *recent]]
+    assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 0
+    result = service.delete_checkpoint_archives([p.stem for p in [main, previous_safety, current_safety, settled, *recent]])
+    assert {entry["checkpointId"] for entry in result["deleted"]} == {path.stem for path in [settled, *recent]}
     assert all(path.exists() for path in [main, previous_safety, current_safety])
     service._append_apply_recovery_entry({"id": "rec_superseded_fields", "status": "resolved"})
-    assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 2
+    assert service.delete_checkpoint_archives([main.stem, previous_safety.stem])["deletedCount"] == 2
     assert current_safety.exists()
 
 
@@ -85,19 +86,17 @@ def test_resumable_partial_retains_original_checkpoint_until_retry_settles(
     service._append_apply_recovery_entry({
         "id": "rec_other", "approvalId": "appr_plan", "checkpointId": unrelated.stem, "status": "done",
     })
-    service.prune_checkpoint_archives(max_size_mb=1)
+    assert service.delete_checkpoint_archives([original.stem])["deletedCount"] == 0
     assert original.exists()
 
     service._append_apply_recovery_entry({
         "id": "rec_retry", "approvalId": "appr_plan", "checkpointId": original.stem, "status": "applying",
     })
-    service.prune_checkpoint_archives(max_size_mb=1)
+    assert service.delete_checkpoint_archives([original.stem])["deletedCount"] == 0
     assert original.exists()
 
     service._append_apply_recovery_entry({"id": "rec_retry", "status": "done"})
-    # After settlement, a new archive competes for the same byte budget.
-    recent[-1].write_bytes(b"x" * 600_000)
-    assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 1
+    assert service.delete_checkpoint_archives([original.stem])["deletedCount"] == 1
     assert not original.exists()
 
 
@@ -176,7 +175,8 @@ def test_quota_endpoint_reports_when_protected_archives_alone_exceed_budget(
         assert summary["sizeBytes"] == 1_600_000
         assert summary["protectedSizeBytes"] == 1_200_000
         assert service.checkpoint_archive_usage()["protectedSizeBytes"] == summary["protectedSizeBytes"]
-        assert service.prune_checkpoint_archives()["deletedCount"] == 1
+        assert service.prune_checkpoint_archives()["deletedCount"] == 0
+        assert service.delete_checkpoint_archives([p.stem for p in [recovery, eligible, *recent]])["deletedCount"] == 1
         assert not eligible.exists() and all(path.exists() for path in [recovery, *recent])
         after = app.get("/api/app/checkpoint-archive-usage")
         assert after.status_code == 200
@@ -203,26 +203,26 @@ def test_usage_warns_only_for_actual_bytes_over_enabled_limit(
     assert usage["limitEnabled"] is (limit > 0)
 
 
-def test_auto_cleanup_prefers_newest_within_budget(archive_gateway: AgentGateway) -> None:
+def test_overage_preserves_all_published_archives(archive_gateway: AgentGateway) -> None:
     service = archive_gateway.checkpoint_recovery
     config = archive_gateway.external_config.ensure_config()
     config.checkpoint_archive_max_size_mb = 1
     archive_gateway.external_config.save_config(config)
     archives = make_archives(archive_gateway, 2, 700_000)
     pruned = service.prune_checkpoint_archives()
-    assert pruned["deletedCount"] == 1
-    assert not archives[0].exists() and archives[1].exists()
+    assert pruned["deletedCount"] == 0
+    assert all(path.exists() for path in archives)
     usage = service.checkpoint_archive_usage()
-    assert usage["overLimit"] is False
+    assert usage["overLimit"] and usage["overLimitBytes"] == 1_400_000 - 1_048_576
 
 
-def test_auto_cleanup_can_rotate_recent_completed_steps(archive_gateway: AgentGateway) -> None:
+def test_maintenance_preserves_recent_completed_steps(archive_gateway: AgentGateway) -> None:
     service = archive_gateway.checkpoint_recovery
     archives = make_archives(archive_gateway, 3, 700_000)
     result = service.prune_checkpoint_archives(max_size_mb=1)
-    assert result["deletedCount"] == 2
-    assert [path.exists() for path in archives] == [False, False, True]
-    assert result["remainingBytes"] == 700_000
+    assert result["deletedCount"] == 0
+    assert all(path.exists() for path in archives)
+    assert result["remainingBytes"] == 2_100_000
 
 
 def test_auto_cleanup_preserves_unregistered_zip_in_archive_directory(archive_gateway: AgentGateway) -> None:
@@ -230,21 +230,20 @@ def test_auto_cleanup_preserves_unregistered_zip_in_archive_directory(archive_ga
     unknown = known.with_name("ckpt_copy.zip")
     unknown.write_bytes(b"user copy" * 80_000)
     result = archive_gateway.checkpoint_recovery.prune_checkpoint_archives(max_size_mb=1)
-    assert result["deletedCount"] == 1
-    assert not known.exists()
+    assert result["deletedCount"] == 0
+    assert known.exists()
     assert unknown.read_bytes() == b"user copy" * 80_000
 
 
-def test_auto_cleanup_keeps_multiple_archives_when_they_fit(archive_gateway: AgentGateway) -> None:
+def test_maintenance_preserves_old_archives_even_when_over_budget(archive_gateway: AgentGateway) -> None:
     service = archive_gateway.checkpoint_recovery
     archives = make_archives(archive_gateway, 3, 400_000)
     for index, path in enumerate(archives):
         timestamp = time.time() - 901 - (len(archives) - index)
         os.utime(path, (timestamp, timestamp))
     result = service.prune_checkpoint_archives(max_size_mb=1)
-    assert result["deletedCount"] == 1
-    assert not archives[0].exists()
-    assert all(path.exists() for path in archives[1:])
+    assert result["deletedCount"] == 0 and result["overLimit"]
+    assert all(path.exists() for path in archives)
 
 
 def test_explicit_user_delete_can_remove_recent_completed_checkpoint(archive_gateway: AgentGateway) -> None:

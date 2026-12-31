@@ -474,6 +474,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                     project_storage_scope=self.checkpoint_recovery.project_storage_scope,
                 ),
                 audit_log_path=lambda: self.audit.path,
+                retire_external_confirmations=self._retire_external_mcp_confirmations_locked,
                 skills=ApprovalSkillsPort(write_lock=user_skill_lock),
                 shell_manual_approval_reason=lambda classification: self.shell.manual_approval_reason(classification),
                 shell_execute_payload=lambda params, **lifecycle: shell_tools.execute_approved_process(params, **lifecycle),
@@ -542,11 +543,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                     )
                 ),
                 default_workspace_root=desktop_shell.default_workspace_root,
-                checkpoint_paths=lambda: (
-                    self.checkpoint_recovery.checkpoint_store_dir,
-                    self.checkpoint_recovery.checkpoint_log_path,
-                    self.checkpoint_recovery.apply_recovery_log_path,
-                ),
+                checkpoint_paths=lambda: self.checkpoint_recovery.protected_storage_paths,
                 is_unity_project_root=is_unity_project_root,
                 error_factory=lambda detail, status: AgentGatewayError(detail, status_code=status),
                 invalidate_scan_results=self.tool_results.invalidate_scan_results,

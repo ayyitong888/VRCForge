@@ -34,6 +34,9 @@ _RECEIPT_ARGUMENTS = (
     "rendererPath", "gameObjectPath", "game_object_path",
     "objectPath", "targetPath", "outfitPath", "outfit_path", "animatorRootPath",
 )
+PROGRESS_MUTATIONS = frozenset({
+    "vrcforge_progress_replace", "vrcforge_progress_create", "vrcforge_progress_update", "vrcforge_progress_delete",
+})
 _WARDROBE_WRITES = frozenset({"vrcforge_create_wardrobe", "vrcforge_add_wardrobe_outfit", "vrcforge_manage_wardrobe"})
 _OUTFIT_WRITES = _WARDROBE_WRITES | {"vrcforge_add_outfit", "vrcforge_setup_outfit", "vrcforge_add_outfit_part"}
 _FACE_WRITES = frozenset({"vrcforge_run_face_tuning", "vrcforge_apply_tuning_preset"})

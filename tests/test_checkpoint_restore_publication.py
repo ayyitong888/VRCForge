@@ -117,7 +117,6 @@ def test_sweep_with_older_inventory_preserves_published_history_backup(tmp_path)
 @pytest.mark.parametrize("action", ["prune", "delete"])
 def test_release_preserves_blob_reused_by_new_history_backup(tmp_path, monkeypatch, action):
     maintenance = _gateway(tmp_path).checkpoint_recovery
-    monkeypatch.setattr(type(maintenance), "schedule_archive_prune", lambda self: None)
     gateway, cid, target, *_ = _pending(tmp_path)
     owner = gateway.checkpoint_recovery
     damaged = os.urandom(1_100_000)
@@ -138,9 +137,9 @@ def test_release_preserves_blob_reused_by_new_history_backup(tmp_path, monkeypat
 
     monkeypatch.setattr(snapshot_lifecycle, "archive_files", publish_after_inventory)
     if action == "prune":
-        receipt = maintenance.prune_checkpoint_archives(max_size_mb=1, headroom=True)
-    else:
-        receipt = maintenance.delete_checkpoint_archives([old["id"]])
+        pruned = maintenance.prune_checkpoint_archives(max_size_mb=1)
+        assert pruned["deletedCount"] == 0 and Path(old["archivePath"]).exists()
+    receipt = maintenance.delete_checkpoint_archives([old["id"]])
     assert old["id"] in {row["checkpointId"] for row in receipt["deleted"]}
     with SnapshotArchive(backup["archivePath"]) as archive:
         assert archive.read("Assets/target.asset") == damaged

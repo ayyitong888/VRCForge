@@ -151,12 +151,17 @@ foreach ($c in $ast.FindAll({param($a)
         continue
     }
     $rawWords = [string[]]@(foreach ($e in $c.CommandElements) { [string](ReadScalar $e) })
-    $commands.Add($rawWords)
     $words = New-Object System.Collections.Generic.List[string]
     for ($i = 0; $i -lt $c.CommandElements.Count; $i++) {
         $e = $c.CommandElements[$i]
         if ($i -gt 0 -and $e -is [Management.Automation.Language.ArrayLiteralAst]) {
             foreach ($el in $e.Elements) { $words.Add([string](ReadScalar $el)) }
+            if ($i -eq 1 -or $rawWords[$i - 1] -in '-Path','-LiteralPath') {
+                # Expose the whole target array to the path policy, not a comma-joined string.
+                $rawWords[$i] = [string](ReadScalar $e.Elements[0])
+                if ($i -eq 1) { $rawWords[$i] = '-Path:' + $rawWords[$i] }
+                $rawWords += @(for ($j = 1; $j -lt $e.Elements.Count; $j++) { '-Path:' + (ReadScalar $e.Elements[$j]) })
+            }
         } elseif ($i -gt 0 -and $e -is [Management.Automation.Language.CommandParameterAst]) {
             if ($null -eq $e.Argument) {
                 $words.Add("-" + $e.ParameterName)
@@ -170,6 +175,21 @@ foreach ($c in $ast.FindAll({param($a)
             $words.Add([string](ReadScalar $e))
         }
     }
+    # Get-Item and Get-ChildItem bind the source path implicitly to a downstream
+    # destructive cmdlet. Keep this distinct from piping file contents as data.
+    if ($c.Parent -is [Management.Automation.Language.PipelineAst] -and
+        $rawWords[0] -in 'Remove-Item','del','erase','rd','ri','rm','rmdir','Move-Item','move','mv','mi','Rename-Item','ren','rename','rni' -and
+        $rawWords -notcontains '-Path' -and $rawWords -notcontains '-LiteralPath') {
+        $first = $c.Parent.PipelineElements[0]
+        if ($first -is [Management.Automation.Language.CommandAst] -and
+            $first.GetCommandName() -in 'Get-Item','gi','Get-ChildItem','gci','dir','ls') {
+            $source = $first.CommandElements | Select-Object -Skip 1 | Where-Object {
+                $_ -isnot [Management.Automation.Language.CommandParameterAst]
+            } | Select-Object -First 1
+            if ($source) { $rawWords = @($rawWords[0], '-LiteralPath', (ReadScalar $source)) + @($rawWords | Select-Object -Skip 1) }
+        }
+    }
+    $commands.Add($rawWords)
     $expandedCommands.Add($words.ToArray())
 }
 function LiteralCopyPaths($item) {

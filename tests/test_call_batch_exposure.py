@@ -118,7 +118,7 @@ def test_batch_accepts_observation_after_write_but_no_later_implicit_write():
     ]})
     with pytest.raises(BatchError, match="transaction_unavailable"):
         parse_batch(raw, [t for t in tools if t.runtime_name != NAME], catalog)
-    steps, _ = parse_batch(raw, tools, catalog)
+    steps, _, _ = parse_batch(raw, tools, catalog)
     assert [step.target.write for step in steps] == [True, False]
     data = json.loads(raw)
     data["steps"].append({**data["steps"][0], "id": "other"})

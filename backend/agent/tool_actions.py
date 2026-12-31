@@ -3,15 +3,15 @@ from __future__ import annotations
 
 import json
 
+from backend.agent import todo_gate_hooks
 from backend.agent.child_results import PENDING_READ
-from backend.approval.review import AssignmentReview
 from backend.diagnostics.dispatch_timing import tool_interval
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.tools.contracts import AgentTool, resolve_catalog_tool
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL
 from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from pathlib import Path
 from typing import Any, Mapping
@@ -42,6 +42,23 @@ GENERAL_READ_TOOLS = frozenset(
         "vrcforge_search_text",
     }
 )
+
+
+def starts_task_action(name, arguments, tool, desktop):
+    """Use the runtime effect, including mixed read/input tools and durable session edits."""
+    if name == "vrcforge_agent_desktop_action":
+        return desktop.desktop_action_is_interactive(ensure_dict(arguments.get("params")))
+    if name == "vrcforge_browser":
+        return arguments.get("operation") == "click"
+    if name in todo_gate_hooks.PROGRESS_MUTATIONS or name in SUB_AGENT_TASK_TOOLS:
+        return True
+    if name in {"vrcforge_create_goal", "vrcforge_update_goal"}:
+        return True
+    if tool is None:
+        return False
+    return tool.effective_effect is ToolEffect.WRITE or (
+        name in CONVERSATION_TOOL_NAMES and tool.effective_effect is ToolEffect.SESSION
+    )
 
 
 def bind_action_arguments(action_kind: str, planned_tool: str, arguments: dict[str, Any], *, project_root, is_child, write_input_schema) -> dict[str, Any]:
@@ -262,7 +279,6 @@ class TurnToolDispatch:
     project_context_active: bool
     agent_name: str
     goal_delivery_id: str
-    assignment_review: AssignmentReview = field(default_factory=AssignmentReview, compare=False)
 
     def bind_call_trace(self, native_turn, task_loop, finished_native_calls, tool_for_name, audit, append_timeline_event):
         """Keep undelivered proposals distinct from calls dispatched to a handler."""
@@ -340,7 +356,6 @@ class TurnToolDispatch:
                 requested_arguments={"command": command, **shell_step_params},
             ),
             unity_project_access=unity_shell_access,
-            assignment_review=self.assignment_review,
             bound_project_root=bound_shell_project or None,
             poll_on_yield=shell_poll_allowed(),
         )
@@ -410,7 +425,6 @@ class TurnToolDispatch:
                 step_tool,
                 action_arguments,
                 self.agent_name,
-                assignment_review=self.assignment_review,
                 goal_delivery_id=self.goal_delivery_id,
                 task_context={
                     **action_approval_seed(requested_tool=step_tool, requested_arguments=action_arguments,

@@ -423,12 +423,12 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "vrcforge_build_and_upload_avatar": {
         "title": "Build And Upload Avatar",
-        "permissionMode": "manual_confirmation_required",
+        "permissionMode": "approval_required",
         "inputs": ["Readiness-bound avatar/account/platform identity, create/update mode, explicit private/public metadata, style IDs and names, content warnings, tags, thumbnail mode/hash, and readiness digest."],
         "outputs": ["Job identity, exact build/upload phase events, SDK errors, Console delta, bundle facts, remote metadata before/requested/after, and per-surface commit state."],
         "sideEffects": "may create or update a remote VRChat avatar record, visibility, metadata, thumbnail, and bundle; never retries or rolls back remotely",
-        "backupRestore": "local checkpoint cannot undo remote changes; every call requires one exact manual confirmation",
-        "tags": ["avatar", "upload", "publish", "remote-write", "manual-confirmation"],
+        "backupRestore": "a local checkpoint cannot undo remote changes. Require an explicit upload request and specified visibility. Manual confirmation applies outside Full Permission.",
+        "tags": ["avatar", "upload", "publish", "remote-write"],
     },
     "vrcforge_get_avatar_upload_status": {
         "title": "Avatar Upload Status",
@@ -774,7 +774,7 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
         "title": "Checkpoint Restore",
         "inputs": ["Checkpoint id."],
         "outputs": ["Restore result, cleaned files, and checkpoint metadata."],
-        "sideEffects": "restores Assets/Packages/ProjectSettings from a pre-write git checkpoint after approval",
+        "sideEffects": "restores the requested files from the selected checkpoint under the active permission mode",
         "tags": ["checkpoint", "restore", "write"],
     },
     "vrcforge_resolve_interrupted_apply_recovery": {

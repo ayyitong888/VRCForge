@@ -22,6 +22,24 @@ def intent_path(owner):
     return owner.checkpoint_log_path.with_name("checkpoint-relocation.json")
 
 
+def storage_roots(owner):
+    """Both halves of a pending move belong to the same recovery store."""
+    live = owner.checkpoint_store_dir
+    marker = intent_path(owner)
+    try:
+        if marker.is_file() and not _path_is_link_like(marker):
+            owner._ports.ensure_config()
+            live = owner.checkpoint_store_dir
+            intent = json.loads(marker.read_text(encoding="utf-8"))
+            old, new = Path(intent["fromDir"]), Path(intent["toDir"])
+            if live.resolve() in (old, new):
+                return old, new
+    except (OSError, ValueError, KeyError, TypeError):
+        # Reconciliation owns damaged intents. Never lose protection on the live store.
+        pass
+    return (live,)
+
+
 def _stop(owner):
     if owner._archive_prune_closed and current_thread() is owner._archive_prune_timer:
         raise InterruptedError("Archive maintenance stopped.")
@@ -187,8 +205,6 @@ def reconcile(owner, verified=None):
             removed += name.endswith(".zip")
     marker.unlink()
     fsync_directory_best_effort(marker.parent)
-    owner._archive_prune_baselines = None
-    owner._archive_prune_store_dir = ""
     return removed
 
 

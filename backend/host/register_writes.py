@@ -274,7 +274,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_restore_unity_core",
-        "When to use: only after explicit user approval, restore one exact retained VRCForge Core backup whose backup and currently installed tree still match the install receipt. When NOT to use: do not use automatically after an unrelated failure, for avatar assets, for a different project, or when either tree changed after the receipt. Negative example: do not restore an older Core merely because Unity is still compiling. A failed copy compensates only this tool's own partial file transaction and never invokes a user checkpoint restore.",
+        "When to use: under the current permission mode, restore one explicitly requested and retained VRCForge Core backup whose backup and currently installed tree still match the install receipt. When NOT to use: do not use automatically after an unrelated failure, for avatar assets, for a different project, or when either tree changed after the receipt. Negative example: do not restore an older Core merely because Unity is still compiling. A failed copy compensates only this tool's own partial file transaction and never invokes a user checkpoint restore.",
         "high",
         core_install.restore_unity_core_sync,
         pre_write_checkpoint_required=False,
@@ -310,14 +310,14 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_rollback_project_lifecycle",
-        "when-to-use: after explicit user confirmation, rollback one receipt-bound VRCForge project creation or registration whose exact identity is unchanged. when-NOT-to-use: do not use it as automatic failure recovery, for an unrelated project, or when the user has not approved rollback. Negative example: do not call it merely because a later package import failed. Created projects are moved to a visible sibling recovery directory and are never silently deleted.",
+        "when-to-use: on an explicit user request, roll back one receipt-bound VRCForge project creation or registration whose exact identity is unchanged. when-NOT-to-use: do not use it as automatic failure recovery, for an unrelated project, or when the user has not approved rollback. Negative example: do not call it merely because a later package import failed. Created projects are moved to a visible sibling recovery directory and are never silently deleted.",
         "high",
         workspace_projects.rollback_project_lifecycle_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_rollback_project_catalog_registration",
-        "when-to-use: only after explicit user confirmation, restore one exact manager catalogue snapshot from a receipt when that catalogue has not changed since registration. when-NOT-to-use: do not use it automatically after another failure, for a different project or catalogue, or after later catalogue edits. Negative example: do not remove a project from VCC merely because Unity compilation failed.",
+        "when-to-use: on an explicit user request, restore one exact manager catalogue snapshot from a receipt when that catalogue has not changed since registration. when-NOT-to-use: do not use it automatically after another failure, for a different project or catalogue, or after later catalogue edits. Negative example: do not remove a project from VCC merely because Unity compilation failed.",
         "high",
         workspace_projects.rollback_project_catalog_registration_sync,
         pre_write_checkpoint_required=False,
@@ -346,7 +346,7 @@ def register_writes(
     register_write_handler("vrcforge_uninstall_skill_package", "Uninstall an installed .vsk skill package and optionally remove its projected user skill.", "medium", skill_packages.controller.uninstall)
     register_write_handler(
         "vrcforge_repair_project_chat_store",
-        "Repair a digest-bound project chat transcript store after explicit approval.",
+        "When to use: repair a digest-bound project chat transcript store under the current permission mode. When NOT to use: do not repair a healthy store or infer consent from an inspection.",
         "medium",
         session_repair.repair_project_chat_store_sync,
         external_mcp_capability="digest_bound_chat_store_repair_v1",
@@ -358,9 +358,9 @@ def register_writes(
         doctor_safe_fix_for_agent_sync,
         pre_write_checkpoint_required=False,
     )
-    registry.register_tool("vrcforge_request_apply", "Request user approval for a write operation.", "supervised-write", approvals.create_apply_request, write=True)
+    registry.register_tool("vrcforge_request_apply", "When to use: submit a requested write under the current permission mode. When NOT to use: do not submit an old proposal just because it appears in history.", "supervised-write", approvals.create_apply_request, write=True)
     registry.register_tool("vrcforge_apply_approved", "Apply a previously approved write operation.", "supervised-write", approvals.apply_approved, write=True)
-    registry.register_tool("vrcforge_restore_last_backup", "Request approval to restore the last face or shader backup.", "supervised-write", partial(approvals_application.request_agent_restore_last_backup, create_apply_request=approvals.create_apply_request), write=True)
+    registry.register_tool("vrcforge_restore_last_backup", "When to use: restore the requested face or shader backup under the current permission mode. When NOT to use: do not choose a backup unrelated to the current request.", "supervised-write", partial(approvals_application.request_agent_restore_last_backup, create_apply_request=approvals.create_apply_request), write=True)
     register_write_handler(
         "vrcforge_create_safe_backup",
         "When to use: create a new project-owned backup directory and manifest from exact source assets and saved scene files. Sources are read without saving unsaved editor state. When NOT to use: do not treat this disk snapshot as a backup of unsaved memory or overwrite an existing backup. Negative example: do not invoke backup as a Save All operation.",
@@ -498,7 +498,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_build_and_upload_avatar",
-        "When to use: after exact readiness and an explicit visibility-aware confirmation, build and upload one exact avatar through the public VRChat SDK, then poll vrcforge_get_avatar_upload_status. When NOT to use: do not auto-retry, silently fall back between public/private, run private SDK-panel Auto Fix, upload an ambiguous avatar, or claim local checkpoints can undo remote changes. Negative example: do not call it for local Build & Test.",
+        "When to use: after exact readiness and an explicit user request with visibility specified, build and upload one exact avatar through the public VRChat SDK, then poll vrcforge_get_avatar_upload_status. When NOT to use: do not auto-retry, silently fall back between public/private, run private SDK-panel Auto Fix, upload an ambiguous avatar, or claim local checkpoints can undo remote changes. Negative example: do not call it for local Build & Test.",
         "critical",
         unity_job_status.AsyncJobWriter(
             unity_build.build_and_upload_avatar_sync,

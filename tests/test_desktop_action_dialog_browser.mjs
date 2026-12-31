@@ -64,7 +64,16 @@ try {
       assert.equal(await dialog.getByRole("textbox").inputValue(),"Face A");
       await dialog.getByRole("textbox").fill("Face B");
     }
-    await dialog.getByRole("button").last().click();
+    if (command.endsWith("_adjustment_checkpoint")) {
+      await dialog.getByRole("button").last().evaluate(button => {
+        button.click();
+        button.form.requestSubmit();
+      });
+      assert.equal(await page.evaluate(c => window.calls.filter(x=>x.command===c).length, command), 0);
+      assert.equal(await dialog.isVisible(), true);
+    }
+    if (command === "update_adjustment_checkpoint") await dialog.getByRole("textbox").press("Enter");
+    else await dialog.getByRole("button").last().click();
     const calls = await page.evaluate(c => window.calls.filter(x=>x.command===c),command);
     assert.equal(calls.length,1,command);
     if (command === "update_adjustment_checkpoint") assert.equal(calls[0].request.body.label,"Face B");

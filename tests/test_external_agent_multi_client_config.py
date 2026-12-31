@@ -12,6 +12,7 @@ import connector_action_status
 import vrcforge_runtime_paths as runtime_paths
 from backend.application.external_agent import ExternalAgentConnections
 from backend.external.connectors import ExternalConnectors
+from backend.transport.auth import DashboardAuth
 from backend.transport.http.connectors import build_app_connectors_router
 from connector_action_status import ConnectorActionStatusStore
 
@@ -54,7 +55,7 @@ def controller(tmp_path: Path, monkeypatch):
     })
 
     transport = FastAPI()
-    transport.include_router(build_app_connectors_router(connections))
+    transport.include_router(build_app_connectors_router(connections, DashboardAuth("", False)))
     with TestClient(transport) as client:
         def action(name, verb="install", path=None, selected_project=None):
             response = client.post(f"/api/app/external-agent/connectors/{verb}", json={

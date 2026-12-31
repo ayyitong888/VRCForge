@@ -10,7 +10,7 @@ from tests.test_batch_writes import group, transaction_service
 from unity_mcp_core_client import UnityMcpCoreClient
 
 
-def _lost(group, monkeypatch):
+def _lost(group, monkeypatch, mode="roslyn_full_auto"):
     monkeypatch.setattr(UnityMcpCoreClient, "core_info", lambda self: {
         "projectPath": str(group["project"]), "projectId": "project", "instanceId": "first",
     })
@@ -22,7 +22,12 @@ def _lost(group, monkeypatch):
         group["apply"].append(plan)
         raise ConnectionError("lost response")
     monkeypatch.setattr(scene_authoring, "_invoke", disconnect)
-    result = group["run"]()
+    result = group["run"](mode)
+    if mode == "approval":
+        owner = group["owner"]
+        assert result["status"] == "awaiting_approval" and not seen
+        assert owner.approve(result["approvalId"])["ok"]
+        result = owner.apply_approved({"approval_id": result["approvalId"]})
     assert result["status"] in {"unknown", "partial"}
     active, = group["owner"]._ports.checkpoint.active_apply_recoveries()
     return active, seen[0]
@@ -100,9 +105,11 @@ def test_legacy_preview_cannot_start_a_write_group(group, monkeypatch):
     assert not group["apply"] and not group["checkpoint"]
 
 
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
 @pytest.mark.parametrize("mismatch", [None, "file", "step", "missing", "unknown"])
-def test_late_receipt_binds_original_id_and_post_state_without_replay(group, monkeypatch, mismatch):
-    active, core_id = _lost(group, monkeypatch)
+def test_late_receipt_binds_original_id_and_post_state_without_replay(group, monkeypatch, mismatch, mode):
+    active, core_id = _lost(group, monkeypatch, mode)
+    assert len(group["review"]) == int(mode == "auto")
     owner = group["owner"]
     scope = group["apply"][0]["scope"]
     for name in scope["absent"]:
@@ -127,7 +134,8 @@ def test_late_receipt_binds_original_id_and_post_state_without_replay(group, mon
     monkeypatch.setattr(UnityMcpCoreClient, "recover_write_operation", read)
     checked = owner.recheck_apply_recovery(active["id"], lambda _: pytest.fail("generic probe"))
     assert checked["settled"] is (mismatch is None), checked["recheck"]
-    assert len(group["apply"]) == len(group["review"]) == len(group["checkpoint"]) == 1
+    assert len(group["apply"]) == len(group["checkpoint"]) == 1
+    assert len(group["review"]) == int(mode == "auto")
     if mismatch is None:
         assert checked["recovery"]["status"] == "done"
         assert checked["recovery"]["checkpoint"]["createdAssetPostState"] == receipt["persistedFiles"]
@@ -167,9 +175,20 @@ def test_public_card_has_read_sources_without_payloads(group):
     assert display_approval(record)["preview"]["writeGroup"]["reads"] == [source]
 
 
+def _undo_group(gateway, checkpoint_id, mode):
+    from tests.test_checkpoint_restore_resume import _apply, _request, _restore_request
+
+    gateway.approval_transactions.update_permission_state(mode, acknowledge_roslyn_risk=True)
+    if mode != "roslyn_full_auto":
+        return _apply(gateway, _request(gateway, checkpoint_id))
+    receipt = _restore_request(gateway, checkpoint_id)
+    assert receipt["autoApproved"] and not receipt["approval"].get("requiresExplicitApproval")
+    return receipt
+
+
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
 @pytest.mark.parametrize("drift", [False, True])
-def test_completed_group_undo_needs_independent_readback_even_without_active_entry(group, monkeypatch, drift):
-    from tests.test_checkpoint_restore_resume import _apply, _request
+def test_completed_group_undo_needs_independent_readback_even_without_active_entry(group, monkeypatch, drift, mode):
     monkeypatch.setattr(processes, "project_editor_state", lambda path: "running")
     gateway = group["gateway"]
     service = gateway.checkpoint_recovery
@@ -192,7 +211,7 @@ def test_completed_group_undo_needs_independent_readback_even_without_active_ent
     monkeypatch.setattr(transaction.asset_previews, "_invoke_authoritative_unity_preview", recheck)
     service.checkpoint_restore_prepare_handler = lambda *args, **kwargs: {"ok": True, "saved": False}
     service.checkpoint_restore_handler = lambda *args, **kwargs: {"ok": True}
-    receipt = _apply(gateway, _request(gateway, checkpoint_id))
+    receipt = _undo_group(gateway, checkpoint_id, mode)
     payload = receipt["result"]
     assert all(not (group["project"] / name).exists() for name in checkpoint["archiveAbsentFiles"])
     assert payload["recoveryVerified"] is not drift
@@ -218,9 +237,9 @@ def test_restore_cannot_overtake_disconnected_execution(group, monkeypatch):
                                 "restoreResume": {"safetyCheckpointId": "safety"}}, group["context"]) == (None, None)
 
 
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
 @pytest.mark.parametrize("fault", [None, "legacy", "reference", "packages", "meta", "reload"])
-def test_separate_approved_scene_reload_needs_stable_identity(group, monkeypatch, fault):
-    from tests.test_checkpoint_restore_resume import _apply, _request
+def test_separate_approved_scene_reload_needs_stable_identity(group, monkeypatch, fault, mode):
     monkeypatch.setattr(processes, "project_editor_state", lambda path: "running")
     owner, gateway, project = group["owner"], group["gateway"], group["project"]
     service = gateway.checkpoint_recovery
@@ -270,7 +289,7 @@ def test_separate_approved_scene_reload_needs_stable_identity(group, monkeypatch
     result = group["run"]()
     assert result["status"] == "done", result.get("error")
     cid = result["approval"]["checkpoint"]["id"]
-    receipt = _apply(gateway, _request(gateway, cid))
+    receipt = _undo_group(gateway, cid, mode)
     assert (project / scene).read_text() == "original"
     payload = receipt["result"]
     assert (receipt["status"] == "done") is (fault is None), payload.get("transactionReadback")

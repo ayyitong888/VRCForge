@@ -6,7 +6,6 @@ import pytest
 
 from agent_shell_service import AgentShellError
 from agent_unity_path_guard import UnityPathGuard
-from backend.approval.review import ShellAutoReview
 from backend.host.gateway import AgentGateway
 from tests.test_agent_shell_service import service
 
@@ -64,14 +63,13 @@ def contents(root):
 
 @pytest.mark.parametrize("names,prefix", [(("one",), ""), (("one", "two"), ""),
                                           (("one", "two"), "$ErrorActionPreference='Stop'\n")])
-def test_copy_review_execution_and_hard_restore(gateway, layout, names, prefix):
+def test_full_permission_copy_without_review_and_hard_restore(gateway, layout, names, prefix):
     current, other, _ = layout
     before, source = contents(current), contents(other)
     commands = [f'Copy-Item -Recurse -Destination Packages/{name} "{other / "Packages" / name}"'
                 for name in names]
     params = {"command": prefix + "; ".join(commands), "cwd": str(current), "workspace_root": str(current)}
-    reviewed = []
-    gateway.shell.bind_auto_reviewer(lambda evidence: reviewed.append(evidence) or ShellAutoReview("allow"))
+    gateway.shell.bind_auto_reviewer(lambda _: pytest.fail("Full permission must never request a review"))
     task = {"sessionId": "chat", "projectRoot": str(current), "taskId": "install",
             "currentWriteRequest": {"inputId": "request", "text": "Install dependencies",
                                     "assignmentObjective": "Install dependencies", "assignmentTaskId": "install",
@@ -81,7 +79,7 @@ def test_copy_review_execution_and_hard_restore(gateway, layout, names, prefix):
     assert policy["risk"] == "high" and not policy["readOnly"] and policy["requiresApproval"], policy
     assert policy["projectRoot"] == str(current) and policy["protectionScope"] == "unity_project"
     result = gateway.shell.execute(params, bound_project_root=current, task_context=task)
-    assert result["status"] == "done" and reviewed[0]["protectedProject"] == str(current), result
+    assert result["status"] == "done" and result["classification"]["projectRoot"] == str(current), result
     for name in names:
         assert (current / "Packages" / name / "package.json").read_text() == name
     assert contents(other) == source
@@ -192,6 +190,14 @@ def test_bound_destination_still_protects_checkpoint_storage(gateway, layout):
     command = f'cpi -Destination archives/new -Recurse "{other / "Packages/one"}"'
     result = gateway.shell.classify({"command": command, "cwd": str(current)}, bound_project_root=current)
     assert result["risk"] == "reject" and result["decision"]["rule"] == "shell_checkpoint_storage"
+    evidence = current / "Library/VRCForge/CheckpointEvidence"
+    evidence.mkdir(parents=True)
+    for command in ("Remove-Item -Recurse Library/VRCForge", "Set-Content Library/VRCForge/CheckpointEvidence/a.json wrong"):
+        result = gateway.shell.classify({"command": command, "cwd": str(current)}, bound_project_root=current)
+        assert result["decision"]["rule"] == "shell_checkpoint_storage"
+    ordinary = gateway.shell.classify({"command": "Set-Content Assets/ordinary.txt ok", "cwd": str(current)},
+                                      bound_project_root=current)
+    assert ordinary["risk"] != "reject"
 
 
 def test_unproved_or_external_writes_rejected(policy, layout):

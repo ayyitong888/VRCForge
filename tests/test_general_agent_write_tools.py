@@ -23,6 +23,66 @@ def test_existing_file_mutations_require_manual_approval_in_auto_mode(tool_name:
     assert general_write_manual_approval_reason(tool_name, {})
 
 
+def test_registered_file_writes_leave_recovery_assets_to_the_user(tmp_path: Path) -> None:
+    from backend.host.gateway import AgentGateway
+    from backend.tools.contracts import AgentGatewayError
+    from backend.tools.general import register_general_tools
+
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    owner, tx = gateway.checkpoint_recovery, gateway.approval_transactions
+    register_general_tools(gateway.register_tool, tx.register_write_handler,
+                           checkpoint_paths=lambda: owner.protected_storage_paths)
+    config = gateway.external_config.ensure_config()
+    config.checkpoint_archive_dir = str(tmp_path / "recovery" / "store")
+    config.roslyn_risk_acknowledged = True
+    archive = Path(config.checkpoint_archive_dir) / "snapshot"
+    archive.parent.mkdir(parents=True)
+    archive.write_text("keep")
+    note = tmp_path / "another" / "ordinary.txt"
+    note.parent.mkdir()
+    note.write_text("ordinary")
+    project = tmp_path / "project"
+    for name in ("Assets", "Packages", "ProjectSettings"):
+        (project / name).mkdir(parents=True)
+    witness = project / "Library/VRCForge/CheckpointEvidence/saved.json"
+    witness.parent.mkdir(parents=True)
+    witness.write_text("keep")
+    try:
+        for mode in ("approval", "auto", "roslyn_full_auto"):
+            config.execution_mode = mode
+            gateway.external_config.save_config(config)
+            for tool, arguments in (
+                ("write_file", {"path": str(archive), "content": "wrong", "overwrite": True}),
+                ("edit_file", {"path": str(owner.adjustment_checkpoint_log_path), "content": "wrong"}),
+                ("delete_path", {"path": str(archive)}),
+                ("delete_path", {"path": str(witness)}),
+                ("move_path", {"source": str(archive.parent.parent), "destination": str(tmp_path / "gone")}),
+                ("move_path", {"source": str(note), "destination": str(archive), "overwrite": True}),
+                ("apply_patch", {"path": str(owner.checkpoint_log_path), "patch": "unused"}),
+            ):
+                with pytest.raises(AgentGatewayError, match="blocked by policy") as denied:
+                    tx.create_apply_request({"target_tool": f"vrcforge_{tool}", "arguments": arguments}, internal_runtime=True)
+                assert denied.value.status_code == 403
+        assert archive.read_text() == witness.read_text() == "keep" and note.read_text() == "ordinary"
+        assert not tx._ports.state.approvals
+
+        # An approval created before the user moved the archive cannot overwrite its new contents.
+        config.execution_mode = "approval"
+        gateway.external_config.save_config(config)
+        pending = tx.create_apply_request({"target_tool": "vrcforge_write_file", "arguments": {
+            "path": str(note), "content": "wrong", "overwrite": True,
+        }}, internal_runtime=True)
+        config.checkpoint_archive_dir = str(note.parent)
+        gateway.external_config.save_config(config)
+        approval_id = pending["approval"]["id"]
+        assert tx.approve(approval_id)["ok"]
+        receipt = tx.apply_approved({"approval_id": approval_id})
+        assert receipt["status"] == "not_executed" and "blocked by policy" in receipt["error"]
+        assert note.read_text() == "ordinary"
+    finally:
+        gateway.shell.shutdown()
+
+
 def test_only_in_project_new_file_creation_is_eligible_for_independent_auto_review(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()

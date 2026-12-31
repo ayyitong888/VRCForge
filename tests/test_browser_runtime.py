@@ -48,7 +48,7 @@ def test_background_context_does_not_inherit_foreground_full_permission(tmp_path
 @pytest.mark.skipif(os.name != "nt", reason="Windows Edge/Chrome acceptance")
 @pytest.mark.parametrize("decision", ["manual", "age", "natural_age", "ordinary_navigation", "approved_open_navigation",
                                      "sensitive_link", "approve", "deny", "deny_open", "stop_open", "full", "full_zh",
-                                     "full_sensitive"])
+                                     "full_sensitive", "full_button", "full_form", "full_challenge"])
 def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, decision):
     acknowledged = Event()
     rendered = Event()
@@ -56,7 +56,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
     completed = Event()
     unexpected_logout = Event()
     continuations = []
-    full_permission = decision in ("full", "full_zh", "full_sensitive")
+    full_permission = decision in ("full", "full_zh", "full_sensitive", "full_button", "full_form", "full_challenge")
     link_page = full_permission or decision in ("ordinary_navigation", "approved_open_navigation", "sensitive_link")
 
     class Page(BaseHTTPRequestHandler):
@@ -74,7 +74,11 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 }, 50);</script>"""
                 if link_page:
                     body = b"""<!doctype html><main><h1>Project manual</h1><a href='/guide'>Read the installation guide</a>
-                    <a href='/logout'>Sign out</a><a href='/package.zip' download>Export file</a></main>"""
+                    <a href='/logout'>Sign out</a><a href='/package.zip' download>Export file</a>
+                    <button onclick="this.outerHTML='<p>Readback token lavender-934</p>'">Expand instructions</button>
+                    <form action='/logout'><button>Continue</button></form>
+                    <section role='dialog'><h2>Are you 21 or older?</h2><button onclick="location='/logout'">Proceed</button></section>
+                    </main>"""
                 elif decision != "manual":
                     gate = "Are you 18 or older?" if decision in ("age", "natural_age") else "Cookie settings"
                     label = "Yes" if decision in ("age", "natural_age") else "Accept all cookies"
@@ -158,6 +162,12 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 link = re.search(r"\[link (b[^\]]+)\] " + label, receipt)[1]
                 return call("read", "browser", {"operation": "click", "target": link})
 
+            def choose_button(request):
+                receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == "open")
+                label = {"full_form": "Continue", "full_challenge": "Proceed"}.get(decision, "Expand instructions")
+                ref = re.search(r"\[button (b[^\]]+)\] " + label, receipt)[1]
+                return call("read", "browser", {"operation": "click", "target": ref})
+
             def repeat_exact_click(request):
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == "click")
                 if decision in ("approve", "natural_age"):
@@ -190,6 +200,9 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 "full": [follow_ordinary_link],
                 "full_zh": [follow_ordinary_link],
                 "full_sensitive": [follow_ordinary_link],
+                "full_button": [choose_button],
+                "full_form": [choose_button],
+                "full_challenge": [choose_button],
             }
             unscoped_open = decision in ("deny_open", "stop_open", "approved_open_navigation")
 
@@ -228,7 +241,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 "session_id": "browser-session", "clientTurnId": "browser-turn",
             })
             initial = asyncio.run(turn_routes.app_agent_runtime_message(request))
-            if decision == "full_sensitive":
+            if decision in ("full_sensitive", "full_form", "full_challenge"):
                 question, = gateway.questions.list(session_id="browser-session")["questions"]
                 assert visited.is_set() and not unexpected_logout.is_set()
                 assert question["header"] == "Confirm a browser click"

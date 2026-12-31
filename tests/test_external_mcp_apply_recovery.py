@@ -8,6 +8,8 @@ import pytest
 from backend.tools.contracts import AgentGatewayError
 import approved_unity_execution
 from backend.host.gateway import AgentGateway
+from tests.external_mcp_approval_support import review_external_proposal
+from tests.test_transaction_interruption import group, interrupted, recheck, transaction_service
 
 
 def _gateway(tmp_path: Path) -> AgentGateway:
@@ -319,6 +321,47 @@ def test_external_recovery_tool_remains_exempt(monkeypatch, tmp_path: Path) -> N
     )
     name = "vrcforge_restore_checkpoint"
     _register(service, name, checkpoint=False)
-    prepared = _prepared(service, name, project)
+    prepared = _prepared(service, name, project, checkpointId="prior-checkpoint")
     monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args, recovery=None: _receipt())
-    assert service.execute_prepared_external_mcp_write(prepared)["status"] == "done"
+    with pytest.raises(AgentGatewayError, match="App decision"):
+        service.execute_prepared_external_mcp_write(prepared)
+    proposal = gateway._propose_external_mcp_write(prepared)
+    confirmation = review_external_proposal(gateway, proposal)
+    applied = gateway._confirm_external_mcp_write(name, confirmation, agent_name="mcp-agent")
+    assert applied["status"] == "done" and applied["operationId"] == proposal["operationId"]
+
+
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_external_history_restore_keeps_authority_in_the_project_queue(interrupted, group, mode):
+    from backend.host.register_controls import register_checkpoint_writes
+
+    service, incident, state = interrupted
+    gateway, project = group["gateway"], group["project"]
+    register_checkpoint_writes(service.register_write_handler, service, gateway.checkpoint_recovery)
+    with gateway.external_config.edit_config() as config:
+        config.execution_mode = mode
+        config.enabled = True
+    state.update(offline=True, occupancy="absent")
+    paths = [project / name for name in incident["transactionOperation"]["scope"]["absent"]]
+    for path in paths:
+        path.write_bytes(b"incomplete")
+
+    def restore():
+        name = "vrcforge_restore_checkpoint"
+        args = {"checkpointId": incident["checkpointId"], "restoreMode": "history", "preview": False}
+        call = gateway.external_tools.call_external_mcp_tool
+        result = call(name, args)
+        if mode != "roslyn_full_auto":
+            result = call(name, {**args, "confirmation": review_external_proposal(gateway, result)})
+        return result
+
+    blocked = restore()
+    assert blocked["status"] == "not_executed" and incident["id"] in blocked["error"]
+    assert all(path.read_bytes() == b"incomplete" for path in paths)
+    assert recheck(service, incident)["recheck"]["status"] == "interrupted_unknown"
+    result = restore()
+    assert result["status"] == "pending" and result["result"]["diskVerified"]
+    assert not any(path.exists() for path in paths)
+    [active] = service._ports.checkpoint.active_apply_recoveries()
+    assert active["id"] == incident["id"] and active["transactionOperation"]["restoreReadbackPending"]
+    assert active["transactionOperation"]["offlineRestore"]["approvalId"] == result["operationId"]

@@ -24,9 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
 from backend.approval.audit import apply_run_fields, iter_applied_events
 from backend.tools.mcp_client.runtime import McpAgentTools
-from backend.approval.review import (
-    AssignmentReview, WriteReview, WriteReviewer, corrective_feedback, observed_assignment_target, project_review, review_decision,
-)
+from backend.approval.review import WriteReview, WriteReviewer, review_decision
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.approval.write_jobs import WriteJobCheckpoints
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
@@ -225,63 +223,6 @@ def _checkpoint_archive_files_for_write(target_tool: str, arguments: Mapping[str
         return []
     valid = [path for path in paths if checkpoint_file_path(path)]
     return sorted(valid) if len(valid) == len(paths) else []
-
-
-def feedback_write_target(task, tool, arguments):
-    """Only reuse a correction on the same requested and prepared resources."""
-    if not corrective_feedback(task) or not AssignmentReview.active_scope(task):
-        return ()
-    request = task.get("requestedArguments") or {}
-    if tool == "vrcforge_write_animation_curve":
-        from backend.unity.animation import curve_edit_target
-        target = curve_edit_target(request)
-        clips = arguments.get("previewClips") or ()
-        if not target or not clips or not all(row.get("exists") for row in clips):
-            return ()
-        identities = tuple(sorted((row["clipPath"], row["assetGuid"]) for row in clips))
-        execution = json.dumps(arguments.get("executionTarget"), sort_keys=True)
-        return (tool, execution, identities, target) if target == curve_edit_target(arguments) else ()
-    target = action_target(request)
-    if (not target.keys() - {"projectRoot", "projectPath"} or target != action_target(arguments)
-            or any(isinstance(v, (dict, list)) for v in (*request.values(), *arguments.values()))):
-        return ()
-    # Path alone cannot distinguish FX states, components or property selectors.
-    return (tool, json.dumps((request, arguments), sort_keys=True))
-
-
-def _assigned_asset_edit(task, arguments):
-    """A custom answer cannot grant a new operation or extend the task to another asset."""
-    current = task.get("currentWriteRequest") or {}
-    if (current.get("revisionOf") or current.get("requestedRevision")
-            or (current.get("answerAction") or current.get("selectedOptionId")) != "custom" or current.get("questionKind") != "decision"
-            or current.get("answerTaskId") != task.get("taskId") or not AssignmentReview.active_scope(task)
-            or not current["inputId"].startswith("question-answer:")):
-        return False
-    requested = task.get("requestedArguments") or {}
-    target = action_target(requested)
-    project = Path(task["projectRoot"])
-    if (extract_project_root(arguments) != project or target != action_target(arguments)
-            or any(isinstance(value, (dict, list)) for value in requested.values())):
-        return False
-    assets = {value for _, value in iter_param_leaf_values(arguments) if checkpoint_file_path(value)}
-    if not assets or not assets.issubset(target.values()):
-        return False
-    observed = operated = False
-    outputs = set()
-    for action in task.get("priorActions", ()):
-        prior = action.get("target") or {}
-        if action.get("status") != "completed" or Path(prior.get("projectRoot") or prior.get("projectPath") or "") != project:
-            continue
-        observed |= prior == target
-        outcome = action.get("outcome") or {}
-        if action.get("kind") != "write" or outcome.get("status") != "done":
-            continue
-        if (action.get("tool") == task["tool"] and len(prior) > 1
-                and all(target.get(key) == value for key, value in prior.items())):
-            operated = True
-        if ensure_dict(outcome.get("verification")).get("state") == "passed":
-            outputs.update(value for value in action_target(outcome.get("references")).values() if checkpoint_file_path(value))
-    return observed and operated and assets <= outputs
 
 
 def _existing_checkpoint_archive_files(project_root: Path, target_tool: str, arguments: Mapping[str, Any]) -> list[str]:
@@ -918,6 +859,7 @@ class ApprovalTransactionPorts:
     read_user_constraints: Callable[[], UserConstraintsSnapshot]
     roslyn_available: Callable[[AgentGatewayConfig | None], bool]
     save_config: Callable[[AgentGatewayConfig], None]
+    retire_external_confirmations: Callable[[], None]
     invalidate_scan_results: Callable[[str, str], Any] = _noop_scan_invalidation
     complete_scan_mutation: Callable[[str, str, Any, Any], None] = _noop_scan_completion
     freeze_native_history: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None
@@ -1081,7 +1023,6 @@ class AgentApprovalTransactionService:
         "_runtime_run_append",
         "_auto_approval_reviewer",
         "_scoped_approval_reviewer",
-        "_reviewed_edits",
         "_recovery_readback_probe",
         "_on_recovery_changed",
         "_settled_recovery_notices",
@@ -1108,7 +1049,6 @@ class AgentApprovalTransactionService:
         self.shell_asset_refresh_handler: Callable[[Path, list[str]], dict[str, Any]] | None = None
         self._auto_approval_reviewer: WriteReviewer | None = None
         self._scoped_approval_reviewer: WriteReviewer | None = None
-        self._reviewed_edits: dict[str, dict[tuple, tuple]] = {}
         self._recovery_readback_probe: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
         self._on_recovery_changed: Callable[[], Any] | None = None
         self._settled_recovery_notices: list[dict[str, Any]] = []
@@ -1229,7 +1169,8 @@ class AgentApprovalTransactionService:
                     if (ticket["sessionId"] and self._ports.runtime_cancel_requested and self._ports.runtime_cancel_requested(
                         session_id=ticket["sessionId"], turn_id=ticket["turnId"] or "", client_turn_id=ticket["clientTurnId"] or "")):
                         ticket.update(cancelled="not_executed", reason="user_stop")
-                    approval = self._ports.state.approvals.get(operation_id) or {}
+                    if not external:
+                        approval = self._ports.state.approvals.get(operation_id) or {}
                     if ticket.get("cancelled") or (not external and approval.get("status") not in {"approved", "partial", "applying"}):
                         break
                     parent = self.get_native_dialog_source_approval(parent_id) if parent_id else None
@@ -1657,21 +1598,17 @@ class AgentApprovalTransactionService:
             and mode != "roslyn_full_auto"
         ):
             return explicit_reason or CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON
+        if mode == "roslyn_full_auto":
+            return ""
         if str(approval.get("targetTool") or "") == "vrcforge_shell_execute":
             arguments = ensure_dict(approval.get("arguments"))
             classification = ensure_dict(arguments.get("classification_snapshot") or approval.get("preview"))
-            if classification.get("irreversible") and not (
-                mode == "roslyn_full_auto"
-                and classification.get("userRequestedIrreversible") is True
-                and bool(str(classification.get("userRequestBasis") or "").strip())
-            ):
+            if classification.get("irreversible"):
                 return (
                     str(classification.get("irreversibleReason") or "").strip()
                     or explicit_reason
                     or "该操作不可撤回，执行前需要单独确认。"
                 )
-        if mode == "roslyn_full_auto":
-            return ""
         if approval.get("requiresExplicitApproval"):
             return explicit_reason or "This approval always requires manual confirmation."
         if mode != "auto":
@@ -1717,6 +1654,18 @@ class AgentApprovalTransactionService:
             config.allow_roslyn_advanced = False
             self._ports.save_config(config)
             updated = self.permission_state(config)
+            if previous["executionMode"] != mode:
+                # A switch is not a decision on an outstanding operation. Retire
+                # undispatched proposals, leaving running jobs, receipts and recovery intact.
+                self._ports.retire_external_confirmations()
+                for ticket in self._waiting_writes:
+                    record = self._ports.state.approvals.get(ticket["id"]) or {}
+                    if not ticket.get("cancelled") and (ticket["external"] or record.get("status") in {"approved", "partial"}):
+                        ticket.update(cancelled="not_executed", reason="permission_changed")
+                        ticket["changed"].set()
+                for item in tuple(self._ports.state.approvals.values()):
+                    if item.get("status") in {"pending", "approved"} and item.get("permissionMode") != mode:
+                        self._set_approval_status(item["id"], "cancelled")
             self._ports.append_audit(
                 {
                     "event": "permission_mode_updated",
@@ -1735,7 +1684,6 @@ class AgentApprovalTransactionService:
         *,
         goal_delivery_id: str = "",
         task_context: Mapping[str, Any] | None = None,
-        assignment_review=None,
     ) -> dict[str, Any]:
         """Route an avatar/Unity write through the supervised tool path.
 
@@ -1774,20 +1722,23 @@ class AgentApprovalTransactionService:
                     },
                     internal_wrapper=internal_wrapper,
                     task_context=task_context,
-                    assignment_review=assignment_review,
                     internal_runtime=True,
                 )
             else:
                 mode = self.permission_audit_context()["permissionMode"]
-                scoped = project_review(assignment_review, task_context, mode, extract_project_root(params))
-                if (mode != "approval" and task_context and task_context.get("currentWriteRequest")
-                        and not (scoped and scoped.covers(task_context))):
+                if mode == "roslyn_full_auto" and task_context:
+                    if task_context.get("currentWriteRequest") and not approval_task_context(
+                        task_context, tool=tool_name, arguments=params,
+                    ):
+                        raise _write_rejection(tool_name, "Current request ownership could not be established.", status_code=409)
+                    check_write_input(self._ports, tool_name, task_context)
+                if mode == "auto" and task_context and task_context.get("currentWriteRequest"):
                     review = review_decision(self._auto_approval_reviewer,
                         {"targetTool": tool_name, "arguments": params, "taskContext": task_context,
-                         "permissionMode": mode}, scoped)
+                         "permissionMode": mode})
+                    self._check_review_mode(tool_name, mode)
                     if review.decision != "allow_auto":
-                        raise _write_rejection(tool_name, review.scope_failure if mode == "roslyn_full_auto"
-                                               else review.confirmation_reason, status_code=403)
+                        raise _write_rejection(tool_name, review.confirmation_reason, status_code=403)
                 outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
         except AgentGatewayError as exc:
             error_details = build_external_tool_error(
@@ -1981,7 +1932,6 @@ class AgentApprovalTransactionService:
         include_arguments_digest: bool = False,
         task_context: Mapping[str, Any] | None = None,
         internal_runtime: bool = False,
-        assignment_review=None,
     ) -> dict[str, Any]:
         config = self._ports.ensure_config()
         target_tool = str(params.get("target_tool") or params.get("targetTool") or "").strip()
@@ -2091,7 +2041,7 @@ class AgentApprovalTransactionService:
                 owned_rollback=owned_rollback is not None,
                 restore_mode=arguments.get("restoreMode"),
             )
-            if target_tool == "vrcforge_resolve_interrupted_apply_recovery":
+            if not full_permission_auto and target_tool == "vrcforge_resolve_interrupted_apply_recovery":
                 selected = self._matching_restore_recovery({"recoveryId": arguments.get("id"), **arguments})
                 if groups.missing_execution(selected):
                     always_manual_reason = "Resolving a transaction without a Core execution ID requires explicit approval."
@@ -2136,61 +2086,27 @@ class AgentApprovalTransactionService:
             target_tool, arguments, normalized_task_context or self._ports.runtime_turn_context(), approved_execution_plan,
         )
         if scene_save_deferred:
+            if full_permission_auto:
+                raise _write_rejection(target_tool, "The user deferred scene saving for this task.", status_code=409)
             always_manual_reason = "Scene saving is deferred for this task. Approve this save only if it should proceed now."
         local_play = internal_runtime and target_tool in _LOCAL_PLAY_TOOLS
-        task = normalized_task_context or {}
-        current_scope = internal_runtime and not local_play and bool(task.get("currentWriteRequest"))
-        if full_permission_auto and current_scope:
-            # A continuation cannot extend consent to a destructive or out-of-project action.
-            always_manual_reason = always_manual_reason or action_reason or (mandatory_manual_approval_reason if elevation else "")
-        requires_explicit_for_mode = bool(always_manual_reason) or (
-            False if full_permission_auto else (
-                never_auto_approve
-                or requires_explicit_approval
-                or (execution_mode == "auto" and not local_play and bool(auto_policy_reason))
-            )
+        current_scope = internal_runtime and not local_play and bool((normalized_task_context or {}).get("currentWriteRequest"))
+        requires_explicit_for_mode = not full_permission_auto and bool(
+            always_manual_reason or never_auto_approve or requires_explicit_approval
+            or (execution_mode == "auto" and not local_play and auto_policy_reason)
         )
         project = extract_project_root(arguments)
-        scoped = project_review(assignment_review, task, execution_mode, project)
-        if internal_runtime and (session := task.get("sessionId")):
-            # Retain only decisions for this input's still-open work across dispatchers.
-            scope = AssignmentReview.active_scope(task) if full_permission_auto else ()
-            with self._ports.state.shared_state_lock:
-                grants = self._reviewed_edits.pop(session, {})
-                live = {key: scope for key, old in grants.items() if AssignmentReview.includes(old, scope)}
-                if live:
-                    self._reviewed_edits[session] = live
-        if current_scope and (elevation or target_tool == "vrcforge_import_outfit_package"):
-            # Review this exact follow-up, even when a previous action resumed the assignment.
-            # Only Auto Approve makes its risk policy a mandatory manual hold.
-            scoped = None
-        elif (current_scope and full_permission_auto and not requires_explicit_for_mode
-              and project and project == Path(task.get("projectRoot") or "")):
-            def covered_member(tool, requested, prepared):
-                target = action_target(prepared.get("arguments") if prepared.get("toolName") else prepared)
-                return (observed_assignment_target(task, action_target(requested), target)
-                        or _assigned_asset_edit({**task, "tool": tool, "requestedArguments": requested}, prepared))
-
-            if scoped and not steps and (target := feedback_write_target(task, target_tool, arguments)):
-                with self._ports.state.shared_state_lock:
-                    prior = self._reviewed_edits.get(task["sessionId"], {}).get(target, ())
-                scoped = AssignmentReview(confirmed=prior, write_target=target)
-            covered = scoped and scoped.covers(task)
-            if not covered:
-                covered = (all(covered_member(m["tool"], m["request"], m["arguments"])
-                               for m in arguments["_authoring"]["members"]) if composed else
-                           covered_member(target_tool, task.get("requestedArguments") or {}, arguments))
-            current_scope = not covered
-        directly_approved = (local_play or full_permission_auto or (owned_rollback and execution_mode != "approval")) and not (
-            requires_explicit_for_mode or current_scope)
+        directly_approved = full_permission_auto or (
+            (local_play or (owned_rollback and execution_mode != "approval"))
+            and not (requires_explicit_for_mode or current_scope)
+        )
         saved_rule_scope = (
             {"category": _OWNED_ROLLBACK_CATEGORY}
             if owned_rollback and execution_mode == "approval" and not requires_explicit_for_mode and not current_scope
             and task_context and task_context.get("_interactiveApprovalRules") is True
             else None
         )
-        review_before_publish = (execution_mode == "auto" or (current_scope and full_permission_auto)) and not (
-            requires_explicit_for_mode or directly_approved)
+        review_before_publish = execution_mode == "auto" and not (requires_explicit_for_mode or directly_approved)
         explicit_approval_reason = str(
             always_manual_reason
             or mandatory_manual_approval_reason
@@ -2224,7 +2140,6 @@ class AgentApprovalTransactionService:
             initial_status="approved" if directly_approved else "pending",
             permission_context=permission_context,
             review_before_publish=review_before_publish,
-            assignment_review=scoped,
             saved_rule_scope=saved_rule_scope,
         )
         if facts:
@@ -2257,10 +2172,6 @@ class AgentApprovalTransactionService:
             if approval["status"] == "approved":
                 auto_payload = self._auto_execute_approval(approval, config)
                 if auto_payload is not None:
-                    if (scoped and scoped.write_target and scoped.confirmed
-                            and auto_payload.get("status") in {"applied", "done"}):
-                        with self._ports.state.shared_state_lock:
-                            self._reviewed_edits.setdefault(task["sessionId"], {})[scoped.write_target] = scoped.confirmed
                     if settled_recoveries:
                         auto_payload["settledRecoveries"] = settled_recoveries
                     return auto_payload
@@ -2288,6 +2199,7 @@ class AgentApprovalTransactionService:
             scoped_rule = self._matching_project_category_allow_rule(stored_approval, write_handler, config)
             if scoped_rule is not None:
                 review = review_decision(self._scoped_approval_reviewer, stored_approval)
+                self._check_review_mode(target_tool, execution_mode)
                 if review.decision != "allow_auto":
                     with self._ports.state.shared_state_lock:
                         if stored_approval["status"] == "pending":
@@ -2329,12 +2241,12 @@ class AgentApprovalTransactionService:
     def _check_automatic_dispatch(self, target, arguments, approval, mode, config) -> None:
         # A user can change mode, steer, or defer a save while a write is queued.
         task = ensure_dict(approval.get("taskContext")) or self._ports.runtime_turn_context()
-        if mode == "roslyn_full_auto" and normalize_execution_mode(config.execution_mode) != mode:
+        if normalize_execution_mode(config.execution_mode) != mode:
             code = "permission_changed"
-            reason = "Full Permission changed before dispatch. Request this write under the current mode."
+            reason = "Permission mode changed before dispatch. Reassess this write under the current mode."
         elif self._scene_save_deferred(target, arguments, task, approval.get("approvedUnityExecutionPlan")):
             code = "scene_save_deferred"
-            reason = "Scene saving was deferred before dispatch. Request approval for this save if it is still needed."
+            reason = "Scene saving was deferred before dispatch. Leave the scene unsaved until the user changes that instruction."
         else:
             return check_write_input(self._ports, target, task)
         raise AgentGatewayError(reason, cause_code=code, operation_kind="write", tool=target,
@@ -2351,9 +2263,14 @@ class AgentApprovalTransactionService:
             and (write_handler is None or write_handler.checkpoint_prepare_handler is None)
         )
 
-    def _review_write_approval(self, approval: dict[str, Any], assignment_review=None) -> WriteReview:
-        review = review_decision(self._auto_approval_reviewer, approval, assignment_review)
+    def _check_review_mode(self, tool: str, mode: str) -> None:
+        if normalize_execution_mode(self._ports.ensure_config().execution_mode) != mode:
+            raise _write_rejection(tool, "Permission changed after write preparation. The operation did not run.", status_code=409)
+
+    def _review_write_approval(self, approval: dict[str, Any]) -> WriteReview:
+        review = review_decision(self._auto_approval_reviewer, approval)
         self._ports.append_audit(review.audit_record(approval))
+        self._check_review_mode(approval["targetTool"], "auto")
         return review
 
     def _auto_execute_approval(
@@ -2726,6 +2643,16 @@ class AgentApprovalTransactionService:
                 pre_project_root = self._approval_project_root(dict(peek))
                 pre_arguments = dict(ensure_dict(peek.get("arguments")))
                 pre_session = dict(ensure_dict(peek.get("taskContext")) or peek)
+                if pre_status == "partial":
+                    permission = self.permission_audit_context()
+                    if peek.get("permissionMode") != permission["permissionMode"]:
+                        if not permission["fullPermission"]:
+                            return {"status": "awaiting_approval", "reason": "permission_changed",
+                                    "approval": redact_sensitive(dict(peek))}
+                        # Only a new request can resume a partial plan. The mode
+                        # switch itself must never replay it.
+                        self._bind_resume_mode(peek, permission)
+                        automatic_mode = permission["permissionMode"]
 
         settled_recoveries: list[dict[str, Any]] = []
         ready_to_apply = pre_status in {"approved", "partial"}
@@ -2913,6 +2840,8 @@ class AgentApprovalTransactionService:
             current_config = self._ports.ensure_config()
             if automatic_mode:
                 self._check_automatic_dispatch(target_tool, arguments, approval, automatic_mode, current_config)
+            elif approval.get("permissionMode") and approval["permissionMode"] != normalize_execution_mode(current_config.execution_mode):
+                raise _write_rejection(target_tool, "Permission changed before dispatch.", status_code=409)
             if target_tool == groups.NAME and "members" in arguments["_authoring"]:
                 group_plan.revalidate(self._ports, approval, build_approved_unity_execution_plan)
             handler_arguments_digest = stable_hash(
@@ -3489,7 +3418,8 @@ class AgentApprovalTransactionService:
                 payload["settledRecoveries"] = settled_recoveries
             guidance = _unresolved_write_guidance(write_failure, ensure_dict(recovery))
             if groups.is_transaction(recovery) and self._is_unsettled_apply_recovery(recovery):
-                guidance.update(recoveryId=recovery["id"], safeToRetry=False, restoreRequiresApproval=True)
+                guidance.update(recoveryId=recovery["id"], safeToRetry=False,
+                                restoreRequiresApproval=not self.permission_audit_context()["fullPermission"])
             payload.update(guidance)
             completion_outcome.update(guidance)
             if task_completion is not None:
@@ -3749,7 +3679,10 @@ class AgentApprovalTransactionService:
                 task_context.pop("checkpointUserPolicy", None)
             else:
                 task_context["checkpointUserPolicy"] = bound_policy
+        permission = self.permission_audit_context()
         return self._new_approval(
+            permission_context=permission,
+            initial_status="approved" if permission["fullPermission"] else "pending",
             agent_name=request.agent_name,
             target_tool=request.target_tool,
             arguments=request.arguments,
@@ -6127,7 +6060,6 @@ class AgentApprovalTransactionService:
         approval_channel: str = "internal",
         permission_context: dict[str, Any] | None = None,
         review_before_publish: bool = False,
-        assignment_review=None,
         saved_rule_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         normalized_status = str(initial_status or "pending").strip().casefold()
@@ -6189,20 +6121,14 @@ class AgentApprovalTransactionService:
             approval["userConstraintsApplied"] = True
             approval["userConstraintsPath"] = str(user_constraints.path)
         if review_before_publish:
-            review = self._review_write_approval(approval, assignment_review)
+            review = self._review_write_approval(approval)
             if review.decision != "allow_auto":
-                if permission_context["fullPermission"]:
-                    raise _write_rejection(target_tool, review.scope_failure, status_code=403)
                 approval.update(
                     requiresExplicitApproval=True, autoApprovalBlocked=True,
                     explicitApprovalReason=review.confirmation_reason,
                 )
                 approval.pop("allowFutureEligible", None)
             else:
-                current_config = self._ports.ensure_config()
-                current_mode = normalize_execution_mode(current_config.execution_mode)
-                if current_mode != permission_context["permissionMode"]:
-                    raise _write_rejection(target_tool, "Permission mode changed before dispatch.", status_code=409)
                 normalized_status = approval["status"] = "approved"
         if normalized_status == "approved":
             approval["approvedAt"] = utc_now_iso()
@@ -6337,7 +6263,7 @@ class AgentApprovalTransactionService:
             confirmation_reason = manual or destructive_reason
             if not steps and effective_risk_level != base and not confirmation_reason:
                 confirmation_reason = "These arguments elevate the write risk and require manual approval."
-        if normalized_target == PROJECT_CHAT_CHECKPOINT_TARGET and not confirmation_reason:
+        if not full_permission and normalized_target == PROJECT_CHAT_CHECKPOINT_TARGET and not confirmation_reason:
             confirmation_reason = "Project chat repair requires explicit confirmation in VRCForge."
         if observation_only:
             confirmation_reason = ""
@@ -6599,20 +6525,25 @@ class AgentApprovalTransactionService:
                 arguments=arguments,
             )
 
+        recovery_approval = None
+        if target_tool in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
+            recovery_approval = {
+                **prepared, "id": operation_id, "executionId": execution_id, "status": "approved",
+                "projectRoot": str(project_root or ""), "approvalChannel": "external_mcp",
+            }
+            if target_tool == "vrcforge_restore_checkpoint" and not restore_authorization.authorized_decision(recovery_approval):
+                raise _write_rejection(target_tool, "The prepared restore requires the user's App decision.", 409)
         lane_root = self._write_lane_root(target_tool, arguments)
         with self._project_write_lane(
             lane_root, operation_id=operation_id, target_tool=target_tool,
-            session={"sessionId": external_session_id}, arguments=arguments, external=True,
+            session={"sessionId": external_session_id}, arguments=arguments, approval=recovery_approval, external=True,
         ) as reservation, self._ports.state.shared_state_lock:
             if reservation.cancelled:
                 return reservation.cancelled
             current_config = self._ports.ensure_config()
             current_mode = normalize_execution_mode(current_config.execution_mode)
-            if (
-                not prepared.get("requiresUserConfirmation")
-                and (current_mode == "approval" or (
-                    current_mode == "auto" and prepared.get("permissionMode") != "auto"
-                ))
+            if current_mode != prepared.get("permissionMode") or (
+                current_mode == "approval" and not prepared.get("requiresUserConfirmation")
             ):
                 raise AgentGatewayError(
                     "Permission changed after write preparation. Prepare this operation again under the current permission mode.",
@@ -6650,7 +6581,7 @@ class AgentApprovalTransactionService:
         recovery: dict[str, Any] | None = None
         try:
             if not lane_root:
-                self._check_transaction_conflict(target_tool, arguments, project_root)
+                self._check_transaction_conflict(target_tool, arguments, project_root, approval=recovery_approval)
             if not write_handler.effect_declared and (
                 project_root is None or not is_unity_project_root(project_root)
             ):
@@ -6730,7 +6661,11 @@ class AgentApprovalTransactionService:
             failure_layer = "external_mcp_write_execution"
             handler_started = True
             signatures = engram.active.signatures(project_root, arguments) if engram.active else {}
-            with self._ports.resource_context_for_approval(prepared), capture_unity_mcp_core_call_audits() as core_call_audits:
+            if recovery_approval:
+                recovery_approval["status"] = "applying"
+            with (self._ports.resource_context_for_approval(prepared),
+                  capture_unity_mcp_core_call_audits() as core_call_audits,
+                  restore_authorization.applying(recovery_approval) if recovery_approval else nullcontext()):
                 result = self._call_external_mcp_write_handler(
                     write_handler,
                     target_tool,
@@ -7114,7 +7049,8 @@ class AgentApprovalTransactionService:
             }
             guidance = _unresolved_write_guidance(error_object, ensure_dict(recovery))
             if groups.is_transaction(recovery) and self._is_unsettled_apply_recovery(recovery):
-                guidance.update(recoveryId=recovery["id"], safeToRetry=False, restoreRequiresApproval=True)
+                guidance.update(recoveryId=recovery["id"], safeToRetry=False,
+                                restoreRequiresApproval=not self.permission_audit_context()["fullPermission"])
             payload.update(guidance)
             payload["errorDetails"].update(guidance)
             if isinstance(failure_result.get("consoleVerification"), Mapping):
@@ -7188,6 +7124,11 @@ class AgentApprovalTransactionService:
         if expected_key and candidate and normalize_filesystem_path(candidate) != expected_key:
             raise AgentGatewayError("Approval belongs to a different project.", status_code=409)
 
+    def _bind_resume_mode(self, approval, permission):
+        approval.update({key: permission[key] for key in ("permissionMode", "permissionLabel", "fullPermission")})
+        approval["approvedAt"] = utc_now_iso()
+        self._ports.append_audit({"event": "approval_resume_authorized", "approval": approval, **permission})
+
     def _set_approval_status(
         self,
         approval_id: str,
@@ -7224,6 +7165,9 @@ class AgentApprovalTransactionService:
                     **({"execution": copy.deepcopy(dict(cached_receipt))} if isinstance(cached_receipt, Mapping) else {}),
                 }
             if status == "approved" and approval.get("status") == "partial":
+                permission = self.permission_audit_context()
+                if approval.get("permissionMode") != permission["permissionMode"]:
+                    self._bind_resume_mode(approval, permission)
                 clean_approval = redact_sensitive({k: v for k, v in approval.items() if k != "lastExecutionReceipt"})
                 return {"ok": True, "resumable": True, "approval": clean_approval}
             if approval.get("status") not in {"pending", "approved"} and status == "approved":

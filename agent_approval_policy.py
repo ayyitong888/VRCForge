@@ -61,9 +61,13 @@ def mandatory_write_confirmation(
     restore_mode: str | None = None,
 ) -> tuple[str, bool]:
     """Return the mandatory reason and whether a matching recovery permits auto restore."""
+    if full_permission:
+        # A recovery match controls restoration mechanics, never the permission tier.
+        return "", bool(target == "vrcforge_restore_checkpoint" and restore_mode != "history"
+                        and owned_rollback and matched_restore_recovery is not None)
     if not effect_declared:
         return "This tool has not declared its effects and requires approval as a write.", False
-    if target in {"vrcforge_apply_unity_desktop_input", "vrcforge_install_user_unity_tools"} and not full_permission:
+    if target in {"vrcforge_apply_unity_desktop_input", "vrcforge_install_user_unity_tools"}:
         return handler_reason, False
     if target == "vrcforge_restore_checkpoint":
         if restore_mode == "history":
@@ -76,7 +80,7 @@ def mandatory_write_confirmation(
         return "", False
     if target in _ROLLBACK_MANUAL_APPROVAL_TOOLS:
         return "Rollback operations always require explicit manual user confirmation.", False
-    if target == "vrcforge_build_and_upload_avatar" and not full_permission:
+    if target == "vrcforge_build_and_upload_avatar":
         return _AVATAR_UPLOAD_MANUAL_APPROVAL_REASON, False
     return "", False
 

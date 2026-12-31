@@ -69,7 +69,7 @@ def test_dashboard_auto_review_fails_closed_when_reviewer_errors(monkeypatch) ->
     assert decision.decision == "unavailable"
 
 
-def test_dashboard_scope_review_names_the_live_permission_tier(monkeypatch) -> None:
+def test_dashboard_auto_review_names_the_live_permission_tier(monkeypatch) -> None:
     active = ProviderApiConfig(
         provider="openrouter", api_key="user-key", base_url="https://openrouter.ai/api/v1",
         model="deepseek/deepseek-v4-pro", api_type="auto",
@@ -79,12 +79,12 @@ def test_dashboard_scope_review_names_the_live_permission_tier(monkeypatch) -> N
 
     def review(_model, prompt):
         observed["prompt"] = prompt
-        return SimpleNamespace(text='{"decision":"deny","reason":"The requested path leaves the active task."}')
+        return SimpleNamespace(text='{"decision":"manual","reason":"The requested path leaves the active task."}')
 
     monkeypatch.setattr(PreparedModel, "review", review)
     decision = composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer(
         {
-            "permissionMode": "roslyn_full_auto",
+            "permissionMode": "auto",
             "targetTool": "vrcforge_import_outfit_package",
             "riskLevel": "high",
             "arguments": {"packagePath": "C:/Workspace/SyntheticAssets/IncludedOutfit.unitypackage"},
@@ -114,31 +114,28 @@ def test_dashboard_scope_review_names_the_live_permission_tier(monkeypatch) -> N
         }
     )
 
-    assert decision.decision == "deny"
+    assert decision.decision == "manual"
     evidence = json.loads(str(observed["prompt"]).splitlines()[-1])
-    assert evidence["permissionMode"] == "roslyn_full_auto"
+    assert evidence["permissionMode"] == "auto"
     assert evidence["userObjective"] == "Import the outfits that ship with this synthetic avatar project."
     assert evidence["currentAnswer"] == "Native outfit"
-    assert "full permission" in str(observed["prompt"]).lower()
+    assert "full permission" not in str(observed["prompt"]).lower()
 
 
-def test_dashboard_auto_review_failure_is_a_full_scope_denial(monkeypatch) -> None:
-    active = ProviderApiConfig(
-        provider="openrouter", api_key="user-key", base_url="https://openrouter.ai/api/v1",
-        model="deepseek/deepseek-v4-pro", api_type="auto",
-    )
-    monkeypatch.setattr(composition._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
+def test_full_permission_followup_never_reaches_the_installed_review_provider(tmp_path, monkeypatch):
+    from tests.test_native_permission_modes import _write_gateway_for_mode, _set_mode
+    from tests.test_followup_write_scope import _active_context
 
-    def fail_review(_model, _prompt):
-        raise RuntimeError("reviewer unavailable")
-
-    monkeypatch.setattr(PreparedModel, "review", fail_review)
-    decision = composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer(
-        {"permissionMode": "roslyn_full_auto", "targetTool": "vrcforge_write_file",
-         "taskContext": {"objective": "Finish the synthetic task.",
-                         "currentWriteRequest": {"inputId": "ordinary-followup", "text": "continue"}}}
-    )
-    assert decision.decision == "unavailable"
+    gateway, _, writes = _write_gateway_for_mode(tmp_path, [])
+    _set_mode(gateway, "roslyn_full_auto")
+    owner = gateway.approval_transactions
+    owner.auto_approval_reviewer = composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer
+    monkeypatch.setattr(PreparedModel, "review", lambda *args: pytest.fail("unexpected provider request"))
+    project = tmp_path / "UnityProject"
+    result = owner._execute_write_request("fixture_write", {"projectRoot": str(project), "value": "changed"},
+                                          "fixture", task_context=_active_context(project))
+    assert result["status"] == "done" and len(writes) == 1
+    assert not any(row["status"] == "pending" for row in owner.list_approvals())
 
 
 def test_general_manual_approvals_offer_once_reject_and_remembered_category() -> None:

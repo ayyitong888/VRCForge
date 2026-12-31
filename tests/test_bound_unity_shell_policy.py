@@ -270,7 +270,8 @@ def test_reversible_or_dry_run_git_commands_are_not_marked_irreversible(bound_sh
     assert not classified.get("irreversible")
 
 
-def test_irreversible_git_commands_require_separate_confirmation_even_under_full_permission_and_mark_receipt(tmp_path):
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_irreversible_git_commands_preserve_receipts_and_respect_permission_mode(tmp_path, mode):
     project = tmp_path / "UnityGitProject"
     remote = tmp_path / "remote.git"
     _init_git_unity_project(project, with_remote=remote)
@@ -281,37 +282,46 @@ def test_irreversible_git_commands_require_separate_confirmation_even_under_full
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     config = gateway.external_config.ensure_config()
     config.enabled = True
-    config.execution_mode = "roslyn_full_auto"
+    config.execution_mode = mode
     gateway.external_config.save_config(config)
+
+    def execute(params, **scope):
+        response = gateway.shell.execute(params, **scope)
+        approval = response["approval"]
+        assert approval.get("allowFutureEligible") is not True
+        assert approval["preview"]["irreversible"] is True
+        assert approval["preview"]["rollbackAvailable"] is False
+        assert approval["preview"]["userRequestedIrreversible"] is False
+        assert "不可撤回" in approval["preview"]["irreversibleNotice"]
+        assert "不可撤回" in approval["reason"]
+        if mode == "roslyn_full_auto":
+            assert response["status"] == "done" and response["autoApprove"] is True, response
+            assert not approval.get("requiresExplicitApproval")
+            return response
+        assert response["status"] == "pending_approval" and approval["requiresExplicitApproval"] is True
+        assert gateway.approval_transactions.approve(approval["id"])["ok"] is True
+        return gateway.shell.execute_approved({"approval_id": approval["id"]})
 
     for command in (
         "git push origin main",
         "git gc --prune=now",
         "git reflog expire --expire=now --all",
     ):
-        pending = gateway.shell.execute(
+        applied = execute(
             {"command": command, "cwd": str(project), "projectRoot": str(project)},
             unity_project_access=True,
             bound_project_root=project,
         )
-        assert pending["status"] == "pending_approval", (command, pending)
-        approval = pending["approval"]
-        assert approval["requiresExplicitApproval"] is True
-        assert approval.get("allowFutureEligible") is not True
-        assert approval["preview"]["irreversible"] is True
-        assert approval["preview"]["rollbackAvailable"] is False
-        assert "不可撤回" in approval["preview"]["irreversibleNotice"]
-        assert "不可撤回" in approval["reason"]
-
-        assert gateway.approval_transactions.approve(approval["id"])["ok"] is True
-        applied = gateway.shell.execute_approved({"approval_id": approval["id"]})
         assert applied["ok"] is True, applied
+        assert applied["userRequestedIrreversible"] is False
         assert applied["irreversible"] is True
         assert applied["rollbackAvailable"] is False
         assert "不可撤回" in applied["irreversibleNotice"]
         assert applied["result"]["irreversible"] is True
         assert applied["result"]["rollbackAvailable"] is False
         assert "不可撤回" in applied["outcome"]["summary"]
+    assert subprocess.check_output(["git", "-C", str(remote), "show", "main:Assets/Main.unity"],
+                                   text=True, timeout=10).strip() == "second"
 
     host_repo = tmp_path / "host-repo"
     host_remote = tmp_path / "host-remote.git"
@@ -327,12 +337,9 @@ def test_irreversible_git_commands_require_separate_confirmation_even_under_full
     subprocess.run(["git", "-C", str(host_repo), "add", "-A"], check=True, timeout=10)
     subprocess.run(["git", "-C", str(host_repo), "commit", "-qm", "plain-git"], check=True, timeout=10)
 
-    host_pending = gateway.shell.execute(
+    host_applied = execute(
         {"command": "git push origin main", "cwd": str(host_repo), "workspace_root": str(host_repo)},
     )
-    assert host_pending["status"] == "pending_approval", host_pending
-    assert gateway.approval_transactions.approve(host_pending["approval_id"])["ok"] is True
-    host_applied = gateway.shell.execute_approved({"approval_id": host_pending["approval_id"]})
     assert host_applied["status"] == "done", host_applied
     assert host_applied["irreversible"] is True
     assert host_applied["rollbackAvailable"] is False
@@ -424,7 +431,7 @@ def test_user_requested_irreversible_executes_directly_under_full_permission_and
     assert direct_project["userRequestBasis"] == basis
     assert "不可撤回" in direct_project["outcome"]["summary"]
 
-    # Empty basis or userRequestedIrreversible=False still requires separate confirmation in full permission.
+    # Missing evidence must not be converted into a claim of explicit user intent.
     missing_basis = gateway.shell.execute(
         {
             "command": "git gc --prune=now",
@@ -436,8 +443,10 @@ def test_user_requested_irreversible_executes_directly_under_full_permission_and
         unity_project_access=True,
         bound_project_root=project,
     )
-    assert missing_basis["status"] == "pending_approval", missing_basis
-    assert missing_basis["approval"]["requiresExplicitApproval"] is True
+    assert missing_basis["status"] == "done" and missing_basis["autoApprove"] is True, missing_basis
+    assert missing_basis["userRequestedIrreversible"] is False
+    assert missing_basis["irreversible"] is True and missing_basis["rollbackAvailable"] is False
+    assert not missing_basis.get("userRequestBasis")
 
     # Outside Unity project under roslyn_full_auto uses the exact same semantic rule.
     host_repo = tmp_path / "host-repo"

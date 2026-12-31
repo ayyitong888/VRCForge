@@ -55,9 +55,13 @@ def test_visibility_write_follows_normal_internal_and_external_approval(tmp_path
 
 
 @pytest.mark.parametrize("full", [False, True])
-def test_undeclared_effect_still_requires_confirmation_for_visibility_write(full):
+def test_undeclared_visibility_write_uses_the_current_confirmation_mode(full):
     reason, auto = mandatory_write_confirmation(CURVE, full, "", effect_declared=False)
-    assert "has not declared its effects" in reason and not auto
+    assert not auto  # No owned-rollback shortcut.
+    if full:
+        assert not reason
+    else:
+        assert "has not declared its effects" in reason
 
 
 def _experiment(tmp_path, disposition="ineffective", tool=MATERIAL):

@@ -10,7 +10,6 @@ import secrets
 import sqlite3
 from typing import Any, TYPE_CHECKING
 
-from backend.approval.checkpoints import PROJECT_CHAT_CHECKPOINT_TARGET
 from backend.common import redaction
 from backend.common.values import ensure_dict
 from backend.external.config import AgentGatewayConfig, ExternalConfigStore, normalize_checkpoint_archive_max_size_mb
@@ -269,7 +268,7 @@ class ExternalAgentTools:
                 exc,
             )
         prepared = dict(prepared)
-        if prepared.get("requiresUserConfirmation") or name == PROJECT_CHAT_CHECKPOINT_TARGET:
+        if prepared.get("requiresUserConfirmation"):
             try:
                 proposal = self.propose_write(prepared)
                 if prompt_skill_provenance is not None:

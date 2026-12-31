@@ -24,13 +24,13 @@ from agent_command_safety import (
     strip_quotes,
     tokenize_command,
 )
-from agent_shell_deny import destructive_shell_denial, irreversible_shell_reason
+from agent_shell_deny import destructive_shell_denial, irreversible_shell_reason, needs_target_expansion
 from agent_shell_powershell import parse_powershell
 from backend.desktop.powershell_parser import ParserWorker
 from backend.desktop.shell_cross_project import COPY_COMMANDS, checkpoint_copy_segments
 from backend.desktop.powershell_readonly import args_are_read_only as _ps_args_are_read_only
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
-from backend.approval.review import ShellAutoReview, project_review, request_evidence, shell_assignment_scope
+from backend.approval.review import ShellAutoReview, request_evidence
 from backend.providers.errors import RuntimePlannerProviderCancelledError
 from backend.desktop.shell_policy_receipts import ShellDenial, parser_failure, receipt_text, requested_policy_denial
 from backend.diagnostics.tool_receipt import diagnostic_receipt
@@ -360,7 +360,7 @@ class AgentShellService:
         command_segments = [tokens]
         syntax = None
         if (not tokens or len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
-                or SHELL_NATIVE_BLOCK_PATTERN.search(command)
+                or SHELL_NATIVE_BLOCK_PATTERN.search(command) or needs_target_expansion(command, tokens)
                 or (full_auto and tokens[0].casefold() in COPY_COMMANDS)):
             try:
                 with included_cost("powershellParse"):
@@ -456,12 +456,11 @@ class AgentShellService:
         if guard is None and project is None and len(discovered) == 1:
             protected_project = next(iter(discovered.values()))
         warning_items: list[dict] = []
-        write_targets = set() if task_context else None
         denial = destructive_shell_denial(
             command, cwd, workspace_root, guard.registered_roots if guard is not None else (),
             self._find_unity_project_root, segments=native_segments, transaction_root=protected_project,
             checkpoint_paths=self._ports.checkpoint_paths(),
-            environment=environment, meta_warnings=warning_items, write_targets=write_targets,
+            environment=environment, meta_warnings=warning_items,
         )
         warnings = [item["message"] for item in warning_items]
         if denial:
@@ -499,15 +498,13 @@ class AgentShellService:
             result["userRequestedIrreversible"] = user_requested
             if user_request_basis:
                 result["userRequestBasis"] = user_request_basis
-            result["requiresExplicitApproval"] = not user_requested
+            result["requiresExplicitApproval"] = not full_auto and not user_requested
         if warnings:
             result["metaWarnings"] = warnings
             result.update(diagnostic_receipt(facts={"exceptionItems": warning_items},
                                              decision={"status": "warning", "rule": "shell_asset_meta_warning"}))
         if git_argv:
             result["gitReadOnlyArgv"] = git_argv
-        if task_context and protected_project and not read_only and not irreversible_reason and not params.get("env"):
-            result["assignmentScope"] = shell_assignment_scope(task_context, result, command_segments, write_targets)
         return result
 
     def execute(
@@ -516,7 +513,6 @@ class AgentShellService:
         agent_name: str = "desktop-agent",
         *,
         task_context: dict[str, Any] | None = None,
-        assignment_review=None,
         unity_project_access: bool = False,
         poll_on_yield: bool = False,
         bound_project_root: str | Path | None = None,
@@ -561,20 +557,12 @@ class AgentShellService:
                         }
                     }
                 return response
-            current_request = (task_context or {}).get("currentWriteRequest")
             mode = self._ports.approvals.execution_mode()
-            assignment_scope = classification.pop("assignmentScope", "")
-            if mode == "roslyn_full_auto" and current_request and assignment_scope == "outside":
-                return self._request_shell_approval(
-                    params, classification, agent_name, task_context,
-                    review_manual_reason="The command introduces a new output location or executable outside the confirmed scope.",
-                )
-            scoped = None if classification.get("irreversible") else project_review(
-                assignment_review, task_context, mode, classification["projectRoot"])
-            if task_context is not None and (mode == "auto" or (
-                mode == "roslyn_full_auto" and current_request and not classification["readOnly"]
-                and not (assignment_scope == "covered" or scoped and scoped.covers(task_context))
-            )):
+            if mode == "roslyn_full_auto" and (task_context or {}).get("_inspectOnly") and not classification["readOnly"]:
+                return {"ok": False, "status": "not_executed", "classification": classification,
+                        "error": "The current turn has not started a change. Only inspection is active.",
+                        "toolRoutingStarted": False, "mutationStarted": False, "committed": False}
+            if task_context is not None and mode == "auto":
                 params = dict(params)
                 environment_overrides = self._environment_overrides(params)
                 if "env" in params:
@@ -592,16 +580,12 @@ class AgentShellService:
                     "pty": bool(params.get("pty")),
                     **request_evidence(task_context),
                 }
-                if scoped and scoped.scope(task_context):
-                    evidence["canResumeAssignment"] = True
                 review = ShellAutoReview("unavailable", "No independent reviewer is configured.")
                 if self._auto_reviewer is not None:
                     try:
                         response = self._auto_reviewer(evidence)
                         if isinstance(response, ShellAutoReview):
                             review = response
-                            if review.decision == "resume_task" and scoped and scoped.resume(task_context):
-                                review = ShellAutoReview("allow")
                         else:
                             review = ShellAutoReview("unavailable", "The independent reviewer returned no decision.")
                     except RuntimePlannerProviderCancelledError:
@@ -609,29 +593,32 @@ class AgentShellService:
                     except Exception:
                         review = ShellAutoReview("unavailable", "The independent reviewer failed.")
                 self._ports.append_audit({
-                    "event": "shell_scope_checked" if mode == "roslyn_full_auto" else "shell_independent_auto_review",
+                    "event": "shell_independent_auto_review",
                     "permissionMode": mode,
                     "agent": agent_name,
                     "cwd": classification["cwd"],
                     "reviewerDecision": review.decision,
                     "reason": review.reason,
                 })
+                if self._ports.approvals.execution_mode() != mode:
+                    return {"ok": False, "status": "not_executed", "classification": classification,
+                            "error": "Permission changed during Shell review. The command did not run.",
+                            "toolRoutingStarted": False, "mutationStarted": False, "committed": False}
                 if review.decision != "allow":
-                    if mode == "auto" and review.decision != "deny":
+                    if review.decision != "deny":
                         return self._request_shell_approval(
                             params, classification, agent_name, task_context,
                             review_manual_reason=f"Automatic approval review could not complete: {review.reason}",
                         )
-                    error = (f"The command did not pass the current task scope check: {review.reason}"
-                             if mode == "roslyn_full_auto" else f"Automatic approval review rejected this shell command: {review.reason}")
-                    if mode == "auto" and (classification["projectRoot"] or classification["readOnly"] or classification.get("irreversible")):
+                    error = f"Automatic approval review rejected this shell command: {review.reason}"
+                    if classification["projectRoot"] or classification["readOnly"] or classification.get("irreversible"):
                         return self._request_shell_approval(
                             params, classification, agent_name, task_context, review_manual_reason=error,
                         )
                     next_step = next_instruction(
                         "Revise the request within the review decision and the user's authorized scope."
                     )
-                    code = "shell_outside_task_scope" if mode == "roslyn_full_auto" else "shell_auto_review_denied"
+                    code = "shell_auto_review_denied"
                     receipt = ShellDenial(
                         code, error, next_step["instruction"],
                         {"reviewerDecision": review.decision, "reviewerReason": review.reason},
@@ -1082,7 +1069,8 @@ class AgentShellService:
                 self._raise("; ".join(classification["reasons"]), 409)
             if classification.get("irreversible"):
                 self._raise(
-                    str(classification.get("irreversibleReason") or "Irreversible command requires separate confirmation (不可撤回)."),
+                    str(classification.get("irreversibleReason") or "Irreversible command (不可撤回).")
+                    + " Submit it as a new Shell command, not as process input.",
                     409,
                 )
             if classification.get("risk") == "reject" or (
@@ -1347,7 +1335,7 @@ class AgentShellService:
             review_manual_reason=review_manual_reason,
         )
         irreversible = bool(classification.get("irreversible"))
-        irreversible_needs_confirmation = irreversible and not bool(classification.get("userRequestedIrreversible"))
+        irreversible_needs_confirmation = irreversible and classification.get("requiresExplicitApproval")
         if not review_manual_reason and not irreversible and approval.get("allowFutureEligible") and self._ports.approvals.apply_saved_scope is not None:
             previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
             self._thread_admission.approved_poll_on_yield = poll_on_yield
@@ -1416,7 +1404,7 @@ class AgentShellService:
         if task_context is None:
             arguments["_shellOwner"] = self._session_owner(params, agent_name)
         existing = self._ports.approvals.find_pending_shell(session_id, turn_id) if turn_id else None
-        if existing is not None:
+        if existing is not None and existing.get("permissionMode") == self._ports.approvals.execution_mode():
             previous = existing.get("arguments") or {}
             previous_context = existing.get("taskContext") or {}
             options = {"client_turn_id", "background", "pty", "yieldMs", "env", "userRequestedIrreversible", "userRequestBasis"}
@@ -1435,7 +1423,7 @@ class AgentShellService:
         }
         manual_reason = review_manual_reason or (
             (irreversible_reason or "该操作不可撤回，执行前需要单独确认。")
-            if (irreversible and not user_requested)
+            if irreversible and classification.get("requiresExplicitApproval")
             else (
                 self.manual_approval_reason(classification)
                 if self._ports.approvals.execution_mode() == "auto"
@@ -1451,10 +1439,7 @@ class AgentShellService:
             (f"不可撤回操作（用户明确要求：{user_request_basis}）：{irreversible_reason}"
              if irreversible_reason else f"不可撤回操作（用户明确要求：{user_request_basis}）。")
             if (irreversible and user_requested)
-            else f"不可撤回操作需单独确认：{irreversible_reason}"
-            if irreversible and irreversible_reason
-            else "不可撤回操作需单独确认。"
-            if irreversible
+            else f"不可撤回操作：{irreversible_reason}" if irreversible
             else str(params.get("reason") or "High-risk shell command requires approval.")
         )
         approval = self._ports.approvals.create(

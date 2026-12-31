@@ -295,19 +295,13 @@ def test_full_permission_save_respects_current_task_deferral(tmp_path, defer_at_
 
     response = run(gateway, project, message="Save this scene")
     assert saved == []
-    if defer_at_dispatch:
-        assert response["write"]["status"] == "not_executed"
-        assert "deferred before dispatch" in response["write"]["error"]
-        return
-    assert response["write"]["status"] == "awaiting_approval"
-    approval = response["write"]["approvalId"]
-    service.approve(approval, expected_project_root=str(project))
-    assert service.apply_approved({"approvalId": approval})["result"]["sceneSaved"]
-    assert saved == [args["scenePath"]]
+    assert response["write"]["status"] == "not_executed"
+    assert "deferred" in response["write"]["error"]
+    assert not any(row["status"] == "pending" for row in service.list_approvals())
     assert gateway.progress.scene_save_deferred("native-session", str(project))
 
 
-def test_full_permission_dispatches_the_agents_write_without_rechecking_chat_intent(tmp_path):
+def test_full_permission_executes_a_scene_save_once_without_an_independent_review(tmp_path):
     from tests.test_native_permission_modes import _set_mode
     from tests.test_native_runtime_gateway import call, run, setup_gateway
 
@@ -329,7 +323,7 @@ def test_full_permission_dispatches_the_agents_write_without_rechecking_chat_int
     service.checkpoint_prepare_handler = lambda _project: {"ok": True}
     service.auto_approval_reviewer = lambda _: pytest.fail("Full Permission requested an independent review")
 
-    result = run(gateway, project, message="Why is the scene different?")
+    result = run(gateway, project, message="Save the current scene.", clientTurnId="save-scene")
     assert result["write"]["status"] == "done"
     [approval] = service.list_approvals()
     assert approval["status"] == "applied" and approval["checkpoint"]["ok"]

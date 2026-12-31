@@ -318,7 +318,7 @@ def test_general_turn_uses_selected_tool_and_delivers_content_to_model(tmp_path,
 
 
 @pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
-def test_unknown_effect_waits_for_manual_approval_then_calls_once(tmp_path, mode):
+def test_unknown_effect_obeys_the_current_mode_and_calls_once(tmp_path, mode):
     async def exercise():
         async with loopback(tmp_path) as (config, requests):
             gateway, model = runtime(tmp_path, [*load_and_call(), finish])
@@ -327,20 +327,27 @@ def test_unknown_effect_waits_for_manual_approval_then_calls_once(tmp_path, mode
             try:
                 count = len(requests)
                 result = await asyncio.to_thread(run, gateway, tmp_path, message="Use the selected server")
-                assert result.get("write", {}).get("status") == "awaiting_approval", result.get("plan")
-                assert len(requests) == count
-                approval_id = result["approval_id"]
-                record = gateway._approvals[approval_id]
-                assert record["targetTool"] == ECHO and record["requiresExplicitApproval"]
+                [record] = gateway._approvals.values()
+                approval_id = record["id"]
+                assert record["targetTool"] == ECHO
                 assert record["arguments"]["arguments"] == {"text": "actual reply"}
-                gateway.approval_transactions.approve(approval_id)
+                if mode == "roslyn_full_auto":
+                    assert result["write"]["status"] == "done" and record["status"] == "applied"
+                    assert not record.get("requiresExplicitApproval") and len(requests) == count + 1
+                else:
+                    assert result["write"]["status"] == "awaiting_approval"
+                    assert record["requiresExplicitApproval"] and len(requests) == count
+                    assert result["approval_id"] == approval_id
+                    gateway.approval_transactions.approve(approval_id)
                 applied = await asyncio.to_thread(gateway.approval_transactions.apply_approved, {"approval_id": approval_id})
                 assert applied["status"] == "done", applied
                 assert applied["outcome"]["persistenceState"] == "unknown"
                 assert applied["result"]["readback"]["externalChangesVerified"] is False
                 assert not applied.get("checkpoint")
                 assert applied["result"]["mcpResult"]["structuredContent"] == {"echo": "actual reply"}
-                resumed = await asyncio.to_thread(gateway.continuations.resume_runtime_task_after_approval, record, applied)
+                resumed = result if mode == "roslyn_full_auto" else await asyncio.to_thread(
+                    gateway.continuations.resume_runtime_task_after_approval, record, applied,
+                )
                 assert resumed and resumed["plan"]["nextStep"] == "done", resumed
                 returned = [m for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "echo"]
                 assert returned and "structuredContent" in returned[0]["content"], returned
@@ -355,7 +362,8 @@ def test_unknown_effect_waits_for_manual_approval_then_calls_once(tmp_path, mode
     ("approval", "mode", {}, True),
     ("auto", "mode", {}, False),
     ("roslyn_full_auto", "ask", {"echo": "mode"}, False),
-    ("roslyn_full_auto", "mode", {"echo": "ask"}, True),
+    ("auto", "mode", {"echo": "ask"}, True),
+    ("roslyn_full_auto", "mode", {"echo": "ask"}, False),
 ])
 def test_user_selected_server_or_tool_uses_existing_write_policy(tmp_path, mode, default, overrides, manual):
     async def exercise():
@@ -384,7 +392,7 @@ def test_user_selected_server_or_tool_uses_existing_write_policy(tmp_path, mode,
                     assert len(requests) == count + 1, result.get("write")
                     assert "actual reply" in next(row["content"] for row in model.requests[-1]["messages"]
                                                   if row.get("tool_call_id") == "echo")
-                assert reviewed == ([ECHO] if mode == "auto" else [])
+                assert reviewed == ([ECHO] if mode == "auto" and not manual else [])
             finally:
                 await clients.close()
 

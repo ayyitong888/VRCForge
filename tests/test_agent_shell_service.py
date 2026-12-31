@@ -93,6 +93,7 @@ class FakeApprovals:
         approval = {
             "id": approval_id,
             "status": "pending",
+            "permissionMode": self.mode,
             "targetTool": request.target_tool,
             "arguments": request.arguments,
         }
@@ -477,8 +478,15 @@ def test_shell_leaves_current_checkpoint_storage_to_settings(tmp_path: Path) -> 
             'Rename-Item "moved archives" old',
             'Move-Item outside -Destination "moved archives"',
             'Copy-Item outside "moved archives/new"',
+            'cpi outside "moved archives/new"',
+            'rni "moved archives" gone',
+            'Remove-Item "moved arch*/sub/data"',
             f'Write-Output changed >> "{owner.checkpoint_log_path}"',
             f'Remove-Item "{owner.apply_recovery_log_path}"',
+            f'Set-Content -LiteralPath "{owner.adjustment_checkpoint_log_path}" wrong',
+            'Get-Item -LiteralPath "moved archives/file" | Remove-Item',
+            'Get-ChildItem "moved archives" | Move-Item -Destination outside',
+            'Set-Content -Path outside,"moved archives/file" wrong',
             'Rename-Item -NewName checkpoints.jsonl -Path audit/temp',
             'cmd /c del "moved archives/file"',
         ):
@@ -487,8 +495,11 @@ def test_shell_leaves_current_checkpoint_storage_to_settings(tmp_path: Path) -> 
         with pytest.raises(AgentGatewayError) as denied:
             gateway.shell.execute_payload({**scope, "command": 'Remove-Item "moved archives/file"'})
         assert str(denied.value) == reason
+        download = 'Invoke-WebRequest -Uri https://example.invalid -OutFile "moved archives/file"'
+        assert gateway.shell.classify({**scope, "command": download})["reasons"] == [reason]
         for command in (
             f'Get-Content "{owner.checkpoint_log_path}"',
+            'Get-Content "moved archives/file" | Set-Content outside',
             'Copy-Item "moved archives/file" outside',
             'Set-Content "moved archives-other/file" value',
             f'Remove-Item "{default}"',
@@ -983,6 +994,13 @@ def test_high_risk_approval_reuses_the_same_exact_execution_parameters(tmp_path:
     )
     assert changed["approval_id"] != result["approval_id"]
     assert len(approvals.requests) == 2
+
+    approvals.mode = "approval"
+    switched = shell.execute(approved_payload(project, command=arguments["command"], timeout=45),
+                             agent_name="fixture-agent")
+    assert switched["approval_id"] != result["approval_id"]
+    assert switched["approval"]["permissionMode"] == "approval"
+    assert len(approvals.requests) == 3 and not processes.spawn_calls
 
 
 def test_unity_shell_approval_binds_the_trusted_task_without_accepting_param_forgery(

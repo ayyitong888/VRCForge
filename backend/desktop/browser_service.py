@@ -64,7 +64,7 @@ _READ_LINK = """function () {
     const target = (this.getAttribute('target') || this.ownerDocument.querySelector('base[target]')?.target || '').toLowerCase();
     return target && target !== '_self' ? '' : this.href;
 }"""
-_CLICK_ELEMENT = """function(label, ageOnly) {
+_CLICK_ELEMENT = """function(label, ageOnly, taskButton) {
     if (!this.isConnected || !(this instanceof HTMLElement) || this.matches(':disabled') ||
         this.closest('[inert],[aria-hidden="true"],[aria-disabled="true"]')) return false;
     const normalize = value => String(value || '').trim().replace(/\\s+/g, ' ');
@@ -73,6 +73,9 @@ _CLICK_ELEMENT = """function(label, ageOnly) {
     const inputLabel = this.matches('input[type=button],input[type=submit]') ? this.value : '';
     const names = [this.getAttribute('aria-label'), labelled, this.innerText, inputLabel, this.title];
     if (!names.some(name => normalize(name) === label)) return false;
+    if (taskButton && (this.form || this.hasAttribute('formaction') ||
+        this.closest('a,form,[role="form"],dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]')))
+        return 'site-choice';
     if (ageOnly) {
         const destination = [this.getAttribute('href'), this.getAttribute('formaction'),
                              this.closest('form')?.getAttribute('action')].join(' ');
@@ -317,6 +320,33 @@ def _is_age_confirmation(nodes: list[dict[str, Any]], target_node: dict[str, Any
     return False
 
 
+def _ordinary_task_button(browser: _Browser, url: str, target: _Target, current: dict, nodes: list[dict]) -> bool:
+    page = browser_url_identity(url)
+    if target.role != "button" or not page or page[:3] != browser.navigation_site:
+        return False
+    label = _normalized_label(target.label).strip("[]【】")
+    if label in _YES_LABELS | _NO_LABELS or _AGE_POSITIVE.fullmatch(label) or _AGE_QUESTION.search(label):
+        return False
+    # A generic button label can belong to a site choice. Inspect its existing
+    # accessibility scope, excluding text in unrelated controls and dialogs.
+    by_id = {node["nodeId"]: node for node in nodes if isinstance(node.get("nodeId"), str)}
+    scopes = _PAGE_CONTAINER_ROLES | _UNRELATED_CONTAINER_ROLES | _CLICK_ROLES | {"rootwebarea"}
+
+    def scope(node):
+        for _ in range(6):
+            node = by_id.get(node.get("parentId"), {})
+            if not node or _node_role(node) in scopes:
+                return node.get("nodeId")
+        return None
+
+    group = scope(current)
+    labels = [label, _node_label(by_id.get(group, {})), unquote(page[3]), unquote(page[4])]
+    labels.extend(_node_label(node) for node in nodes if not node.get("ignored")
+                  and _node_role(node) in {"heading", "statictext"} and scope(node) == group)
+    display = _normalized_label(" ".join(labels).replace("_", " "))
+    return not (_OTHER_CONSENT.search(display) or _SENSITIVE_NAVIGATION.search(display) or _AGE_QUESTION.search(display))
+
+
 class BrowserService:
     """Own browser lifetimes and authorize the exact turn or its trusted continuation."""
 
@@ -558,7 +588,15 @@ class BrowserService:
         age_confirmation = _is_age_confirmation(nodes, current)
         age_only = (authority != "approved" and browser.adult_confirmed and site not in browser.age_click_sites
                     and age_confirmation)
-        if authority != "approved" and not age_only:
+        task_button = (authority == "task" and not age_confirmation
+                       and _ordinary_task_button(browser, frame["url"], target, current, nodes))
+
+        def site_choice():
+            return {"ok": False, "status": "needs_user_action", "code": "browser_click_confirmation_required",
+                    "target": target_ref, "label": target.label, "site": site, "ageConfirmation": age_confirmation,
+                    "summary": "This browser control requires user approval before clicking."}
+
+        if authority != "approved" and not age_only and not task_button:
             navigation = None
             if target.role == "link" and not age_confirmation:
                 navigation = self._ordinary_navigation_target(browser, frame, target, cancelled)
@@ -567,9 +605,7 @@ class BrowserService:
                 browser.snapshot_page = None
                 self._navigate_document(browser, navigation, cancelled)
                 return self._read(browser, 0, cancelled)
-            return {"ok": False, "status": "needs_user_action", "code": "browser_click_confirmation_required",
-                    "target": target_ref, "label": target.label, "site": site, "ageConfirmation": age_confirmation,
-                    "summary": "This browser control requires user approval before clicking."}
+            return site_choice()
 
         fresh_frame = self._page_frame(browser, cancelled)
         if (fresh_frame["url"], fresh_frame["loaderId"], fresh_frame["id"]) != (*page, frame["id"]):
@@ -585,7 +621,7 @@ class BrowserService:
         try:
             result = self._tab_call(browser, "Runtime.callFunctionOn", cancelled,
                                     params={"objectId": object_id, "functionDeclaration": _CLICK_ELEMENT,
-                                            "arguments": [{"value": target.label}, {"value": age_only}],
+                                            "arguments": [{"value": target.label}, {"value": age_only}, {"value": task_button}],
                                             "returnByValue": True})
         finally:
             try:
@@ -594,9 +630,15 @@ class BrowserService:
                 pass  # The click can navigate and destroy this execution context.
         if result.get("exceptionDetails"):
             raise _BrowserError("The browser could not verify the click. Read the current tab before retrying.")
+        if result.get("result", {}).get("value") == "site-choice":
+            # Form submission was not dispatched. A decision may resume this exact control.
+            browser.targets[target_ref] = target
+            browser.snapshot_page = page
+            return site_choice()
         if result.get("result", {}).get("value") is not True:
             raise _StaleTarget("The control changed, was blocked, or could not be safely clicked. Read the tab again.")
-        receipt = {"ok": True, "status": "ok", "summary": "Clicked the approved browser control.",
+        summary = "Clicked the browser control." if task_button else "Clicked the approved browser control."
+        receipt = {"ok": True, "status": "ok", "summary": summary,
                    "clicked": True, "target": target_ref, "label": target.label, "site": site}
         try:
             return {**self._read(browser, 0, cancelled), **receipt}

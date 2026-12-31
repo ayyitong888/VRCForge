@@ -330,24 +330,8 @@ def delete_archives(service, checkpoint_ids):
             **{k: usage[k] for k in ("sizeBytes", "sizeMb", "archiveCount")}}
 
 
-def retained_bytes_by_project(rows, ids):
-    """Per-project baseline bytes matching retained_bytes()."""
-    counted = set()
-    by_project = {}
-    for row in rows:
-        if not row.get("blocked") and row["checkpointId"] in ids:
-            key = row["path"].parent.name
-            amount = row["archiveBytes"]
-            for obj in row["objects"]:
-                if obj not in counted:
-                    counted.add(obj)
-                    amount += row["objectSizes"].get(obj, 0)
-            by_project[key] = by_project.get(key, 0) + amount
-    return by_project
-
-
-def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None, headroom=False, baselines_out=None):
-    from checkpoint_unity_evidence import cleanup_checkpoint_evidence
+def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None):
+    """Collect unpublished writes and unreachable objects, never user snapshots."""
     config = service._ports.ensure_config()
     limit = normalize_checkpoint_archive_max_size_mb(
         config.checkpoint_archive_max_size_mb if max_size_mb is None else max_size_mb)
@@ -366,33 +350,20 @@ def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None, 
                  | service._original_archive_dependents(rows, records).keys())
     baselines = retained_ids(rows, records)
     protected.update(baselines)
-    baseline_by_project = retained_bytes_by_project(rows, baselines)
-    baseline_bytes = sum(baseline_by_project.values())
-    if baselines_out is not None:
-        baselines_out.clear()
-        baselines_out.update(baseline_by_project)
+    baseline_bytes = retained_bytes(rows, baselines)
     target = limit * MB + baseline_bytes
     deleted = []
     audit = service._ports.append_audit
     preserved = warnings(rows)
     if preserved:
         audit({"event": "checkpoint_archives_preserved", "warnings": preserved[:20], "count": len(preserved)})
-    if (limit > 0 and remaining > target) or any(row.get("residual") for row in rows):
+    residuals = [row for row in rows if row.get("residual")]
+    if residuals:
         counts, allowed = _inventory(rows)
-        rows.sort(key=lambda x: (not x.get("residual"), x["modifiedAt"], x["checkpointId"]))
-        # Leave a tenth free on background runs so every later write does not re-prune.
-        floor = None
         try:
-            for row in rows:
+            for row in residuals:
                 if stopped():
                     break
-                if not row.get("residual"):
-                    if floor is None:
-                        if limit <= 0 or remaining <= target:
-                            break
-                        floor = (target - limit * MB // 10) if headroom else target
-                    if remaining <= floor:
-                        break
                 cid, path = row["checkpointId"], row["path"]
                 if cid in protected or row.get("blocked"):
                     continue
@@ -403,8 +374,6 @@ def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None, 
                     continue
                 deleted.append(entry)
                 remaining -= entry["sizeBytes"]
-                if not row.get("residual"):
-                    cleanup_checkpoint_evidence(service, cid)
                 service._remove_empty_checkpoint_archive_parents(path.parent)
         finally:
             if deleted:

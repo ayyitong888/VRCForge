@@ -55,8 +55,8 @@ def _approved_reopen(recovery, payload, current):
     cid = recovery["checkpointId"]
     scope = recovery["transactionOperation"]["scope"]
     if not (approval.get("targetTool") == "vrcforge_restore_checkpoint"
-            and approval.get("status") == "applying" and approval.get("approvedAt") and approval.get("executionId")
-            and approval.get("requiresExplicitApproval") is True and approval.get("id") != recovery["approvalId"]
+            and approval.get("status") == "applying" and approval.get("executionId")
+            and restore_authorization.authorized_decision(approval) and approval.get("id") != recovery["approvalId"]
             and not args.get("_vrcforge_incident_restore_auto") and not args.get("_vrcforge_owned_rollback")
             and args.get("checkpointId", args.get("checkpoint_id")) == cid == payload.get("checkpointId")
             and checkpoint.get("id") == cid and checkpoint.get("approvalId") == recovery["approvalId"]
@@ -167,11 +167,11 @@ def conflict(entry, tool, args, key, owner_key, *, overlap=False, approval=None)
         if (tool == "vrcforge_resolve_interrupted_apply_recovery"
                 and ensure_dict(entry.get("transactionOperation")).get("missingCoreExecutionId")):
             if not checkpoints and not recoveries:
-                return True  # Never default a manual resolution to the latest incident.
+                return True  # Never default a resolution to the latest incident.
             if entry.get("checkpointId") in checkpoints or entry["id"] in recoveries:
-                if not (approval and approval.get("targetTool") == tool and approval.get("approvedAt")
-                        and approval.get("status") in {"approved", "applying"} and approval.get("id")
-                        and approval.get("requiresExplicitApproval") is True and not approval.get("autoApproved")
+                if not (approval and approval.get("targetTool") == tool
+                        and approval.get("status") in {"approved", "applying"}
+                        and restore_authorization.authorized_decision(approval)
                         and approval.get("id") != entry.get("approvalId")):
                     return True
         if (tool == "vrcforge_restore_checkpoint" and args.get("restoreMode") == "history"

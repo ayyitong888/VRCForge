@@ -81,8 +81,11 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         call("setup", "fixture_write", {"projectRoot": scope["projectRoot"], "value": "avatar configured"}),
         call("before", CAPTURE, {}),
         lambda request: _question(request, original, target, ["before"]),
-        call("change", TOGGLE, {"projectPath": scope["projectRoot"], "objectPath": part,
-                                "active": not local, "saveAssets": False}),
+        call("change", "call_tool", {
+            "tool": TOGGLE, "requested_change": "请修正可见性并重新检查",
+            "arguments": {"projectPath": scope["projectRoot"], "objectPath": part,
+                          "active": not local, "saveAssets": False},
+        }),
         call("after", CAPTURE, {}),
         *([] if local else [lambda _: call("audit", AUDIT, {
             "captureReceipt": receipt["captureReceipt"], "verificationQuestion": original, "reviewMode": "whole_group",
@@ -93,7 +96,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     gateway.resources.registry = McpResourceRegistry(tmp_path / "images")
     gateway.turns.runtime_planner._tool_image_reader = partial(read_native_tool_image_resource, gateway.resources)
     _set_mode(gateway, "roslyn_full_auto")
-    gateway.approval_transactions.auto_approval_reviewer = lambda _approval: "allow_auto"
+    gateway.approval_transactions.auto_approval_reviewer = lambda _: pytest.fail("Unexpected independent review")
     gateway.register_tool("vrcforge_progress_replace", "Update the task TODO.", "plan/preview",
                           gateway.progress_writes.replace, effect="session")
     gateway.register_tool(ASK, "Ask the user to review the images.", "plan/preview",
@@ -182,7 +185,8 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     assert rejected["pendingVisualReviewIds"] == [initial["questionId"]]
     assert rejected["completionEvidence"] == {"0": original_evidence["0"]}
 
-    second = run(gateway, tmp_path, **scope, clientTurnId="recheck", message=followup)
+    # settleOnly did not deliver a linked answer. The user now starts an independent correction.
+    second = run(gateway, tmp_path, **scope, clientTurnId="recheck", message="请修正可见性并重新检查。" + followup)
     [issue] = runtime_contexts(model.requests[-1], "questionTask")[-1]["openVisualFeedback"]
     assert issue["question"] == original
     assert issue["answer"] == ("手臂没了" if local else "整套没有显示")

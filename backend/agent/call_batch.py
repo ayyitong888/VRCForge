@@ -17,7 +17,9 @@ class CallBatch:
     """Hold the provider result open while the existing dispatcher executes each child."""
 
     def __init__(self, call_id, raw, tools, catalog, *, plans=None, project_root=None):
-        self.steps, self.delta = parse_batch(raw, tools, catalog, plans=plans, project_root=project_root)
+        self.steps, self.delta, self.requested_change = parse_batch(
+            raw, tools, catalog, plans=plans, project_root=project_root,
+        )
         self._initialize(call_id, project_root)
 
     def _initialize(self, call_id, project_root):
@@ -178,6 +180,8 @@ class CallBatch:
             self.resolved_arguments[step.id] = payload["skill_params"]
             if self.active_id not in self.started:
                 self._plan_reads(tools, catalog, classify)
+        if self.requested_change and self.index == 0:
+            payload["requested_change"] = self.requested_change
         if self.delta and self.index + (len(self.group) or 1) == len(self.steps):
             payload["progressDelta"] = self.delta
         return payload

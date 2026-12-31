@@ -91,7 +91,7 @@ def test_restart_keeps_recovery_archives_before_restore(tmp_path, monkeypatch, c
         assert "createdAssetPostState" not in source
     ids = {cid, dependency}
     if action == "prune":
-        result = owner.prune_checkpoint_archives(max_size_mb=1, headroom=True)
+        result = owner.prune_checkpoint_archives(max_size_mb=1)
         assert result["initialBytes"] - result["baselineBytes"] > 1024 * 1024
     else:
         result = owner.delete_checkpoint_archives(ids)

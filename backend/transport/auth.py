@@ -185,6 +185,15 @@ class DashboardAuth:
         expected = hmac.new(self.session_token.encode("utf-8"), message, hashlib.sha256).hexdigest()
         return "ipc" if hmac.compare_digest(proof.lower(), expected) else "http"
 
+    def require_checkpoint_owner(self, request: Request) -> None:
+        """Checkpoint edits belong to the signed-in desktop, never a tool approval."""
+        if (not self.session_token or not hmac.compare_digest(extract_bearer_token(request), self.session_token)
+                or self.request_transport_component(request) != "ipc"):
+            raise HTTPException(
+                status_code=403,
+                detail="blocked by policy: Only the user can edit or delete existing checkpoints in the desktop GUI.",
+            )
+
     def artifact_signature(self, relative_path: str, expires: int) -> str:
         message = f"{normalize_artifact_relative_path(relative_path)}\n{int(expires)}".encode("utf-8")
         return hmac.new(self.session_token.encode("utf-8"), message, hashlib.sha256).hexdigest()

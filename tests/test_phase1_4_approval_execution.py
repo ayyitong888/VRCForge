@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Event
 
 from dashboard_api_models import AgentApprovalScopeRequest
 
@@ -115,11 +117,7 @@ def test_internal_and_external_approvals_do_not_expire_after_ten_minutes(
     assert executed["status"] == "done"
 
 
-@pytest.mark.parametrize("structured_failure", [False, True])
-def test_multi_step_failure_stops_partial_and_resumes_remaining_steps_without_repeating_step_one(
-    tmp_path: Path,
-    structured_failure: bool,
-) -> None:
+def _three_step_write(tmp_path: Path, *, structured_failure: bool, full_permission: bool = False):
     project = _create_project(tmp_path)
     gateway = _new_gateway(tmp_path, "resume")
     service = gateway.approval_transactions
@@ -160,9 +158,23 @@ def test_multi_step_failure_stops_partial_and_resumes_remaining_steps_without_re
         ],
     )
 
+    if full_permission:
+        service.update_permission_state("roslyn_full_auto", acknowledge_roslyn_risk=True)
     req = service.create_apply_request(
         {"target_tool": "vrcforge_three_step_write", "arguments": {"projectRoot": str(project)}}
     )
+    return gateway, project, req, executed_steps, fail_second_step, observation
+
+
+@pytest.mark.parametrize("structured_failure", [False, True])
+def test_multi_step_failure_stops_partial_and_resumes_remaining_steps_without_repeating_step_one(
+    tmp_path: Path,
+    structured_failure: bool,
+) -> None:
+    gateway, _, req, executed_steps, fail_second_step, observation = _three_step_write(
+        tmp_path, structured_failure=structured_failure,
+    )
+    service = gateway.approval_transactions
     approval_id = req["approval"]["id"]
     assert service.approve(approval_id)["ok"] is True
 
@@ -186,6 +198,56 @@ def test_multi_step_failure_stops_partial_and_resumes_remaining_steps_without_re
     assert resumed["approval"]["status"] == "applied"
     assert executed_steps == ["0:step_one", "1:step_two", "1:step_two", "2:step_three"]
     assert executed_steps.count("0:step_one") == 1
+
+
+@pytest.mark.parametrize(("mode", "queued"), [
+    ("approval", False), ("auto", False), ("approval", True), ("roslyn_full_auto", True),
+])
+def test_mode_switch_preserves_partial_progress_but_not_queued_authority(tmp_path, mode, queued):
+    gateway, project, first, steps, fail_second, _ = _three_step_write(
+        tmp_path, structured_failure=True, full_permission=True,
+    )
+    service = gateway.approval_transactions
+    assert first["autoApproved"] and first["status"] == "partial"
+    approval_id = first["approval"]["id"]
+    checkpoint = first["approval"]["checkpoint"]
+    fail_second[0] = False
+    if queued:
+        yielded = Event()
+        assert service.try_acquire_background_project_read("reader", str(project), yielded)
+        with ThreadPoolExecutor(1) as pool:
+            try:
+                waiting = pool.submit(service.apply_approved, {"approval_id": approval_id})
+                assert yielded.wait(3)
+                service.update_permission_state("approval")
+                if mode == "roslyn_full_auto":
+                    service.update_permission_state(mode, acknowledge_roslyn_risk=True)
+                stopped = waiting.result(timeout=2)
+                assert stopped["status"] == "not_executed" and stopped["reason"] == "permission_changed"
+            finally:
+                service.release_background_project_read("reader", str(project))
+    else:
+        service.update_permission_state(mode)
+    pending, = service.list_approvals()
+    assert pending["status"] == "partial" and pending["planProgress"]["nextStepIndex"] == 1
+    assert pending["checkpoint"]["id"] == checkpoint["id"]
+    assert steps == ["0:step_one", "1:step_two"]
+    resumed = service.apply_approved({"approval_id": approval_id})
+    if mode != "roslyn_full_auto":
+        assert resumed["status"] == "awaiting_approval"
+        assert steps == ["0:step_one", "1:step_two"]
+        decisions = replace(
+            composition.APPROVAL_DECISIONS, transactions=service, goals=gateway.goal,
+            desktop=gateway.desktop, shell=gateway.shell, continuations=gateway.continuations,
+        )
+        scope = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False)
+        resumed = asyncio.run(decisions.approve(approval_id, scope))["execution"]
+    assert resumed["status"] == "done"
+    final, = service.list_approvals()
+    assert final["status"] == "applied" and final["permissionMode"] == mode
+    assert final["checkpoint"]["id"] == checkpoint["id"]
+    assert Path(checkpoint["archivePath"]).is_file()
+    assert steps == ["0:step_one", "1:step_two", "1:step_two", "2:step_three"]
 
 
 def test_double_approve_and_double_apply_execute_once_and_return_cached_receipt(

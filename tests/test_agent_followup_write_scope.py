@@ -1,11 +1,9 @@
 """Drive follow-ups and question continuations through the native turn owner."""
 
-import json
 from threading import Event
 
 import pytest
 
-from backend.approval.review import review_auto_approval
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_runtime_gateway import call, run
 
@@ -48,31 +46,29 @@ def test_manual_mode_local_play_after_user_input(tmp_path, answer_question):
     assert not any(a["status"] == "pending" for a in gateway.approval_transactions.list_approvals())
 
 
-@pytest.mark.parametrize("case", ["resume", "status", "complete", "edit"])
-def test_native_followup_reviews_only_the_current_unfinished_assignment(tmp_path, case):
+@pytest.mark.parametrize("case", ["resume", "status", "complete", "edit", "old_instruction"])
+def test_new_input_does_not_resume_work_from_an_old_task_or_todo(tmp_path, case):
     project = tmp_path / "UnityProject"
     objective = "Prepare both requested changes."
     message = "Proceed with the remaining work." if case == "resume" else "What have you finished?"
     progress = "vrcforge_progress_replace"
     item = {"id": "parts", "title": "Prepare both parts.",
             "status": "completed" if case == "complete" else "in_progress"}
-    gateway, _, writes = _write_gateway_for_mode(tmp_path, [
+    gateway, model, writes = _write_gateway_for_mode(tmp_path, [
         call("plan", progress, {"items": [item]}),
         {"role": "assistant", "content": "Here is the current plan."},
-        *[call(key, "fixture_write", {"projectRoot": str(project), "value": key})
-          for key in ("first", "second")],
+        call("first", "call_tool", {
+            "tool": "fixture_write", "arguments": {"projectRoot": str(project), "value": "first"},
+            **({"requested_change": message} if case == "resume" else
+               {"requested_change": objective} if case == "old_instruction" else {}),
+        }),
+        call("second", "fixture_write", {"projectRoot": str(project), "value": "second"}),
     ])
     _set_mode(gateway, "roslyn_full_auto")
     gateway.register_tool(progress, "Update progress.", "plan/preview", gateway.progress_writes.replace,
                           effect="session")
     reviews = []
-
-    def decide(prompt):
-        reviews.append(json.loads(prompt.splitlines()[-1]))
-        return json.dumps({"decision": "resume_task"} if case == "resume"
-                          else {"decision": "deny", "reason": "No current authorization to continue."})
-
-    gateway.approval_transactions.auto_approval_reviewer = lambda record: review_auto_approval(record, decide)
+    gateway.approval_transactions.auto_approval_reviewer = reviews.append
     run(gateway, project, message=objective, clientTurnId="original", maxAgenticTurns=2)
     source = {"source": "app_user_message", "sessionId": "native-session", "projectRoot": str(project),
               "clientTurnId": "followup", "message": message}
@@ -80,23 +76,18 @@ def test_native_followup_reviews_only_the_current_unfinished_assignment(tmp_path
         source["replacesClientTurnId"] = "original"
     result = run(gateway, project, message=message, clientTurnId="followup", maxAgenticTurns=2,
                  _humanUserMessageSource=source)
-    assert reviews
-    assert all(review["permissionMode"] == "roslyn_full_auto" for review in reviews)
-    review = reviews[0]
-    assert review["userObjective"] == message
-    if case in {"resume", "status"}:
-        assignment = review["unfinishedAssignment"]
-        assert assignment["objective"] == objective
-        assert [row["progressId"] for row in assignment["openWork"]] == ["parts"]
-    else:
-        assert "unfinishedAssignment" not in review
+    assert not reviews
+    assert not any(row["status"] == "pending" for row in gateway.approval_transactions.list_approvals())
+    assert "requested_change" in str(model.requests[2]["messages"])
     if case == "resume":
         assert [args["value"] for args in writes] == ["first", "second"]
+        assert len(model.requests) == 4
     else:
+        assert result["write"]["status"] == "not_executed"
+        assert result["plan"]["nextStep"] == "await_user_instruction"
+        assert result["plan"]["summary"] == result["write"]["reason"]
+        assert len(model.requests) == 3
         assert not writes
-        assert not any(row["status"] == "pending" for row in gateway.approval_transactions.list_approvals())
-        # The native turn may issue another planned action after the first denial.
-        assert len(reviews) == 2
 
 
 def _curve(project, key, clip, value):
@@ -126,7 +117,7 @@ def _curve_gateway(tmp_path, replies):
 @pytest.mark.parametrize(("entry", "blocking"), [
     *((entry, blocking) for entry in ("text", "custom", "handoff", "visual", "annotated") for blocking in (True, False)),
 ])
-def test_answer_can_confirm_one_active_assignment_for_multiple_writes(tmp_path, blocking, entry):
+def test_live_answer_keeps_execution_for_multiple_writes(tmp_path, blocking, entry):
     project = tmp_path / "UnityProject"
     progress, ask = "vrcforge_progress_replace", "vrcforge_ask_user"
     objective = "Prepare both parts after I confirm the preview."
@@ -178,20 +169,21 @@ def test_answer_can_confirm_one_active_assignment_for_multiple_writes(tmp_path, 
                           gateway.continuations.call_user if ask == "vrcforge_call_user"
                           else gateway.continuations.create_runtime_question, effect="session")
     gateway.register_tool("fixture_read", "Inspect.", "read/debug", read, write=False)
-    gateway.approval_transactions.auto_approval_reviewer = lambda record: review_auto_approval(
-        record, lambda prompt: reviews.append(json.loads(prompt.splitlines()[-1])) or '{"decision":"resume_task"}')
+    gateway.approval_transactions.auto_approval_reviewer = reviews.append
     run(gateway, project, message=objective, clientTurnId="origin", maxAgenticTurns=7)
     if blocking:
         gateway.turns._runtime_turn_completed = lambda _: done.set()
         answer()
         assert done.wait(5)
     assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
-    review, = reviews
-    assert review["question"] == question
-    assert review["currentAnswer"] == reply["answer"]
+    assert not reviews
+    approvals = list(gateway.approval_transactions._ports.state.approvals.values())
+    assert len(approvals) == 2 and all(row["status"] == "applied" for row in approvals)
+    current = approvals[0]["taskContext"]["currentWriteRequest"]
+    assert current["question"] == question and current["text"] == reply["answer"]
     if entry == "annotated":
-        assert review["hasAnswerAttachments"] is True and "data:image" not in json.dumps(review)
-    assert review["unfinishedAssignment"]["objective"] == objective
+        assert current["hasAnswerAttachments"] is True
+    assert current["assignmentObjective"] == objective
     assert writes == [("Assets/Parts.anim", 20), ("Assets/Parts.anim", 35)]
 
 
@@ -203,7 +195,7 @@ def test_revision_replaces_the_rejected_proposal_and_scopes_later_writes(tmp_pat
         call("start", progress, {"items": [{"id": "fit", "title": objective, "status": "in_progress"}]}),
         _curve(project, "proposal", "Old", 10),
         _curve(project, "revision", "Fit", 20), _curve(project, "refine", "Fit", 35),
-        _curve(project, "unrelated", "Other", 40),
+        {"role": "assistant", "content": "Only Fit was adjusted."},
     ])
     gateway.register_tool(progress, "Update progress.", "plan/preview", gateway.progress_writes.replace, effect="session")
     _set_mode(gateway, "approval")
@@ -213,22 +205,17 @@ def test_revision_replaces_the_rejected_proposal_and_scopes_later_writes(tmp_pat
                                                  deny_reason_code="wrong_target", note="Keep the rest intact.")
     _set_mode(gateway, "roslyn_full_auto")
     evidence = []
-    def decide(prompt):
-        row = json.loads(prompt.splitlines()[-1])
-        evidence.append(row)
-        return ('{"decision":"resume_task"}' if row["arguments"]["clipPath"] == "Assets/Fit.anim"
-                else '{"decision":"deny","reason":"Different asset."}')
-    service.auto_approval_reviewer = lambda record: review_auto_approval(record, decide)
+    service.auto_approval_reviewer = evidence.append
     result = gateway.continuations.resume_runtime_task_after_approval(
         revision["approval"], revision, revision_requested=True)
     assert writes == [("Assets/Fit.anim", 20), ("Assets/Fit.anim", 35)]
-    assert result["write"]["status"] == "not_executed"
+    assert not evidence
     assert "approval_id" not in result
     assert not any(row["status"] == "pending" for row in service.list_approvals())
-    assert [row["arguments"]["clipPath"] for row in evidence] == ["Assets/Fit.anim", "Assets/Other.anim"]
-    for row in evidence:
-        assert row["userObjective"] == objective
+    records = list(service._ports.state.approvals.values())
+    assert len(records) == 3 and records[0]["status"] != "applied"
+    for row in records[1:]:
         assert row["permissionMode"] == "roslyn_full_auto"
-        assert row["requestedRevision"] == {"reasonCode": "wrong_target", "reason": "Adjust Fit only.",
-                                            "note": "Keep the rest intact."}
-        assert row["unfinishedAssignment"]["objective"] == objective
+        current = row["taskContext"]["currentWriteRequest"]
+        assert current["requestedRevision"] == {"reasonCode": "wrong_target", "reason": "Adjust Fit only.",
+                                                "note": "Keep the rest intact."}

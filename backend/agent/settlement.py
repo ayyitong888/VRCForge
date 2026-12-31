@@ -300,6 +300,7 @@ def select_terminal_plan(
         or last_plan.get("reason") in {"tool_poll_timeout", "tool_observation_unavailable"}
         or str(last_plan.get("nextStep") or "") in {
             "plan_mode_blocked",
+            "await_user_instruction",
             "cancelled",
             "paused",
             "context_compaction_required",

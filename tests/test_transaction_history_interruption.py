@@ -14,12 +14,13 @@ from backend.approval import restore_publication
 from backend.approval.recovery import AgentCheckpointRecoveryService
 from backend.approval.snapshot_store import SnapshotArchive
 from backend.common.values import utc_now_iso
+from backend.tools.contracts import AgentGatewayError
 from backend.unity import scene_authoring, transaction
 from backend.unity.transaction_contract import CORE, NAME
 from tests.test_batch_writes import group, transaction_service
 from tests.test_checkpoint_restore_publication import _history
 from tests.test_checkpoint_restore_resume import _apply, _request
-from tests.test_transaction_recheck import RESTORE, _core, _crash, _gateway, recheck
+from tests.test_transaction_recheck import RESTORE, _core, _crash, _gateway, _restart, recheck
 from unity_write_operation_polling import SCHEMA
 
 
@@ -56,6 +57,9 @@ def _ordinary_writer(root, patch, completed):
 
 def _open(root, *, completed=False):
     gateway = _gateway(root)
+    # This exercise intentionally interrupts a separately approved restore.
+    with gateway.external_config.edit_config() as config:
+        config.execution_mode = "approval"
     owner, service = gateway.approval_transactions, gateway.checkpoint_recovery
     owner.register_write_handler(RESTORE, "Restore", "high", service.restore_checkpoint,
                                  request_preparer=service.prepare_restore_approval)
@@ -107,7 +111,7 @@ def _child(root, case, step):
 
 
 def _maintenance(service, project, ids):
-    # Force real headroom cleanup without changing the four files in the Core receipt.
+    # Exceed the budget without changing the four files in the Core receipt.
     name = "Assets/pressure.bin"
     (project / name).write_bytes(Random(5).randbytes(1_200_000))
     extra = service._create_archive_checkpoint(project, {
@@ -116,18 +120,45 @@ def _maintenance(service, project, ids):
     }, exact_files=[name])
     assert extra["ok"], extra
     start = perf_counter()
-    pruned = service.prune_checkpoint_archives(max_size_mb=1, headroom=True)
+    pruned = service.prune_checkpoint_archives(max_size_mb=1)
     deleted = service.delete_checkpoint_archives(ids)
     print("maintenance_ms", round(1000 * (perf_counter() - start), 2),
           "pruned", [row["checkpointId"] for row in pruned["deleted"]], "manual", deleted["deletedCount"])
     assert pruned["initialBytes"] - pruned["baselineBytes"] > 1024 * 1024
-    assert [row["checkpointId"] for row in pruned["deleted"]] == [extra["id"]]
+    assert pruned["overLimit"] and not pruned["deleted"]
+    assert Path(extra["archivePath"]).exists()
+    assert service.delete_checkpoint_archives([extra["id"]])["deletedCount"] == 1
     assert deleted["deletedCount"] == 0
 
 
 def _protected(service, ids):
     rows = service.checkpoint_archive_usage()["archives"]
     return {row["checkpointId"] for row in rows if row["protected"] and row["autoCleanupProtected"]} & ids
+
+
+def test_full_permission_history_waits_for_the_original_writer(tmp_path, monkeypatch):
+    gateway, entry = _restart(tmp_path, "offline")
+    owner, service = gateway.approval_transactions, gateway.checkpoint_recovery
+    owner.register_write_handler(RESTORE, "Restore", "high", service.restore_checkpoint,
+                                 request_preparer=service.prepare_restore_approval)
+    project = Path(entry["projectRoot"])
+    state = _core(monkeypatch, project)
+    state["occupancy"] = "running"
+    assert not recheck(owner, entry)["recovery"]["transactionOperation"].get("terminal")
+    paths = [project / name for name in entry["transactionOperation"]["scope"]["absent"]]
+    original = [path.read_bytes() for path in paths]
+    args = {"checkpointId": entry["checkpointId"], "restoreMode": "history", "projectRoot": str(project)}
+    with pytest.raises(AgentGatewayError) as conflict:
+        owner.create_apply_request({"target_tool": RESTORE, "arguments": args})
+    assert conflict.value.status_code == 409
+    assert [path.read_bytes() for path in paths] == original
+    state["occupancy"] = "absent"
+    assert recheck(owner, entry)["recovery"]["transactionOperation"]["terminal"]
+    request = owner.create_apply_request({"target_tool": RESTORE, "arguments": args})
+    assert request["autoApproved"] and request["permissionMode"] == "roslyn_full_auto"
+    assert request["result"]["diskVerified"] and request["result"]["unityReloadPending"]
+    assert not any(path.exists() for path in paths)
+    assert len((tmp_path / "dispatch.jsonl").read_text().splitlines()) == 1
 
 
 def test_history_of_resolved_legacy_checkpoint_does_not_reopen_incident(tmp_path, monkeypatch):

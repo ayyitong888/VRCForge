@@ -100,11 +100,15 @@ def test_world_renderer_material_slot_and_scene_save_use_generic_batch(group, mo
             "globalObjectId": {"$from": "renderer", "pointer": "/globalObjectId"}}},
     ]
     # The ordinary read is ordered after the committed write group without business-name routing.
-    model.replies = iter([batch(*steps), finish])
-    result = run(gateway, group["project"], message="Create and bind the material, save the scene, then inspect the slot.",
+    change = "Create and bind the material, save the scene, then inspect the slot."
+    model.replies = iter([batch(*steps, requested_change=change), finish])
+    result = run(gateway, group["project"], message=change,
                  history=[{"role": "user", "content": "Use the active World scene."}], maxAgenticTurns=2)
     assert "error" not in result, result
-    assert len(group["preview"]) == len(group["review"]) == len(group["checkpoint"]) == len(group["apply"]) == 1, batch_result(model)
+    assert not group["review"]
+    assert len(group["preview"]) == len(group["checkpoint"]) == len(group["apply"]) == 1, result
+    approved, = group["owner"]._ports.state.approvals.values()
+    assert approved["status"] == "applied"
     assert group["apply"][0]["steps"][1]["args"]["target"] == renderer_id
     receipt = batch_result(model)
     assert not receipt["batch"]["notExecuted"], receipt

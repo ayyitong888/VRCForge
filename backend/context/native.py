@@ -222,9 +222,12 @@ def build_native_plan_request(
                       "description": "Exact user wording authorizing this checkpoint setting. Preserve its text verbatim."},
         },
     }
+    task_fields = ({"requested_change": tool_selection.REQUESTED_CHANGE}
+                   if observe.get("fullPermission") and not child_read_only and not observe.get("planMode") else {})
     control_schema = {
         "type": "object", "additionalProperties": False, "required": ["action"],
         "properties": {
+            **task_fields,
             "action": {
                 "type": "string", "enum": control_actions,
                 "description": action_description,
@@ -261,17 +264,7 @@ def build_native_plan_request(
     )
     if any(tool.name in tool_selection.RUNTIME_DISPATCH_NAMES for tool in dispatch_tools):
         raise ValueError("Native runtime control name conflicts with the catalog.")
-    dispatcher = tool_contracts.PlannerTool("call_tool",
-        "When to use: one operation from the current directory or availableToolNames. "
-        "When NOT to use: for multiple decided operations prefer call_batch. Never call unknown, unloaded or revoked tools or controls here. "
-        "Negative example: loading a tool does not approve its writes. The host validates its schema, current permissions and approval.",
-        "runtime/dispatch", effect=ToolEffect.SESSION, input_schema={"type": "object", "additionalProperties": False,
-            "required": ["tool", "arguments"], "properties": {
-                "tool": {"type": "string", "minLength": 1},
-                "arguments": {"type": "object", "additionalProperties": True},
-                **({"progressDelta": tool_selection.PROGRESS_DELTA} if not child_read_only and any(
-                    t.runtime_name == "vrcforge_progress_update" for t in catalog.visible_tools) else {}),
-                **({} if child_read_only else {"checkpoint_choice": checkpoint_choice_schema})}})
+    dispatcher = tool_selection.single_dispatcher(catalog, child_read_only, task_fields, checkpoint_choice_schema)
     navigation = [tool_contracts.PlannerTool(name, description, "runtime/navigation", runtime_name="vrcforge_" + name,
                               effect=ToolEffect.SESSION,
                               input_schema=planner_schemas.planner_tool_input_schema("vrcforge_" + name, tool_block_ids=tool_block_ids)) for name, description in (

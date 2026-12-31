@@ -172,6 +172,42 @@ def is_unity_project_root(path: Path) -> bool:
     return (path / "Assets").is_dir() and (path / "Packages").is_dir() and (path / "ProjectSettings").is_dir()
 
 
+CHECKPOINT_POLICY_REASON = "blocked by policy: checkpoints can only be managed in Settings."
+
+
+def checkpoint_target_overlaps(path: Path, protected_paths: tuple[Path, ...], *, removing: bool) -> bool:
+    """Guard both the directory entry itself and its destination through links."""
+    path = Path(os.path.abspath(path))
+    wildcard = "*" in str(path) or "?" in str(path)
+
+    def overlaps(target: Path, protected: Path) -> bool:
+        if target.is_relative_to(protected) or (removing and protected.is_relative_to(target)):
+            return True
+        return wildcard and (protected.match(target) or any(protected.match(p) for p in target.parents)
+                             or (removing and any(p.match(target) for p in protected.parents)))
+
+    def is_evidence(target: Path) -> bool:
+        library = next((part for part in (target, *target.parents) if part.name.casefold() == "library"), None)
+        if library is None:
+            if not removing or not (target / "Library/VRCForge/CheckpointEvidence").is_dir():
+                return False
+            library = target / "Library"
+        evidence = library / "VRCForge/CheckpointEvidence"
+        return (overlaps(target, evidence) and (target.is_relative_to(evidence) or evidence.is_dir())
+                and is_unity_project_root(library.parent))
+
+    if any(overlaps(path, protected) for protected in protected_paths) or is_evidence(path):
+        return True
+    try:
+        resolved = path.resolve()
+        return (resolved != path and is_evidence(resolved)) or any(
+            overlaps(resolved, protected.resolve()) for protected in protected_paths
+        )
+    except (OSError, RuntimeError, ValueError):
+        # The lexical target has already been checked, even for a broken link.
+        return False
+
+
 def run_git(
     cwd: Path, args: list[str], timeout_seconds: int = 30, *,
     binary: bool = False, stdin: bytes | None = None, index_file: Path | None = None,

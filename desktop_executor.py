@@ -981,10 +981,10 @@ class WindowsDesktopController:
         process_name = Path(str(window.get("processPath") or "")).name.casefold()
         own_pids = (os.getpid(), os.getppid())
         if (window.get("processId") in own_pids or window.get("rootOwnerProcessId") in own_pids
-                or is_activity_window(window.get("windowHandle")) or is_activity_window(window.get("rootOwnerWindowHandle"))):
-            return "Computer Use cannot control or inspect VRCForge's own window; target another application."
-        if process_name in self.SELF_PROCESS_NAMES or Path(str(window.get("applicationProcessPath") or "")).name.casefold() in self.SELF_PROCESS_NAMES:
-            return "Computer Use cannot control or inspect VRCForge's own window; target another application."
+                or is_activity_window(window.get("windowHandle")) or is_activity_window(window.get("rootOwnerWindowHandle"))
+                or process_name in self.SELF_PROCESS_NAMES
+                or Path(str(window.get("applicationProcessPath") or "")).name.casefold() in self.SELF_PROCESS_NAMES):
+            return "blocked by policy: Computer Use cannot control or inspect VRCForge's own window."
         return ""
 
     def _resolve_read_window(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -996,9 +996,6 @@ class WindowsDesktopController:
 
     def _resolve_input_window(self, params: dict[str, Any]) -> dict[str, Any]:
         window = self._resolve_read_window(params)
-        reason = self._self_target_reason(window)
-        if reason:
-            raise DesktopExecutorError(reason)
         if self._is_unity_window(window) and not self._is_bound_unity_window(window, params):
             raise DesktopExecutorError("Unity input requires an action authorized for this project's Editor.")
         return window

@@ -158,6 +158,49 @@ def test_decision_returns_before_worker_consumes_prompt(tmp_path):
                 owner._desktop_action_condition.notify_all()
 
 
+def test_mode_change_releases_pending_foreground_application_without_reusing_once(tmp_path):
+    import asyncio
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from backend.host.composition import APP_SETTINGS
+
+    gateway = _enabled_gateway(tmp_path)
+    owner = gateway.desktop
+    settings = replace(APP_SETTINGS, permissions=gateway.approval_transactions, desktop=owner,
+                       logs=AsyncMock(), broadcast=AsyncMock())
+    action = {"sessionId": "chat", "turnId": "turn", "actionId": "input", "taskApplicationAuthority": True}
+    app = r"C:\Fixture\Editor.exe"
+    stop = threading.Event()
+
+    def switch(mode):
+        asyncio.run(settings.update_agentic_app_permission(mode, acknowledge_roslyn_risk=mode == "roslyn_full_auto"))
+
+    with ThreadPoolExecutor(1) as pool:
+        def request():
+            dispatch = pool.submit(owner.authorize_application, action, app, stop.is_set)
+            with owner._desktop_action_condition:
+                assert owner._desktop_action_condition.wait_for(lambda: owner.pending_application("input") == app, timeout=3)
+            return dispatch
+
+        try:
+            switch("approval")
+            manual = request()
+            owner.decide_application("input", app, "once")
+            manual.result(timeout=3)
+            assert owner.application_allowed(action, app)
+            switch("auto")
+            assert not owner.application_allowed(action, app)
+            pending = request()
+            switch("roslyn_full_auto")
+            pending.result(timeout=3)
+            assert owner.pending_application("input") is None
+            assert not owner.application_allowed({**action, "taskApplicationAuthority": False}, app)
+            switch("approval")
+            assert not owner.application_allowed(action, app)
+        finally:
+            stop.set()
+
+
 @pytest.mark.parametrize("pending", ["application", "desktop"])
 def test_desktop_capture_lease_rejects_pending_confirmation(tmp_path, pending):
     owner = _enabled_gateway(tmp_path).desktop

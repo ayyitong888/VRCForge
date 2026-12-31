@@ -184,6 +184,7 @@ class ExternalMcpApproval:
 
         stored_prepared = ensure_dict(record.get("prepared"))
         stored_prepared["_externalOperationId"] = operation_id
+        stored_prepared["_desktopDecision"] = decision
         self.audit.append(
             {
                 "event": "external_mcp_confirmation_accepted",
@@ -234,6 +235,12 @@ class ExternalMcpApproval:
             **({"taskContext": {"checkpointUserPolicy": checkpoint_policy}} if checkpoint_policy else {}),
             "createdAt": record["createdAt"],
         }))
+
+    def _retire_external_mcp_confirmations_locked(self) -> None:
+        # Permission changes hold the same gateway lock as desktop decisions and consumption.
+        for operation_id, record in tuple(self._external_mcp_write_confirmations.items()):
+            if record.get("desktopDecision") != "reject":
+                del self._external_mcp_write_confirmations[operation_id]
 
     def list_external_mcp_pending_confirmations(self) -> list[dict[str, Any]]:
         with self._lock:

@@ -56,7 +56,8 @@ def _project(root: Path) -> Path:
     return project
 
 
-def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary() -> None:
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary(mode) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         project = _project(root)
@@ -66,11 +67,12 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
         gateway = AgentGateway(root / "config" / "gateway.json", root / "audit")
         config = gateway.external_config.ensure_config()
         config.enabled = True
-        config.execution_mode = "approval"
+        config.execution_mode = mode
         gateway.external_config.save_config(config)
+        gateway.approval_transactions.auto_approval_reviewer = lambda _: pytest.fail("Unexpected chat repair review")
         gateway.approval_transactions.register_write_handler(
             "vrcforge_repair_project_chat_store",
-            "Repair a digest-bound project chat transcript store after explicit approval.",
+            "Repair a digest-bound project chat transcript store under the current permission mode.",
             "medium",
             chat_repair.repair_project_chat_store_sync,
             external_mcp_capability="digest_bound_chat_store_repair_v1",
@@ -94,21 +96,26 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
             "expectedDigest": hashlib.sha256(original).hexdigest(),
             "storeId": store_id,
         }
-        pending = gateway.external_tools.call_external_mcp_tool(name, arguments, agent_name="external-test")
-        assert pending["status"] == "awaiting_approval"
-        assert pending["confirmation"]["decisionSurface"] == "vrcforge_app"
-        assert pending["mutationStarted"] is False
-        assert store.read_bytes() == original
-        assert list(project.glob(".vrcforge/chat-transcripts.json.vrcforge-backup-*")) == []
-
-        confirmation = review_external_proposal(gateway, pending)
-        applied = gateway.external_tools.call_external_mcp_tool(
-            name,
-            {**arguments, "confirmation": confirmation},
-            agent_name="external-test",
-        )
+        first = gateway.external_tools.call_external_mcp_tool(name, arguments, agent_name="external-test")
+        if mode == "roslyn_full_auto":
+            assert not gateway.list_external_mcp_pending_confirmations()
+            applied = first
+        else:
+            assert first["status"] == "awaiting_approval"
+            assert first["confirmation"]["decisionSurface"] == "vrcforge_app"
+            assert first["mutationStarted"] is False
+            assert store.read_bytes() == original
+            assert list(project.glob(".vrcforge/chat-transcripts.json.vrcforge-backup-*")) == []
+            confirmation = review_external_proposal(gateway, first)
+            applied = gateway.external_tools.call_external_mcp_tool(
+                name,
+                {**arguments, "confirmation": confirmation},
+                agent_name="external-test",
+            )
         assert applied["status"] == "done", applied
         assert target_effect_verified(applied)
+        checkpoint, = gateway.checkpoint_recovery.list_checkpoints()["checkpoints"]
+        assert checkpoint["targetTool"] == name
         assert not store.exists()
         backup = next(project.glob(".vrcforge/chat-transcripts.json.vrcforge-backup-*"))
         assert backup.read_bytes() == original

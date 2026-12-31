@@ -184,8 +184,11 @@ def _blocked(owner, tool, arguments, root, **kwargs):
     assert exc.value.status_code == 409
 
 
-def test_legacy_journal_manual_offline_restore_and_reopen(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_legacy_journal_offline_restore_and_reopen(tmp_path, monkeypatch, mode):
     gateway, entry = _restart(tmp_path, "legacy")
+    with gateway.external_config.edit_config() as config:
+        config.execution_mode = mode
     assert not (tmp_path / "dispatch.jsonl").exists() and "transactionOperation" not in entry
     owner, recovery = gateway.approval_transactions, gateway.checkpoint_recovery
     project = Path(entry["projectRoot"])
@@ -221,11 +224,16 @@ def test_legacy_journal_manual_offline_restore_and_reopen(tmp_path, monkeypatch)
     preview = recovery.preview_restore_checkpoint(args)
     assert preview["ok"] and preview["changedFiles"]
     print("legacy preview", preview["changedFiles"])
-    approval = owner.create_apply_request({"target_tool": RESTORE, "arguments": args,
-                                           "reason": "Restore reviewed files"})["approval"]
-    assert approval["requiresExplicitApproval"]
-    owner.approve(approval["id"])
-    result = owner.apply_approved({"approval_id": approval["id"]})
+    request = owner.create_apply_request({"target_tool": RESTORE, "arguments": args,
+                                          "reason": "Restore reviewed files"})
+    approval = request["approval"]
+    if mode == "roslyn_full_auto":
+        assert request["autoApproved"] and not approval.get("requiresExplicitApproval")
+        result = request
+    else:
+        assert request["status"] == "pending" and approval["requiresExplicitApproval"]
+        owner.approve(approval["id"])
+        result = owner.apply_approved({"approval_id": approval["id"]})
     assert result["status"] == "pending", result.get("error") or result.get("result")
     assert result["result"]["diskRestored"] and result["result"]["diskVerified"]
     assert not any(path.exists() for path in paths)
@@ -332,8 +340,11 @@ def test_legacy_restore_requires_bound_independent_approval(interrupted, group, 
     assert not state["queries"]
 
 
-def test_legacy_manual_resolution_uses_the_selected_incident(interrupted, group):
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_legacy_resolution_uses_the_selected_incident(interrupted, group, mode):
     owner, entry, state = interrupted
+    with group["gateway"].external_config.edit_config() as config:
+        config.execution_mode = mode
     recovery = group["gateway"].checkpoint_recovery
     owner.register_write_handler(RESOLVE, "Resolve", "medium", recovery.resolve_interrupted_apply_recovery)
     owner._ports.checkpoint.append_apply_recovery_entry({**entry, "transactionOperation": {}})
@@ -345,10 +356,13 @@ def test_legacy_manual_resolution_uses_the_selected_incident(interrupted, group)
     assert recheck(owner, entry)["recheck"]["status"] == "interrupted_unknown"
     request = owner.create_apply_request({"target_tool": RESOLVE, "arguments": args,
                                           "reason": "Confirm the selected recovery manually"})
-    assert request["status"] == "pending" and request["approval"]["requiresExplicitApproval"]
-    approval_id = request["approval"]["id"]
-    owner.approve(approval_id)
-    assert owner.apply_approved({"approval_id": approval_id})["status"] == "done"
+    if mode == "roslyn_full_auto":
+        assert request["autoApproved"] and request["status"] == "done", request
+    else:
+        assert request["status"] == "pending" and request["approval"]["requiresExplicitApproval"]
+        approval_id = request["approval"]["id"]
+        owner.approve(approval_id)
+        assert owner.apply_approved({"approval_id": approval_id})["status"] == "done"
     assert not owner._ports.checkpoint.active_apply_recoveries() and not state["queries"]
 
 

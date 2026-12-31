@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from dashboard_api_models import (
     AdjustmentCheckpointCreateRequest,
@@ -13,12 +13,13 @@ from dashboard_api_models import (
 )
 from backend.approval.recovery import AgentCheckpointRecoveryService
 from backend.tools.contracts import AgentGatewayError
+from backend.transport.auth import DashboardAuth
 from backend.transport.errors import runtime_http_error
 
 
 def build_router(
     recovery: AgentCheckpointRecoveryService, *,
-    apply_restore, request_restore,
+    auth: DashboardAuth, apply_restore, request_restore,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -27,7 +28,9 @@ def build_router(
         return recovery.list_adjustment_checkpoints({"kind": kind, "projectRoot": projectRoot, "avatarPath": avatarPath, "limit": limit, "includeDeleted": includeDeleted})
 
     @router.post("/api/app/adjustment-checkpoints")
-    def app_create_adjustment_checkpoint(request: AdjustmentCheckpointCreateRequest) -> dict[str, Any]:
+    def app_create_adjustment_checkpoint(request: AdjustmentCheckpointCreateRequest, http: Request) -> dict[str, Any]:
+        if request.overwrite:
+            auth.require_checkpoint_owner(http)
         try:
             payload = recovery.create_adjustment_checkpoint(request.model_dump(by_alias=True, exclude_none=True))
         except AgentGatewayError as exc:
@@ -48,7 +51,8 @@ def build_router(
         return payload
 
     @router.put("/api/app/adjustment-checkpoints/{entry_id}")
-    def app_update_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointUpdateRequest) -> dict[str, Any]:
+    def app_update_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointUpdateRequest, http: Request) -> dict[str, Any]:
+        auth.require_checkpoint_owner(http)
         try:
             payload = recovery.update_adjustment_checkpoint(entry_id, request.model_dump(by_alias=True, exclude_none=True))
         except AgentGatewayError as exc:
@@ -58,14 +62,19 @@ def build_router(
         return payload
 
     @router.delete("/api/app/adjustment-checkpoints/{entry_id}")
-    def app_delete_adjustment_checkpoint(entry_id: str, hardDelete: bool = False) -> dict[str, Any]:
-        payload = recovery.delete_adjustment_checkpoint(entry_id, {"hardDelete": hardDelete})
+    def app_delete_adjustment_checkpoint(entry_id: str, http: Request, hardDelete: bool = False) -> dict[str, Any]:
+        auth.require_checkpoint_owner(http)
+        try:
+            payload = recovery.delete_adjustment_checkpoint(entry_id, {"hardDelete": hardDelete})
+        except AgentGatewayError as exc:
+            raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
         if not payload.get("ok"):
             raise HTTPException(status_code=404, detail=payload.get("error") or "Adjustment checkpoint was not found.")
         return payload
 
     @router.post("/api/app/adjustment-checkpoints/{entry_id}/select")
-    def app_select_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointSelectRequest) -> dict[str, Any]:
+    def app_select_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointSelectRequest, http: Request) -> dict[str, Any]:
+        auth.require_checkpoint_owner(http)
         try:
             payload = recovery.select_adjustment_checkpoint(entry_id, request.model_dump(by_alias=True, exclude_none=True))
         except AgentGatewayError as exc:
@@ -75,7 +84,8 @@ def build_router(
         return payload
 
     @router.post("/api/app/adjustment-checkpoints/{entry_id}/overwrite")
-    def app_overwrite_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointOverwriteRequest) -> dict[str, Any]:
+    def app_overwrite_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointOverwriteRequest, http: Request) -> dict[str, Any]:
+        auth.require_checkpoint_owner(http)
         try:
             payload = recovery.overwrite_adjustment_checkpoint(entry_id, request.model_dump(by_alias=True, exclude_none=True))
         except AgentGatewayError as exc:

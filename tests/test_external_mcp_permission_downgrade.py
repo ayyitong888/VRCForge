@@ -122,6 +122,8 @@ def test_external_write_obeys_per_action_approval_mode(tmp_path: Path, risk: str
     ("medium", "allow_auto", "Requires a manual decision for this exact tool.", None, "awaiting_approval"),
     ("low", "unavailable", "", None, "awaiting_approval"),
     ("medium", "allow_auto", "", "approval", "not_executed"),
+    ("medium", "manual", "", "roslyn_full_auto", "not_executed"),
+    ("medium", "allow_auto", "", "roslyn_full_auto", "not_executed"),
 ])
 def test_external_auto_uses_only_the_app_review_for_eligible_writes(
     tmp_path, risk, decision, manual_reason, mode_after_review, expected,
@@ -177,3 +179,30 @@ def test_external_auto_without_app_task_context_waits_for_manual_review(tmp_path
 
     result = gateway.external_tools.call_external_mcp_tool(name, {"value": 1})
     assert result["status"] == "awaiting_approval"
+
+
+@pytest.mark.parametrize("mode", ["approval", "auto"])
+@pytest.mark.parametrize("decision", [None, "approve", "reject"])
+def test_external_confirmation_cannot_survive_switching_away_and_back(tmp_path, mode, decision):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    with gateway.external_config.edit_config() as config:
+        config.enabled = True
+        config.execution_mode = mode
+    service = gateway.approval_transactions
+    name = "vrcforge_permission_probe"
+    service.register_write_handler(name, "Check pending decisions.", "high",
+                                   lambda _: pytest.fail("Stale decision reached the handler"))
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
+    call = gateway.external_tools.call_external_mcp_tool
+    proposal = call(name, {"value": 1})
+    assert proposal["status"] == "awaiting_approval"
+    service.update_permission_state(mode)
+    assert gateway.owns_external_mcp_confirmation(proposal["operationId"])
+    if decision:
+        review_external_proposal(gateway, proposal, decision)
+    service.update_permission_state("roslyn_full_auto", acknowledge_roslyn_risk=True)
+    service.update_permission_state(mode)
+    assert not gateway.list_external_mcp_pending_confirmations()
+    result = call(name, {"value": 1, "confirmation": proposal["confirmation"]})
+    assert result["reason"] == ("user_rejected" if decision == "reject" else "invalid_confirmation")
+    assert result["mutationStarted"] is False and result["committed"] is False

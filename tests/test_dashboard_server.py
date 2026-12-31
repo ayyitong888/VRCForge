@@ -604,6 +604,11 @@ async def isolated_dashboard_startup_tasks():
             await host_lifecycle.on_shutdown()
 
 
+def _desktop_checkpoint_headers(method: str, target: str):
+    from tests.test_doctor_sidebar import _ipc_headers
+    return {"Authorization": "Bearer sidebar-fixture", **_ipc_headers(method, target)}
+
+
 class DashboardServerTests(unittest.TestCase):
     def setUp(self) -> None:
         # TestClient shutdown closes the process-owned Provider planner. Each
@@ -5796,6 +5801,51 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(result["status"], "queued_for_approval")
             create_request.assert_not_called()
 
+    def test_doctor_project_chat_repair_uses_current_mode_and_verified_result(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "AvatarProject"
+            for name in ("Assets", "Packages", "ProjectSettings", ".vrcforge"):
+                (project / name).mkdir(parents=True)
+            target = chat_repair.project_chat_repair_target(project)
+            retained = {"id": "retained", "items": []}
+            original = json.dumps({"version": 1, "chats": [retained, 17]}).encode()
+            target.path.write_bytes(original)
+            gateway = composition.AgentGateway(root / "config" / "gateway.json", root / "audit")
+            service = gateway.approval_transactions
+            service.register_write_handler("vrcforge_repair_project_chat_store", "Repair project chat store.",
+                                           "medium", chat_repair.repair_project_chat_store_sync)
+            service.auto_approval_reviewer = lambda _: self.fail("Unexpected chat repair review")
+            doctor = composition.DIAGNOSTICS
+            with (
+                patch.object(doctor, "approvals", service),
+                patch.object(doctor, "_session_store_targets", return_value=[target]),
+                patch.object(doctor, "_unavailable_session_project_stores", return_value=[]),
+            ):
+                config = gateway.external_config.ensure_config()
+                config.execution_mode = "auto"
+                gateway.external_config.save_config(config)
+                self.assertEqual(doctor._detect_session_storage_doctor({})["detail"]["projectApprovalCount"], 1)
+                queued = doctor._repair_session_storage_doctor({}, "safe", PhaseLog())
+                self.assertEqual(queued, {"status": "queued_for_approval", "changed": False})
+                self.assertEqual(target.path.read_bytes(), original)
+                config.execution_mode = "roslyn_full_auto"
+                gateway.external_config.save_config(config)
+                detected = doctor._detect_session_storage_doctor({})["detail"]
+                self.assertEqual(detected["projectApprovalCount"], 0)
+                self.assertFalse(detected["stores"][0]["requiresApproval"])
+                phases = PhaseLog()
+                result = doctor._repair_session_storage_doctor({}, "safe", phases)
+            self.assertEqual(result, {"status": "repaired", "changed": True})
+            detail = phases.snapshot()[0]["detail"]
+            self.assertEqual((detail["failureCount"], detail["approvalQueuedCount"]), (0, 0))
+            self.assertEqual((detail["recoveredStoreCount"], detail["invalidQuarantinedCount"]), (1, 1))
+            self.assertEqual(json.loads(target.path.read_bytes())["chats"], [retained])
+            backup, = target.path.parent.glob("chat-transcripts.json.vrcforge-backup-*")
+            self.assertEqual(backup.read_bytes(), original)
+            checkpoint, = gateway.checkpoint_recovery.list_checkpoints()["checkpoints"]
+            self.assertEqual(checkpoint["targetTool"], "vrcforge_repair_project_chat_store")
+
     def test_approved_project_chat_repair_is_digest_bound_and_verified(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             project = Path(temp_dir) / "AvatarProject"
@@ -9965,7 +10015,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(persisted.execution_mode, "auto")
         self.assertEqual(persisted.checkpoint_archive_max_size_mb, checkpoint_limit)
 
-    def test_external_agent_gateway_checkpoint_archive_limit_prunes_old_archives(self) -> None:
+    def test_external_agent_gateway_checkpoint_archive_limit_reports_without_deleting(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
@@ -10000,8 +10050,9 @@ class DashboardServerTests(unittest.TestCase):
             payload = response.json()
             self.assertEqual(response.status_code, 200)
             self.assertEqual(payload["gateway"]["checkpointArchiveMaxSizeMb"], 1)
-            self.assertEqual(payload["gateway"]["checkpointArchivePrune"]["deletedCount"], 1)
-            self.assertFalse(paths[0].exists())
+            self.assertEqual(payload["gateway"]["checkpointArchivePrune"]["deletedCount"], 0)
+            self.assertTrue(payload["gateway"]["checkpointArchiveUsage"]["overLimit"])
+            self.assertTrue(paths[0].exists())
             self.assertTrue(paths[1].exists())
             self.assertTrue(paths[2].exists())
             self.assertGreater(payload["gateway"]["checkpointArchiveUsage"]["sizeBytes"], 1_048_576)
@@ -10101,12 +10152,15 @@ class DashboardServerTests(unittest.TestCase):
                     connectors=ExternalConnectors(gateway.external_config, gateway.skills),
                     checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
                 ),
-                TestClient(composition.app) as client,
+                patch.object(composition.APP_AUTH, "session_token", "sidebar-fixture"),
+                TestClient(composition.app, headers={"Authorization": "Bearer sidebar-fixture"}) as client,
             ):
-                response = client.post(
-                    "/api/app/external-agent/gateway",
-                    json={"checkpointArchiveDirectory": str(new_root)},
-                )
+                url = "/api/app/external-agent/gateway"
+                payload = {"checkpointArchiveDirectory": str(new_root)}
+                blocked = client.post(url, json=payload, headers={"X-VRCForge-Transport": "tauri-ipc-bridge"})
+                self.assertEqual(blocked.status_code, 403)
+                self.assertIn("blocked by policy", blocked.text)
+                response = client.post(url, json=payload, headers=_desktop_checkpoint_headers("POST", url))
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -10194,12 +10248,15 @@ class DashboardServerTests(unittest.TestCase):
                     connectors=ExternalConnectors(gateway.external_config, gateway.skills),
                     checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
                 ),
-                TestClient(composition.app) as client,
+                patch.object(composition.APP_AUTH, "session_token", "sidebar-fixture"),
+                TestClient(composition.app, headers={"Authorization": "Bearer sidebar-fixture"}) as client,
             ):
-                response = client.post(
-                    "/api/app/external-agent/gateway",
-                    json={"deleteCheckpointArchiveIds": ["ckpt_protected", "ckpt_free"]},
-                )
+                url = "/api/app/external-agent/gateway"
+                payload = {"deleteCheckpointArchiveIds": ["ckpt_protected", "ckpt_free"]}
+                blocked = client.post(url, json=payload, headers={"X-VRCForge-Transport": "tauri-ipc-bridge"})
+                self.assertEqual(blocked.status_code, 403)
+                self.assertIn("blocked by policy", blocked.text)
+                response = client.post(url, json=payload, headers=_desktop_checkpoint_headers("POST", url))
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -14063,7 +14120,11 @@ class DashboardServerTests(unittest.TestCase):
                 composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
                 composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files: {"ok": True, "scenes": []}
                 composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = lambda _root, _prepare: {"ok": True}
-                with TestClient(composition.app) as client:
+                with (
+                    patch.object(composition.APP_AUTH, "session_token", "sidebar-fixture"),
+                    patch("backend.workspace.processes.project_editor_state", return_value="running"),
+                    TestClient(composition.app, headers={"Authorization": "Bearer sidebar-fixture"}) as client,
+                ):
                     created = client.post(
                         "/api/app/adjustment-checkpoints",
                         json={
@@ -14078,12 +14139,25 @@ class DashboardServerTests(unittest.TestCase):
 
                     listed = client.get("/api/app/adjustment-checkpoints", params={"kind": "face"}).json()
                     fetched = client.get(f"/api/app/adjustment-checkpoints/{entry_id}").json()
+                    url = f"/api/app/adjustment-checkpoints/{entry_id}"
+                    for method, target, body in (
+                        ("PUT", url, {"label": "unexpected"}),
+                        ("DELETE", url, None),
+                        ("DELETE", f"{url}?hardDelete=true", None),
+                        ("POST", f"{url}/select", {"slot": "A"}),
+                        ("POST", f"{url}/overwrite", {}),
+                        ("POST", "/api/app/adjustment-checkpoints", {"kind": "face", "id": entry_id, "overwrite": True}),
+                    ):
+                        blocked = client.request(method, target, json=body)
+                        self.assertEqual(blocked.status_code, 403, blocked.text)
+                        self.assertIn("blocked by policy", blocked.text)
+                    self.assertEqual(client.get(url).json(), fetched)
                     updated = client.put(
-                        f"/api/app/adjustment-checkpoints/{entry_id}",
+                        url, headers=_desktop_checkpoint_headers("PUT", url),
                         json={"label": "Face A tuned", "compareGroup": "smile-test"},
                     ).json()
                     selected = client.post(
-                        f"/api/app/adjustment-checkpoints/{entry_id}/select",
+                        f"{url}/select", headers=_desktop_checkpoint_headers("POST", f"{url}/select"),
                         json={"slot": "A", "compareGroup": "smile-test"},
                     ).json()
                     selections = client.get(
@@ -14093,7 +14167,7 @@ class DashboardServerTests(unittest.TestCase):
 
                     (project / "Assets" / "face.txt").write_text("variant b", encoding="utf-8")
                     overwritten = client.post(
-                        f"/api/app/adjustment-checkpoints/{entry_id}/overwrite",
+                        f"{url}/overwrite", headers=_desktop_checkpoint_headers("POST", f"{url}/overwrite"),
                         json={"label": "Face B", "projectRoot": str(project), "compareGroup": "smile-test"},
                     ).json()
                     face = project / "Assets" / "face.txt"
@@ -14109,7 +14183,7 @@ class DashboardServerTests(unittest.TestCase):
                     ).json()
                     self.assertTrue(applied["execution"]["result"]["restored"], applied)
                     self.assertEqual(face.read_text(encoding="utf-8"), "variant b")
-                    deleted = client.delete(f"/api/app/adjustment-checkpoints/{entry_id}").json()
+                    deleted = client.delete(url, headers=_desktop_checkpoint_headers("DELETE", url)).json()
                     listed_after_delete = client.get("/api/app/adjustment-checkpoints", params={"kind": "face"}).json()
                     listed_with_deleted = client.get(
                         "/api/app/adjustment-checkpoints",

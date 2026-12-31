@@ -187,24 +187,56 @@ def test_initial_full_permission_yield_keeps_the_original_poll_owner(tmp_path, m
         gateway.shell.shutdown(grace_seconds=1)
 
 
-def test_rollback_stops_the_exact_tree_before_restoring_files(tmp_path):
-    gateway, project, asset, approval_id, receipt = _launch(tmp_path, background=True)
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+@pytest.mark.parametrize("editor", ["absent", "running"])
+def test_rollback_stops_the_exact_tree_before_restoring_files(tmp_path, monkeypatch, mode, editor):
+    gateway, project, asset, approval_id, receipt = _launch(
+        tmp_path, background=True, full_permission=mode == "roslyn_full_auto",
+    )
     try:
         _wait_for_parent_exit(gateway, project, receipt)
         checkpoint_id = receipt["checkpoint"]["id"]
         assert not gateway.shell.stop_checkpoint(checkpoint_id + "-other")
+        with gateway.external_config.edit_config() as config:
+            config.execution_mode = mode
+        monkeypatch.setattr("backend.workspace.processes.project_editor_state", lambda _root: editor)
+        stages = []
+
+        def prepare(_root, **kwargs):
+            stages.append(("prepare", asset.read_text(encoding="utf-8")))
+            return {"ok": True, "scenes": []}
+
+        def reload_project(_root, context):
+            stages.append(("reload", asset.read_text(encoding="utf-8")))
+            return {"ok": True}
+
+        owner = gateway.checkpoint_recovery
+        owner.checkpoint_restore_prepare_handler = prepare
+        owner.checkpoint_restore_handler = reload_project
         gateway.approval_transactions.register_write_handler(
             "vrcforge_restore_checkpoint", "Restore the exact checkpoint.", "high",
-            gateway.checkpoint_recovery.restore_checkpoint,
+            owner.restore_checkpoint, request_preparer=owner.prepare_restore_approval,
         )
         restore_request = gateway.approval_transactions.create_apply_request({
             "target_tool": "vrcforge_restore_checkpoint",
             "arguments": {"checkpointId": checkpoint_id, "projectRoot": str(project)},
         })
-        restore_id = restore_request["approval"]["id"]
-        gateway.approval_transactions.approve(restore_id)
-        restored = gateway.approval_transactions.apply_approved({"approval_id": restore_id})
-        assert restored["result"]["status"] == "restored", restored
+        if mode == "roslyn_full_auto":
+            assert restore_request["autoApproved"] and not restore_request["approval"].get("requiresExplicitApproval")
+            restored = restore_request
+        else:
+            assert restore_request["status"] == "pending" and restore_request["approval"]["requiresExplicitApproval"]
+            assert asset.read_text(encoding="utf-8") == "parent-write"
+            restore_id = restore_request["approval"]["id"]
+            gateway.approval_transactions.approve(restore_id)
+            restored = gateway.approval_transactions.apply_approved({"approval_id": restore_id})
+        result = restored["result"]
+        if editor == "running":
+            assert result["status"] == "restored" and result["restored"] and result["unityReload"]["ok"], restored
+            assert stages == [("prepare", "parent-write"), ("reload", "before-operation")]
+        else:
+            assert result["status"] == "pending" and not result["restored"] and result["unityReloadPending"]
+            assert result["diskRestored"] and result["diskVerified"] and not stages
         approval = gateway.approval_transactions._ports.state.approvals[approval_id]["lastExecutionReceipt"]
         assert approval["result"]["processTreeIdle"] is True
         assert approval["result"]["cancelled"] is True

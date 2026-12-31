@@ -653,6 +653,9 @@ class Diagnostics:
         ]
         app_damage = [item for item in stores if item.get("scope") == "app_owned" and item.get("status") == "needs_repair"]
         project_damage = [item for item in stores if item.get("scope") == "project_owned" and item.get("status") == "needs_repair"]
+        if project_damage and self.approvals.permission_audit_context()["fullPermission"]:
+            for item in project_damage:
+                item["requiresApproval"] = False
         unsupported = [item for item in stores if item.get("status") in {"error", "unsupported"}]
         status = "error" if app_damage else "warning" if project_damage or unsupported else "ok"
         return {
@@ -661,7 +664,7 @@ class Diagnostics:
             "detail": {
                 "storeCount": len(stores),
                 "appRepairCount": len(app_damage),
-                "projectApprovalCount": len(project_damage),
+                "projectApprovalCount": sum(item["requiresApproval"] for item in project_damage),
                 "unsupportedCount": len(unsupported),
                 "stores": stores,
             },
@@ -687,7 +690,7 @@ class Diagnostics:
             if target.scope == "project_owned":
                 project_root = target.path.parent.parent
                 try:
-                    pending = next(
+                    pending = None if self.approvals.permission_audit_context()["fullPermission"] else next(
                         (
                             approval
                             for approval in self.approvals.list_approvals(include_expired=False)
@@ -716,7 +719,7 @@ class Diagnostics:
                             "agent_name": "doctor",
                             "requires_explicit_approval": True,
                             "never_auto_approve": True,
-                            "explicit_approval_reason": "Project-owned chat recovery always requires explicit approval.",
+                            "explicit_approval_reason": "Project chat recovery requires confirmation in restricted modes.",
                         },
                         internal_wrapper=True,
                     )
@@ -726,10 +729,13 @@ class Diagnostics:
                 if request.get("ok") and request.get("status") == "pending":
                     approval_queued += 1
                     approval_queued_invalid_count += int(scan.get("invalidCount") or 0)
-                else:
+                    continue
+                result = ensure_dict(request.get("result"))
+                if request.get("status") != "done" or not result.get("verified"):
+                    changed = bool(result.get("changed")) or changed
                     failures += 1
-                continue
-            if target.store_id.startswith("session.subagent"):
+                    continue
+            elif target.store_id.startswith("session.subagent"):
                 with self.subagents.maintenance_lock():
                     result = repair_session_store(target, scan)
             else:
@@ -753,7 +759,7 @@ class Diagnostics:
                     unresolved_count += 1
         if failures:
             phase_status = "error"
-            phase_message = "One or more session-store repairs failed; unchanged evidence was preserved."
+            phase_message = "One or more session-store repairs failed."
         elif unresolved_count:
             phase_status = "warning"
             phase_message = "Unsupported or unreadable session evidence was preserved for manual recovery."
@@ -762,7 +768,7 @@ class Diagnostics:
             phase_message = "Project-owned session recovery was queued for explicit approval; no project evidence was changed yet."
         else:
             phase_status = "ok"
-            phase_message = "Repairable app-owned session evidence was isolated with exact backups."
+            phase_message = "Repairable session evidence was isolated with exact backups."
         phases.add(
             "repair_session_stores",
             phase_status,

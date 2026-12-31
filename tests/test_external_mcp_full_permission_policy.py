@@ -155,7 +155,7 @@ def test_external_other_modes_preserve_high_risk_user_confirmation(
     "execution_mode",
     ["approval", "auto", "roslyn_full_auto", "full_auto", "full_permission"],
 )
-def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
+def test_checkpoint_restore_and_irreversible_upload_follow_current_mode(
     tmp_path: Path,
     tool_name: str,
     reason_fragment: str,
@@ -182,10 +182,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
         }
     result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
-    auto_in_full_permission = (
-        tool_name == "vrcforge_build_and_upload_avatar"
-        and execution_mode in {"roslyn_full_auto", "full_auto", "full_permission"}
-    )
+    auto_in_full_permission = execution_mode in {"roslyn_full_auto", "full_auto", "full_permission"}
     if auto_in_full_permission:
         assert result["status"] == "pending"
         assert "confirmation" not in result
@@ -196,7 +193,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
         assert executed == []
 
 
-def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, tmp_path: Path) -> None:
+def test_external_full_permission_restore_never_inherits_an_internal_incident_grant(monkeypatch, tmp_path: Path) -> None:
     recovery = {"id": "recovery-bound", "checkpointId": "checkpoint-bound", "status": "needs_recovery"}
     monkeypatch.setattr(
         backend.approval.recovery.AgentCheckpointRecoveryService,
@@ -216,8 +213,8 @@ def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, 
     unbound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "other-checkpoint", "preview": False}
     )
-    assert unbound["status"] == "awaiting_approval"
-    assert executed == []
+    assert unbound["status"] == "pending" and "confirmation" not in unbound
+    assert executed == [{"checkpointId": "other-checkpoint", "preview": False}]
 
     bound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint",
@@ -228,18 +225,20 @@ def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, 
         },
     )
     assert bound["status"] == "not_executed"
-    assert executed == []
+    assert len(executed) == 1
     bound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "checkpoint-bound", "preview": False},
     )
-    assert bound["status"] == "awaiting_approval"
-    assert executed == []
+    assert bound["status"] == "pending" and "confirmation" not in bound
+    assert executed[-1] == {"checkpointId": "checkpoint-bound", "preview": False}
 
     mismatched_id = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint",
         {"checkpointId": "checkpoint-bound", "recoveryId": "wrong-recovery", "preview": False},
     )
-    assert mismatched_id["status"] == "awaiting_approval"
+    assert mismatched_id["status"] == "pending"
+    assert executed[-1]["recoveryId"] == "wrong-recovery"
+    assert all("_vrcforge_incident_restore_auto" not in args for args in executed)
 
 
 @pytest.mark.parametrize(
@@ -250,7 +249,7 @@ def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, 
         "vrcforge_rollback_project_catalog_registration",
     ],
 )
-def test_full_permission_keeps_all_rollback_tools_manual(
+def test_full_permission_executes_rollback_without_a_user_prompt(
     tmp_path: Path,
     tool_name: str,
 ) -> None:
@@ -268,5 +267,5 @@ def test_full_permission_keeps_all_rollback_tools_manual(
                  if tool_name == "vrcforge_rollback_parameters" else {"receiptId": "rollback-fixture"})
     result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
-    assert result["status"] == "awaiting_approval"
-    assert executed == []
+    assert result["status"] == "pending" and "confirmation" not in result
+    assert executed == [arguments]

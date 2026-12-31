@@ -7,7 +7,7 @@ import pytest
 
 from approved_unity_execution import current_approved_unity_execution
 from backend.approval.policy import saves_scene
-from backend.approval.review import AssignmentReview, review_auto_approval
+from backend.approval.review import review_auto_approval
 from backend.unity import transaction, scene_authoring
 from backend.unity.footprint import created_asset_hashes
 from backend.unity.transaction_contract import CORE, NAME, OPERATIONS
@@ -185,48 +185,54 @@ def group(transaction_service, monkeypatch):
     def review(prompt):
         state["review"].append(json.loads(prompt.splitlines()[-1]))
         if state["decision"] == "manual":
-            if state.get("mode") == "roslyn_full_auto":
-                return '{"decision":"deny","reason":"The second writer is outside this choice."}'
             return '{"decision":"manual","reason":"The second writer is outside this choice."}'
         if state["decision"] == "unavailable":
             raise TimeoutError("isolated reviewer failure")
         return json.dumps({"decision": state["decision"]})
 
     def run(mode="roslyn_full_auto", enabled=True):
-        state["mode"] = mode
         config = gateway.external_config.ensure_config()
         config.execution_mode = mode
         config.auto_checkpoints_enabled = enabled
         gateway.external_config.save_config(config)
-        return owner._execute_write_request(NAME, args, "batch", task_context=state["context"],
-                                            assignment_review=AssignmentReview())
+        return owner._execute_write_request(NAME, args, "batch", task_context=state["context"])
 
     monkeypatch.setattr(transaction.asset_previews, "_invoke_authoritative_unity_preview", preview)
     monkeypatch.setattr(transaction.checkpoint_io, "prepare_unity_checkpoint_sync", checkpoint)
     monkeypatch.setattr(scene_authoring, "_invoke", apply)
-    owner.auto_approval_reviewer = lambda record: review_auto_approval(record, review)
+    def reviewer(record):
+        if record["permissionMode"] != "auto":
+            pytest.fail("Only Auto Approve may independently review the transaction.")
+        return review_auto_approval(record, review)
+
+    owner.auto_approval_reviewer = reviewer
     state["run"] = run
     return state
 
 
 @pytest.mark.parametrize("mode", ["auto", "roslyn_full_auto"])
-def test_one_review_approval_checkpoint_and_dispatch(group, mode):
+def test_one_transaction_checkpoint_and_dispatch_under_current_mode(group, mode):
     result = group["run"](mode)
     assert result["status"] == "done", result.get("error") or result.get("reason")
-    assert len(group["preview"]) == len(group["review"]) == len(group["checkpoint"]) == len(group["apply"]) == 1
-    preview = group["review"][0]["preview"]
+    assert len(group["preview"]) == len(group["checkpoint"]) == len(group["apply"]) == 1
+    assert len(group["review"]) == int(mode == "auto")
+    approved, = group["owner"]._ports.state.approvals.values()
+    preview = approved["preview"]
     assert preview["scope"] == group["apply"][0]["scope"]
-    assert "_authoring" not in group["review"][0]["arguments"]
+    if mode == "auto":
+        review, = group["review"]
+        assert review["preview"]["scope"] == preview["scope"]
+        assert "_authoring" not in review["arguments"]
     rows = preview["writeGroup"]["writers"]
     assert [(row["id"], row["tool"], row["arguments"]["path"]) for row in rows] == [
         (step["id"], OPERATIONS["material"][0], step["arguments"]["steps"][0]["args"]["path"])
         for step in group["source"]]
     assert group["checkpoint"][0] == preview["scope"]["absent"]
     assert result["approval"]["checkpoint"]["id"]
-    assert len(group["owner"]._ports.state.approvals) == 1
+    assert approved["status"] == "applied"
 
 
-def test_new_work_in_same_turn_needs_one_fresh_review_for_the_whole_group(group):
+def test_auto_review_of_whole_group_excludes_new_work_created_in_same_turn(group):
     from backend.agent.todo_gate_hooks import current_write_scope
 
     context = group["context"]
@@ -238,7 +244,7 @@ def test_new_work_in_same_turn_needs_one_fresh_review_for_the_whole_group(group)
     assert work["progressId"] == live["progressId"]
     assert work["instanceId"] == live["instanceId"]
     assert all(row.get("progressId") != "extra" for row in context["currentWriteRequest"]["openWork"])
-    result = group["run"]()
+    result = group["run"]("auto")
     assert result["status"] == "done"
     assert len(group["review"]) == len(group["checkpoint"]) == len(group["apply"]) == 1
     assert len(group["owner"]._ports.state.approvals) == 1
@@ -258,27 +264,17 @@ def test_new_work_in_same_turn_needs_one_fresh_review_for_the_whole_group(group)
                                    {"text": "First only", "question": "Which variant?", "questionKind": "decision",
                                     "inputId": "question-answer:q", "answerTaskId": "task", "answerAction": "option",
                                     "selectedOptionId": "one", "questionOptions": [{"id": "one", "label": "First only"}]}])
-@pytest.mark.parametrize(("mode", "expected_status"), [
-    ("roslyn_full_auto", "not_executed"), ("auto", "awaiting_approval"),
-])
-def test_no_auto_dispatch_for_unselected_or_retired_context(group, change, mode, expected_status):
+@pytest.mark.parametrize("mode", ["approval", "auto"])
+def test_no_auto_dispatch_for_unselected_or_retired_context(group, change, mode):
     group["context"]["currentWriteRequest"].update(change)
     group["decision"] = "manual"
     result = group["run"](mode=mode)
-    assert result["status"] == expected_status
-    assert len(group["review"]) == 1 and not group["checkpoint"] and not group["apply"]
-    if "text" not in change:
+    assert result["status"] == "awaiting_approval"
+    assert len(group["review"]) == int(mode == "auto") and not group["checkpoint"] and not group["apply"]
+    if mode == "auto" and "text" not in change:
         assert "unfinishedAssignment" not in group["review"][0]
-    if mode == "roslyn_full_auto":
-        assert not result.get("approvalId")
-        assert not any(row["status"] == "pending" for row in group["owner"].list_approvals())
-        events = [json.loads(line) for line in group["gateway"].audit.path.read_text(encoding="utf-8").splitlines()]
-        [scope_check] = [row for row in events if row.get("event") == "write_scope_checked"]
-        assert scope_check["permissionMode"] == mode
-        assert scope_check["reviewerDecision"] == "deny"
-    else:
-        group["owner"].reject(result["approvalId"])
-        assert group["owner"].apply_approved({"approval_id": result["approvalId"]})["status"] == "denied"
+    group["owner"].reject(result["approvalId"])
+    assert group["owner"].apply_approved({"approval_id": result["approvalId"]})["status"] == "denied"
     assert not group["apply"]
 
 
@@ -357,12 +353,13 @@ def test_pending_group_keeps_read_evidence_and_cannot_use_model_context(group):
     group["context"]["_batchReadReceipts"] = before
     group["args"]["_batchWrites"] = [{"tool": "other"}]
     group["decision"] = "manual"
-    result = group["run"]()
-    assert result["status"] == "not_executed"
-    assert not result.get("approvalId")
-    assert not any(row["status"] == "pending" for row in group["owner"].list_approvals())
+    result = group["run"]("auto")
+    assert result["status"] == "awaiting_approval"
+    pending = group["owner"]._ports.state.approvals[result["approvalId"]]
+    assert pending["taskContext"]["_batchReadReceipts"] == before
+    assert [w["id"] for w in pending["taskContext"]["_batchWrites"]] == ["x", "y"]
     [review] = group["review"]
-    assert review["permissionMode"] == "roslyn_full_auto"
+    assert review["permissionMode"] == "auto"
     assert review["userObjective"] == group["context"]["objective"]
     assert not group["apply"]
 
@@ -381,7 +378,7 @@ def test_lost_connection_after_claim_does_not_retry_or_settle(group, monkeypatch
     assert active["checkpointId"] == result["outcome"]["checkpointId"]
     assert "restoreOwner" not in active
     assert result["outcome"]["recoveryId"] == active["id"]
-    assert result["outcome"]["restoreRequiresApproval"] is True
+    assert result["outcome"]["restoreRequiresApproval"] is False
 
 
 def test_group_never_substitutes_undo_for_the_checkpoint(group, monkeypatch):
@@ -414,8 +411,10 @@ def test_several_explicit_groups_preserve_each_owner_policy_and_once_only_approv
     group["args"].update(compile_writes(group["source"], group["project"]))
     result = group["run"]()
     assert result["status"] == "done", result.get("error")
-    assert len(group["preview"]) == len(group["checkpoint"]) == len(group["apply"]) == len(group["review"]) == 1
-    writers = group["review"][0]["preview"]["writeGroup"]["writers"]
+    assert len(group["preview"]) == len(group["checkpoint"]) == len(group["apply"]) == 1
+    assert not group["review"]
+    approved, = group["owner"]._ports.state.approvals.values()
+    writers = approved["preview"]["writeGroup"]["writers"]
     assert [(row["id"], row["sourceStepId"]) for row in writers] == [("x", "ab"), ("y", "ab"), ("z", "c")]
     assert writers[2]["arguments"]["path"] == "Assets/z.mat"
 

@@ -44,12 +44,18 @@ def execute_browser_turn(
             }
         else:
             return {"ok": False, "status": "failed", "summary": "Opening another page is unavailable. Use the current tab if one is open."}
+    # The current foreground task can operate ordinary controls. An outstanding
+    # site decision is narrower and cannot confer authority on a different ref.
     click_authority = ""
+    if params.get("operation") == "click" and full_permission and not context.browser_click_target:
+        click_authority = "task"
     if (params.get("operation") == "click" and context.browser_click_target
             and context.browser_click_target == params.get("target")):
         if not context.browser_click_approved:
             return {"ok": False, "status": "denied", "summary": "The user did not approve this browser click."}
         context.browser_click_approved = False
+        if full_permission:
+            context.browser_click_target = ""
         click_authority = "approved"
     return browser_service.execute(
         params,

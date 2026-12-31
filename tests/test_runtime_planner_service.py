@@ -783,11 +783,12 @@ def test_native_session_checkpoint_require_is_applied_to_the_next_gateway_write(
             "action": "reply", "reply": "Checkpoints are on.",
             "checkpoint_choice": {"mode": "require", "quote": require},
         }),
-        call("write", "fixture_write", {"projectRoot": str(project), "value": "verified"}),
+        call("write", "call_tool", {"tool": "fixture_write", "requested_change": "Write the file.",
+                                    "arguments": {"projectRoot": str(project), "value": "verified"}}),
         finish,
     ])
     _set_mode(gateway, "roslyn_full_auto")
-    gateway.approval_transactions.auto_approval_reviewer = lambda _approval: "allow_auto"
+    gateway.approval_transactions.auto_approval_reviewer = lambda _: pytest.fail("Unexpected review")
     prepared = []
 
     def prepare_checkpoint(root):

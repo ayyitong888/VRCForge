@@ -8,6 +8,7 @@ from threading import Lock
 from typing import Any, TYPE_CHECKING
 
 import data_root_migration
+from backend.application.approvals import broadcast_current_approvals
 import vrcforge_runtime_paths as runtime_paths
 from backend.diagnostics.logs import DashboardLogs
 from dashboard_api_models import AdvancedSettingsRequest
@@ -40,6 +41,9 @@ class AppSettings:
             acknowledge_roslyn_risk=acknowledge_roslyn_risk,
         )
         after = permission_security_state(payload.get("permission"))
+        if after["executionMode"] != before["executionMode"]:
+            self.desktop.permission_mode_changed()
+            await broadcast_current_approvals(list_approvals=self.permissions.list_approvals, broadcast=self.broadcast)
         changed_flags = changed_safety_flags(before, after)
         if changed_flags:
             await self.logs.emit_log_async(
