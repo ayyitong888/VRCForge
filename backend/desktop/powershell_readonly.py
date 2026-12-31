@@ -21,10 +21,11 @@ $reservedVars = @(
     'informationpreference','progresspreference','confirmpreference','whatifpreference'
 )
 $constants = @{}
-$hasAssignment = $ast.EndBlock -and @($ast.EndBlock.Statements | Where-Object {
+$stopOnError = $null
+$assignments = @($ast.EndBlock.Statements | Where-Object {
     $_ -is [Management.Automation.Language.AssignmentStatementAst]
-}).Count -gt 0
-if ($resolvePaths -or $hasAssignment) {
+})
+if ($resolvePaths -or $assignments.Count) {
     # Resolve only plain, unconditional assignments. Never execute the supplied script.
     $writes = @($ast.FindAll({param($a)
         $a -is [Management.Automation.Language.AssignmentStatementAst] -or
@@ -37,19 +38,23 @@ if ($resolvePaths -or $hasAssignment) {
         (!$node.GetCommandName() -or $node.GetCommandName() -match '(^|\\)((Set|New|Clear|Remove)-Variable|sv|set|clv|rv)$' -or
          $node.Extent.Text -match '(?i)variable:|-(Out|Pipeline|Error|Warning|Information)Variable\b')
     }, $true)
-    if ($ast.EndBlock) {
-        foreach ($stmt in $ast.EndBlock.Statements) {
-            if ($indirectWrite -or $stmt -isnot [Management.Automation.Language.AssignmentStatementAst] -or
-                $stmt.Operator -ne 'Equals' -or
+    if (!$indirectWrite) {
+        foreach ($stmt in $assignments) {
+            if ($stmt.Operator -ne 'Equals' -or
                 $stmt.Left -isnot [Management.Automation.Language.VariableExpressionAst] -or
                 !$stmt.Left.VariablePath.IsUnqualified -or
                 $stmt.Right -isnot [Management.Automation.Language.CommandExpressionAst]) { continue }
             $name = $stmt.Left.VariablePath.UserPath
-            if ($reservedVars -contains $name.ToLowerInvariant()) { continue }
             $value = $stmt.Right.Expression
             if ($value -isnot [Management.Automation.Language.StringConstantExpressionAst] -or
-                $value.StringConstantType -ne 'SingleQuoted' -or $value.Value.Contains('$') -or
                 $stmt.Right.Redirections.Count) { continue }
+            # A leading literal Stop changes error handling only. Never bind it as a path variable.
+            if ($stmt -eq $ast.EndBlock.Statements[0] -and $name -ieq 'ErrorActionPreference' -and $value.Value -ieq 'Stop') {
+                $stopOnError = $stmt
+                continue
+            }
+            if ($reservedVars -contains $name.ToLowerInvariant() -or
+                $value.StringConstantType -ne 'SingleQuoted' -or $value.Value.Contains('$')) { continue }
             $otherWrite = $writes | Where-Object {
                 $target = if ($_.Left) { $_.Left } elseif ($_.Variable) { $_.Variable } else { $_.Child }
                 $_ -ne $stmt -and $target -and $target.Find({param($node)
@@ -167,15 +172,45 @@ foreach ($c in $ast.FindAll({param($a)
     }
     $expandedCommands.Add($words.ToArray())
 }
+function LiteralCopyPaths($item) {
+    # Only bind built-in Copy-Item after the AST has ruled out expressions.
+    foreach ($el in $item.CommandElements) {
+        if ($el -is [Management.Automation.Language.StringConstantExpressionAst]) { continue }
+        if ($el -isnot [Management.Automation.Language.CommandParameterAst]) { return }
+        if ($el.Extent.Text -ieq '-Confirm:$false') { continue }
+        if ($el.ParameterName -notin @('Path','LiteralPath','Destination','Recurse','Force','Container',
+                                      'PassThru','ErrorAction','Filter','Include','Exclude') -or
+            ($null -ne $el.Argument -and $el.Argument -isnot [Management.Automation.Language.StringConstantExpressionAst])) {
+            return
+        }
+    }
+    try {
+        $binding = [Management.Automation.Language.StaticParameterBinder]::BindCommand($item)
+        if ($binding.BindingExceptions.Count) { return }
+        $bound = $binding.BoundParameters
+        $source = if ($bound.ContainsKey('LiteralPath')) { $bound['LiteralPath'] } else { $bound['Path'] }
+        $dest = $bound['Destination']
+        if ($source.Value -is [Management.Automation.Language.StringConstantExpressionAst] -and
+            $dest.Value -is [Management.Automation.Language.StringConstantExpressionAst]) {
+            return @($source.Value.Value, $dest.Value.Value)
+        }
+    } catch { return }
+}
+$copyPaths = @{}
+$copyIssue = $null
+$canBindCopy = !$assignments.Count -or ($assignments.Count -eq 1 -and $stopOnError)
 $readPipeline = !$ast.UsingStatements.Count -and !$ast.BeginBlock -and !$ast.ProcessBlock -and !$ast.DynamicParamBlock -and
     !$ast.CleanBlock -and !$ast.ParamBlock -and $ast.EndBlock -and !$ast.EndBlock.Traps.Count -and
     $ast.EndBlock.Statements.Count -ge 1
 if ($readPipeline) {
     $elementCount = 0
     foreach ($stmt in $ast.EndBlock.Statements) {
-        if (IsConstantAssignment $stmt) { continue }
-        if ($stmt -isnot [Management.Automation.Language.PipelineAst]) { $readPipeline = $false; break }
-        $elementCount += $stmt.PipelineElements.Count
+        if ($stmt -eq $stopOnError) { continue }
+        if (IsConstantAssignment $stmt) { $copyIssue = $stmt; continue }
+        if ($stmt -isnot [Management.Automation.Language.PipelineAst]) {
+            $copyIssue = $stmt
+            $readPipeline = $false; break
+        }
         foreach ($item in $stmt.PipelineElements) {
             if ($item -isnot [Management.Automation.Language.CommandAst] -or
                 $item.InvocationOperator -ne [Management.Automation.Language.TokenKind]::Unknown -or
@@ -183,6 +218,7 @@ if ($readPipeline) {
                 ($item.Redirections | Where-Object { !(IsErrorNullRedirect $_) }) -or
                 $item.CommandElements.Count -lt 1 -or
                 $item.CommandElements[0] -isnot [Management.Automation.Language.StringConstantExpressionAst]) {
+                $copyIssue = $item
                 $readPipeline = $false; break
             }
             for ($j = 1; $j -lt $item.CommandElements.Count; $j++) {
@@ -191,18 +227,34 @@ if ($readPipeline) {
                     $el -isnot [Management.Automation.Language.CommandParameterAst] -or
                     ($null -ne $el.Argument -and !(IsSafeArgValue $el.Argument))
                 )) {
+                    $copyIssue = $el
                     $readPipeline = $false; break
                 }
             }
             if (!$readPipeline) { break }
+            if ($item.GetCommandName() -in @('Copy-Item','copy','cp','cpi')) {
+                if ($canBindCopy -and !$stmt.Background -and $item -eq $stmt.PipelineElements[0]) {
+                    $paths = @(LiteralCopyPaths $item)
+                    if ($paths.Count -eq 2) { $copyPaths[[string]$elementCount] = $paths }
+                }
+                if (!$copyPaths.ContainsKey([string]$elementCount) -and !$copyIssue) { $copyIssue = $item }
+            }
+            $elementCount++
         }
         if (!$readPipeline) { break }
     }
-    if ($readPipeline -and ($elementCount -lt 1 -or $elementCount -ne $commands.Count)) { $readPipeline = $false }
+    if ($elementCount -lt 1 -or $elementCount -ne $commands.Count -or ($stopOnError -and !$copyPaths.Count)) {
+        $readPipeline = $false
+    }
+}
+if ($copyIssue) {
+    $copyIssue = "{0} at line {1}, column {2}" -f $copyIssue.GetType().Name, $copyIssue.Extent.StartLineNumber, $copyIssue.Extent.StartColumnNumber
 }
 @{error = ($errors | Select-Object -First 1 -ExpandProperty Message)
   commands = $commands.ToArray()
   expandedCommands = $expandedCommands.ToArray()
+  copyPaths = $copyPaths
+  copyIssue = $copyIssue
   readPipeline = $readPipeline} | ConvertTo-Json -Depth 5 -Compress
 }
 while ($null -ne ($line = [Console]::In.ReadLine())) {

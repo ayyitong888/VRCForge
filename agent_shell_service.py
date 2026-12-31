@@ -27,6 +27,7 @@ from agent_command_safety import (
 from agent_shell_deny import destructive_shell_denial, irreversible_shell_reason
 from agent_shell_powershell import parse_powershell
 from backend.desktop.powershell_parser import ParserWorker
+from backend.desktop.shell_cross_project import COPY_COMMANDS, checkpoint_copy_segments
 from backend.desktop.powershell_readonly import args_are_read_only as _ps_args_are_read_only
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
 from backend.approval.review import ShellAutoReview, project_review, request_evidence, shell_assignment_scope
@@ -354,11 +355,13 @@ class AgentShellService:
         # shlex extracts simple argv; it does not define the PowerShell grammar.
         # Delegate PowerShell expressions, compound commands and file bodies
         # to the actual parser before applying path policy.
+        full_auto = self._ports.approvals.execution_mode() == "roslyn_full_auto"
         native_segments = None
-        expanded_segments = None
-        read_pipeline = False
+        command_segments = [tokens]
+        syntax = None
         if (not tokens or len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
-                or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
+                or SHELL_NATIVE_BLOCK_PATTERN.search(command)
+                or (full_auto and tokens[0].casefold() in COPY_COMMANDS)):
             try:
                 with included_cost("powershellParse"):
                     ids = _cancel_ids(params)
@@ -373,9 +376,7 @@ class AgentShellService:
                                             "Correct the reported PowerShell syntax and retry.",
                                             {"parserError": syntax.error}))
             native_segments = syntax.commands
-            expanded_segments = syntax.expanded_commands if syntax.expanded_commands is not None else syntax.commands
-            read_pipeline = syntax.read_pipeline
-        command_segments = expanded_segments if native_segments is not None else [tokens]
+            command_segments = syntax.expanded_commands if syntax.expanded_commands is not None else syntax.commands
         requested_project_value = str(
             params.get("projectRoot")
             or params.get("project_root")
@@ -405,7 +406,7 @@ class AgentShellService:
                                         "Select an existing Unity project root.", {"projectRoot": str(project)}))
         environment = self._environment_overrides(params)
         discovered = self._referenced_unity_projects(cwd, command_segments, command, environment)
-        referenced = set(discovered) if project is not None or guard is None else set()
+        referenced = set(discovered) if full_auto or project is not None or guard is None else set()
         if guard is not None:
             referenced.update(guard.shell_project_roots(command, cwd=cwd))
         current = normalize_path(project)
@@ -413,19 +414,40 @@ class AgentShellService:
         linked_cwd = bool(project and lexical_path_is_within(cwd_requested, project) and not is_path_within(cwd, project))
         crossed = bool(referenced - {current}) if guard is not None or project is not None else len(referenced) > 1
         mismatched_selector = bool(requested_project_value and normalize_path(requested_project_value) != current)
-        if crossed or linked_cwd or (unity_project_access and (current not in referenced or mismatched_selector)):
-            instruction = ("Select the Unity project for this session if the intended target is elsewhere. "
-                           "For inspection, use the selected project's scoped tools. "
-                           + _STAGED_IMPORT)
-            causes = []
-            if referenced and all(lexical_path_is_within(cwd, root) for root in referenced):
-                causes.append("The effective Shell cwd is inside a Unity project outside the current scope.")
+        git_argv = self._read_only_git_argv(command, environment)
+        irreversible_reason = irreversible_shell_reason(command, segments=native_segments)
+        powershell_execution = native_shell_argv(command) is None
+        read_pipeline = syntax is not None and syntax.read_pipeline
+        read_pipeline_ok = syntax is None or read_pipeline
+        reads = [
+            self._args_are_read_only(words, environment, powershell_execution=powershell_execution,
+                                     read_pipeline=read_pipeline_ok)
+            for words in command_segments
+        ]
+        read_only = not irreversible_reason and (bool(git_argv) or (read_pipeline_ok and bool(reads) and all(reads)))
+        blocked = linked_cwd or (mismatched_selector and (unity_project_access or project is not None))
+        outside = (crossed or (unity_project_access and current not in referenced)) and not (full_auto and read_only)
+        if outside and full_auto and not blocked and powershell_execution and read_pipeline and not irreversible_reason:
+            native_segments = checkpoint_copy_segments(
+                command_segments, reads, syntax.copy_paths, cwd,
+                project if current in referenced and (bound_project_root or guard) else None,
+                self._find_unity_project_root,
+            )
+            outside = native_segments is None
+        if blocked or outside:
+            instruction = ("Unity writes require a bound project and verifiable write scope." if full_auto else
+                           "Select the Unity project for this session if the intended target is elsewhere. "
+                           "For inspection, use the selected project's scoped tools. " + _STAGED_IMPORT)
+            if full_auto and not blocked and syntax and syntax.copy_issue:
+                reason = f"Cross-project Shell could not verify {syntax.copy_issue} within the permitted scope."
+            elif referenced and all(lexical_path_is_within(cwd, root) for root in referenced):
+                reason = "The effective Shell cwd is inside a Unity project outside the current scope."
             else:
-                causes.append("The command references a Unity project outside the current scope.")
-            result = rejected(ShellDenial("shell_project_scope_mismatch", causes[0], instruction,
+                reason = "The command references a Unity project outside the current scope."
+            result = rejected(ShellDenial("shell_project_scope_mismatch", reason, instruction,
                                           {"boundProjectRoot": str(project or ""), "requestedProjectRoot": requested_project_value,
                                            "referencedProjectRoots": sorted(referenced), "linkedWorkingDirectory": linked_cwd}))
-            result["recovery"] = {"likelyCauses": causes, "nextActions": [instruction]}
+            result["recovery"] = {"likelyCauses": [reason], "nextActions": [instruction]}
             return result
         if not cwd.is_dir():
             return rejected(ShellDenial("shell_working_directory_unavailable", f"Working directory is unavailable: {cwd}",
@@ -451,26 +473,6 @@ class AgentShellService:
             if warnings:
                 classification["metaWarnings"] = warnings
             return classification
-        git_argv = self._read_only_git_argv(command, environment)
-        irreversible_reason = irreversible_shell_reason(command, segments=native_segments)
-        user_requested, user_request_basis = _user_requested_irreversible(params)
-        powershell_execution = (len(command) > SHELL_INLINE_LIMIT) or (native_shell_argv(command) is None)
-        read_pipeline_ok = native_segments is None or read_pipeline
-        read_only = (not irreversible_reason) and (
-            bool(git_argv)
-            or (
-                read_pipeline_ok
-                and bool(command_segments)
-                and all(
-                    self._args_are_read_only(
-                        words, environment,
-                        powershell_execution=powershell_execution,
-                        read_pipeline=read_pipeline_ok,
-                    )
-                    for words in command_segments
-                )
-            )
-        )
         risk = "high" if (protected_project is not None and not read_only) or bool(irreversible_reason) else "low"
         reasons = (
             [irreversible_reason]
@@ -491,6 +493,7 @@ class AgentShellService:
             planned_runner=SHELL_RUNNER_NATIVE if git_argv else None,
         )
         if irreversible_reason:
+            user_requested, user_request_basis = _user_requested_irreversible(params)
             result["irreversible"] = True
             result["irreversibleReason"] = irreversible_reason
             result["userRequestedIrreversible"] = user_requested

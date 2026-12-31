@@ -17,6 +17,8 @@ class PowerShellSyntax:
     error: str
     read_pipeline: bool = False
     expanded_commands: list[list[str]] | None = None
+    copy_paths: dict[str, list[str]] | None = None
+    copy_issue: str | None = None
 
 
 def parse_powershell(executable: str, command: str, cwd: Path, *, resolve_paths: bool,
@@ -29,4 +31,6 @@ def parse_powershell(executable: str, command: str, cwd: Path, *, resolve_paths:
         document["error"] or "",
         bool(document["readPipeline"]),
         document.get("expandedCommands"),
+        document.get("copyPaths"),
+        document.get("copyIssue"),
     )

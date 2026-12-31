@@ -537,22 +537,19 @@ class PackageInstallWorkflowService:
         if preferred in {"vcc", "alcom"}:
             if selected_handoff and selected_handoff["name"] == preferred:
                 strategy = "ui_handoff"
-                message = f"The user selected {preferred}. Use that manager for this package."
+                message = f"The selected {preferred} manager was detected. This tool cannot operate its graphical interface."
             else:
                 strategy = "agent_download" if allow_agent else "manual_handoff"
-                message = f"The selected {preferred} manager was not detected. Check host tools for authorized setup of that manager."
+                message = f"The selected {preferred} manager was not detected."
         elif selected_cli:
             strategy = "command"
-            message = "Use vrc-get with its configured sources, including VRChat Curated by default. The install request checks availability and follows the current approval policy."
-        elif allow_agent:
-            strategy = "agent_download"
-            message = "Check for an authorized host tool to install vrc-get from its official distribution. After installing it, repeat this package plan."
+            message = "vrc-get was detected. VPM requests use configured sources and the current approval and checkpoint policy."
         elif selected_handoff:
-            strategy = "ui_handoff"
-            message = f"No supported CLI was detected. Use an available desktop tool to operate {selected_handoff['name']}. Ask for a user action only if the host cannot perform it."
+            strategy = "agent_download" if allow_agent else "ui_handoff"
+            message = f"No supported CLI was detected. The {selected_handoff['name']} graphical manager was detected."
         else:
-            strategy = "manual_handoff"
-            message = "No supported package manager was detected. Check for an authorized host installation tool before requesting manual setup."
+            strategy = "agent_download" if allow_agent else "manual_handoff"
+            message = "No supported package manager was detected."
         return {
             "schema": "vrcforge.package_install_plan.v1",
             "packageId": package_id,
@@ -586,7 +583,6 @@ class PackageInstallWorkflowService:
             "agentManagedDownload": {
                 "available": None if strategy == "agent_download" else False,
                 "requiresCallerHostTool": strategy == "agent_download",
-                "afterSetupTool": "vrcforge_package_install_plan",
             },
         }
 
@@ -635,24 +631,13 @@ class PackageInstallWorkflowService:
             "packages": packages,
             "knownOptimizationPackages": self._optimizer_package_catalog(),
             "installPolicy": {
-                "managerPriority": [
-                    "vrc-get CLI for user-requested installs under the current App permission policy",
-                    "agent-managed CLI setup with an authorized host tool if the CLI is missing",
-                    "selected graphical manager through available desktop tools, or a necessary user interaction",
-                ],
+                "managerPriority": [item["name"] for item in usable + ui_handoff if item.get("name")],
                 "directManifestEditing": False,
                 "requiresApprovalCheckpoint": True,
             },
             "hint": (
-                "For a user-requested package installation, read vrcforge_package_install_plan for the exact "
-                "project/package using configured sources (omit repository), with preferredManager set to preferredCommandInstaller.name when a command "
-                "installer is available, then use vrcforge_package_install_request with the same preference "
-                "when its command-install path is ready. "
-                "The request applies the current App permission policy and checkpoint flow; external MCP Gateway "
-                "enablement is not required for the built-in Agent. A previously rejected request is historical "
-                "evidence: use the current plan/receipt to decide whether installation is blocked. "
-                "If the CLI is missing, check host installation or desktop tools and continue with any available authorized route. "
-                "Manager detection alone is neither installation permission nor proof that a package was installed."
+                "vrcforge_package_install_plan reports VPM readiness. vrcforge_package_install_request is subject "
+                "to approval and checkpoint policy. For the built-in Agent, external MCP Gateway enablement is not required."
             ),
         }
 
@@ -745,7 +730,7 @@ class PackageInstallWorkflowService:
         else:
             action = "use_installed" if installed else "install_missing"
         if action == "use_installed":
-            strategy["message"] = f"Use the installed {package_id} {installed_version}."
+            strategy["message"] = f"Installed: {package_id} {installed_version}."
         if explicit_repository:
             blocker = {
                 "code": "vpm_repository_input_unsupported",
@@ -838,7 +823,7 @@ class PackageInstallWorkflowService:
                 "code": "missing_package",
                 "packageId": package_id,
                 "title": f"Requested package {package_id} was not found in the project package state",
-                "suggestion": "Plan installation of this package through the existing package manager; package absence alone does not establish the cause of a Core connection failure.",
+                "suggestion": "Package absence alone does not establish the cause of a Core connection failure.",
             })
         if (package_state or {}).get("resolution") == "pending":
             symptoms = [item for item in symptoms if item["code"] not in {"unknown", "no_vpm_cli"}]
@@ -911,9 +896,7 @@ class PackageInstallWorkflowService:
                 {
                     "code": "no_vpm_cli",
                     "title": "No command-line VPM installer detected",
-                    "suggestion": (
-                        "Check available host tools for installing vrc-get or operating the detected graphical manager."
-                    ),
+                    "suggestion": "Command-line VPM installation is unavailable through this tool.",
                 }
             )
         if not symptoms:
@@ -957,7 +940,7 @@ class PackageInstallWorkflowService:
                 "id": "missing_package_install_plan", "risk": "plan_only",
                 "tool": "vrcforge_package_install_plan",
                 "arguments": {"projectPath": package_status.get("projectPath", ""), "packageId": package_id},
-                "summary": f"Inspect the existing supervised installation plan for missing package {package_id}; do not install unrelated optional packages.",
+                "summary": f"Read-only VPM installation readiness for {package_id}.",
             })
         if "compile" in codes and "compile_reader_unavailable" not in codes:
             suggestions.append({"id": "explain_compile_errors", "risk": "read_only", "tool": "vrcforge_get_compile_errors", "summary": "Read Unity compile errors and create a separate fix plan."})
@@ -1010,10 +993,7 @@ class PackageInstallWorkflowService:
                 "approvalCreated": False,
                 "packageState": package_state,
                 "message": (
-                    "The installed package version must be tried first. An upgrade "
-                    "is not created from caller-supplied evidence. If the installed "
-                    "version fails, preserve that runtime error and check newer "
-                    "versions through the supervised package manager flow."
+                    "The package is already installed. An upgrade is not created from caller-supplied evidence."
                 ),
                 "installPlan": plan,
             }

@@ -43,6 +43,19 @@ def test_empty_project_reports_sdk_facts_without_requiring_avatar_packages(empty
     assert not any(item.get("tool") == "vrcforge_package_install_plan" for item in diagnosis["suggestedFixPlans"])
 
 
+def test_missing_manager_reports_capabilities_without_prescribing_setup(empty_project_service):
+    service, _, _ = empty_project_service
+    args = {"packageId": "com.example.requested"}
+    status = service.package_manager_status(args)
+    assert not status["canRequestInstall"] and not status["installPolicy"]["managerPriority"]
+    for allowed in (False, True):
+        response = service.request_install({**args, "allowAgentManagedDownload": allowed})
+        plan = response["installPlan"]
+        assert response["status"] == "blocked" and not plan["canExecuteCommandInstall"]
+        assert response["error"] == plan["message"] == "No supported package manager was detected."
+        assert "afterSetupTool" not in plan["agentManagedDownload"]
+
+
 @pytest.mark.parametrize("package_id", ["com.vrchat.avatars", "com.example.requested", "nadena.dev.modular-avatar"])
 def test_requested_missing_package_explains_unavailable_core_with_exact_plan(empty_project_service, package_id):
     service, project, reads = empty_project_service

@@ -299,9 +299,9 @@ def destructive_shell_denial(
                 if dest_path is not None and source_path is not None and dest_path.is_dir():
                     dest_path /= source_path.name
                 if transaction_root and (dest_path is None or source_path is None):
-                    return reject("shell_copy_target_unresolved", "Use an exact Copy-Item source and destination so the Unity Shell checkpoint can cover the write.",
-                                  "Use literal source and destination paths with the destination inside the checkpoint.",
-                                  source if source_path is None else destination)
+                    unresolved = source if source_path is None else destination
+                    return reject("shell_copy_target_unresolved", f"The Unity Shell checkpoint cannot resolve Copy-Item path {unresolved}.",
+                                  "The checkpoint requires literal paths and a destination inside its scope.", unresolved)
                 if transaction_root and source_path is not None and (member := _unrestorable_member(source_path)):
                     return reject("shell_copy_tree_not_restorable", "The checkpoint requires an inspectable source without links or Git metadata.",
                                   "Copy only regular files to literal destinations inside the checkpoint.", source, member=member)

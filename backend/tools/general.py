@@ -344,7 +344,7 @@ def register_general_tools(register_tool, register_write_handler, *, publish_loc
     )
     register_tool(
         "vrcforge_find_files",
-        "when-to-use: find bounded regular files by one pattern or multiple patterns (OR), optionally filtered by modifiedSince in Unix seconds, in a local directory during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it for a hypothetical path that was not requested.",
+        "when-to-use: find regular files in an accessible local directory by one pattern or multiple patterns (OR), optionally filtered by modifiedSince in Unix seconds. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: a filename match alone does not establish file contents.",
         "read/debug",
         general_find_files_tool,
         write=False,

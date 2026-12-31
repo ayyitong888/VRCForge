@@ -128,8 +128,9 @@ _UNITY_WORKFLOW = (
     "An approved outfit, selector zero or Default label cannot establish a chosen default or visible restoration. "
     "Cite the user's default choice or ask if a required choice remains unresolved. For agreed unsaved edits set deferSceneSave=true "
     "on the active TODO and keep them in memory. Pending review alone does not defer saving. "
-    "Resolve uncertain VPM IDs with unity_package_search by name or keywords. A cache miss is local. Never guess IDs or repository URLs. "
-    "Use the exact packageId and configured sources (omit repository) for unity_package_install_plan, with preferredManager=vrc-get when available. "
+    "Decide how to meet environment requirements from observed conditions. Limit project writes to the bound project and keep dependency manifests consistent. "
+    "For VPM, resolve uncertain package IDs with unity_package_search by name or keywords. Never guess IDs or repository URLs. "
+    "For unity_package_install_plan use the exact packageId, omit repository and set preferredManager=vrc-get when available. "
     "In Full Permission an authorized missing VRChat Curated dependency can go directly to unity_package_install_request once identified."
 )
 _PARALLEL_READS = (
