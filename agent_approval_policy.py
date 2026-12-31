@@ -17,10 +17,12 @@ _AVATAR_UPLOAD_MANUAL_APPROVAL_REASON = (
     "VRChat avatar upload always requires one exact user confirmation because remote metadata, "
     "visibility, thumbnail, or bundle changes cannot be undone by a local checkpoint."
 )
-_ROLLBACK_MANUAL_APPROVAL_TOOLS = frozenset({
+_ALWAYS_MANUAL_APPROVAL_TOOLS = frozenset({
     "vrcforge_rollback_parameters",
     "vrcforge_rollback_project_lifecycle",
     "vrcforge_rollback_project_catalog_registration",
+    "vrcforge_save_personal_skill_fusion",
+    "vrcforge_rollback_personal_skill_version",
 })
 _RISK_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
@@ -78,8 +80,15 @@ def mandatory_write_confirmation(
         return "", True
     if target == "vrcforge_rollback_parameters" and owned_rollback:
         return "", False
-    if target in _ROLLBACK_MANUAL_APPROVAL_TOOLS:
-        return "Rollback operations always require explicit manual user confirmation.", False
+    if target in _ALWAYS_MANUAL_APPROVAL_TOOLS:
+        reason = (
+            "A proposed personal Skill fusion always requires explicit manual user confirmation."
+            if target == "vrcforge_save_personal_skill_fusion"
+            else "Restoring an archived personal Skill version always requires explicit manual user confirmation."
+            if target == "vrcforge_rollback_personal_skill_version"
+            else "Rollback operations always require explicit manual user confirmation."
+        )
+        return reason, False
     if target == "vrcforge_build_and_upload_avatar":
         return _AVATAR_UPLOAD_MANUAL_APPROVAL_REASON, False
     return "", False

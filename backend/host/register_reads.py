@@ -59,6 +59,13 @@ def register_workspace_reads(
     register_world_reads(registry)
     registry.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", external_connectors.connector_bundle_sync, write=False)
     registry.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", skill_packages.list_skill_packages_sync, write=False)
+    registry.register_tool(
+        "vrcforge_compare_skill_versions",
+        "When to use: use userSkillName to read the previous official text, the user's current Skill and the upgraded official text. The installed Skill records identify the versions. Explain the differences and proposed changes. A request to compare or recommend changes ends with that explanation. A direct request to save a specified fusion needs no repeated confirmation. When NOT to use: do not infer a missing version from lineage metadata or claim a three-way merge when any source text is unavailable. Negative example: a recorded baseVersion alone is not the previous official Skill body.",
+        "read/debug",
+        skill_packages.compare_skill_versions_sync,
+        write=False,
+    )
     registry.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", skill_packages.preflight_skill_package_sync, write=False)
     registry.register_tool(
         "vrcforge_preview_path_to_skill",

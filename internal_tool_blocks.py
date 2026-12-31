@@ -207,7 +207,10 @@ for _runtime_name, _owner in {
     # VSK preview/import/export is shared with external MCP's skills/vsk
     # leaf, whose canonical internal route is the Files leaf.
     "vrcforge_preflight_skill_package": "project_environment/files",
+    "vrcforge_compare_skill_versions": "project_environment/files",
     "vrcforge_import_skill_package": "project_environment/files",
+    "vrcforge_save_personal_skill_fusion": "project_environment/files",
+    "vrcforge_rollback_personal_skill_version": "project_environment/files",
     "vrcforge_export_skill_package": "project_environment/files",
     "vrcforge_set_skill_package_enabled": "project_environment/files",
     **{name: "project_environment/conversations" for name in (

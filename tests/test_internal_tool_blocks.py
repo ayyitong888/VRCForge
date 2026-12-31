@@ -358,9 +358,12 @@ def test_vsk_creator_and_package_tools_share_internal_files_route() -> None:
     assert planning["vrcforge_preview_path_to_skill"].block == "project_environment/files"
     assert execution["vrcforge_write_path_to_skill"].block == "project_environment/files"
     assert planning["vrcforge_preflight_skill_package"].block == "project_environment/files"
+    assert planning["vrcforge_compare_skill_versions"].block == "project_environment/files"
     assert execution["vrcforge_create_installed_skill"].block == "project_environment/files"
     for name in (
         "vrcforge_import_skill_package",
+        "vrcforge_save_personal_skill_fusion",
+        "vrcforge_rollback_personal_skill_version",
         "vrcforge_export_skill_package",
         "vrcforge_set_skill_package_enabled",
     ):
@@ -374,13 +377,20 @@ def test_vsk_creator_and_package_tools_share_internal_files_route() -> None:
             "execution", tool_blocks=["skills/vsk"]
         )
     }
-    assert {"vrcforge_import_skill_package", "vrcforge_export_skill_package"} <= set(external)
+    assert {
+        "vrcforge_import_skill_package", "vrcforge_save_personal_skill_fusion",
+        "vrcforge_rollback_personal_skill_version", "vrcforge_export_skill_package",
+    } <= set(external)
     assert all(external[name]["_meta"]["toolBlock"] == "skills/vsk" for name in (
-        "vrcforge_import_skill_package", "vrcforge_export_skill_package"
+        "vrcforge_import_skill_package", "vrcforge_save_personal_skill_fusion",
+        "vrcforge_rollback_personal_skill_version", "vrcforge_export_skill_package",
     ))
     assert all(
         external[name]["description"] == execution[name].description
-        for name in ("vrcforge_import_skill_package", "vrcforge_export_skill_package")
+        for name in (
+            "vrcforge_import_skill_package", "vrcforge_save_personal_skill_fusion",
+            "vrcforge_rollback_personal_skill_version", "vrcforge_export_skill_package",
+        )
     )
     external_creator = composition.AGENT_GATEWAY.build_external_mcp_tools(
         "execution", tool_blocks=["skills/installed"]
@@ -638,6 +648,24 @@ def test_internal_schema_preserves_patterns_and_fx_delete_parameter_branch() -> 
             "parameterName": "Unused",
         },
     )["ok"] is True
+
+
+def test_skill_evolution_schema_reaches_internal_planner_with_all_source_identity_fields() -> None:
+    compare = bounded_planner_tool_schema(
+        canonical_unity_read_tool_input_schema("vrcforge_compare_skill_versions")
+    )
+    assert set(compare["required"]) == {"userSkillName"}
+    assert set(compare["properties"]) == {"packageId", "baseVersion", "userSkillName"}
+    fusion = bounded_planner_tool_schema(
+        canonical_unity_write_tool_input_schema("vrcforge_save_personal_skill_fusion")
+    )
+    assert {"userSkillName", "userModifiedDigest", "captureMode", "sourceSkillName"} <= set(fusion["properties"])
+    assert fusion["properties"]["captureMode"]["enum"] == ["task"]
+    rollback = bounded_planner_tool_schema(
+        canonical_unity_write_tool_input_schema("vrcforge_rollback_personal_skill_version")
+    )
+    assert rollback["required"] == ["skillId", "packageVersion", "outputPath"]
+    assert "allowDowngrade" not in rollback["properties"]
 
 
 def test_registered_loaded_block_exposes_every_advertised_tool_schema():

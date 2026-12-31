@@ -9,6 +9,7 @@ from backend.common import values as backend_values
 from backend.common.values import normalize_bool
 from backend.host.register_controls import register_checkpoint_writes
 from backend.host.register_scene_authoring import register_authoring_writes
+from backend.host.register_skill_evolution import register_skill_evolution_writes
 from backend.host.register_world import register_world_writes
 from backend.sessions import repair as session_repair
 from backend.unity import (
@@ -329,6 +330,10 @@ def register_writes(
         external_installed_skill_registry.create_installed_skill,
     )
     register_write_handler("vrcforge_import_skill_package", "When to use: atomically import one verified local .vsk package into the user Skill store. When NOT to use: do not use it only to inspect package identity or contents. Negative example: call preflight, not import, for a read-only package check.", "medium", skill_packages.controller.import_package)
+    register_skill_evolution_writes(
+        register_write_handler=register_write_handler,
+        skill_packages=skill_packages,
+    )
     register_write_handler(
         "vrcforge_export_skill_package",
         "When to use: export one installed user Skill to a new local .vsk path, optionally signing a release with a local key file. When NOT to use: do not overwrite an existing destination or send private-key material inline. Negative example: choose a new outputPath instead of replacing an existing package.",

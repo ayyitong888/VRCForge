@@ -23,6 +23,8 @@ PROJECT_CHAT_CHECKPOINT_TARGET = "vrcforge_repair_project_chat_store"
 PROJECT_CHAT_CHECKPOINT_MEMBER = ".vrcforge/chat-transcripts.json"
 LOCAL_STATE_CHECKPOINT_TARGETS = {
     "vrcforge_create_installed_skill", "vrcforge_import_skill_package", "vrcforge_export_skill_package",
+    "vrcforge_save_personal_skill_fusion",
+    "vrcforge_rollback_personal_skill_version",
     "vrcforge_set_skill_package_enabled", "vrcforge_uninstall_skill_package", "vrcforge_write_path_to_skill",
 }
 ROLLBACK_COVERAGE_AUDIT_SCHEMA = "vrcforge.rollback_coverage_audit.v1"

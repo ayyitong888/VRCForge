@@ -2,18 +2,23 @@ from __future__ import annotations
 
 from backend.host.settings import configure_paths
 import json
+import shutil
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Iterator
 
+import pytest
+
+from backend.tools.contracts import AgentGatewayError
 from backend.host import composition
 from backend.external.config import AgentGatewayConfig
 from agent_mcp_2026 import PROTOCOL_VERSION
 
 
 @contextmanager
-def isolated_external_vsk_gateway() -> Iterator[Path]:
+def isolated_external_vsk_gateway(mode: str = "full") -> Iterator[Path]:
     gateway = composition.AGENT_GATEWAY
     original_config_path = gateway.external_config.path
     original_audit_dir = gateway.audit_dir
@@ -24,7 +29,8 @@ def isolated_external_vsk_gateway() -> Iterator[Path]:
             AgentGatewayConfig(
                 enabled=True,
                 require_token=False,
-                execution_mode="full",
+                execution_mode=mode,
+                roslyn_risk_acknowledged=mode == "roslyn_full_auto",
             )
         )
         try:
@@ -74,17 +80,21 @@ def test_external_vsk_block_lazily_exposes_preview_write_import_and_state_tools(
         planning = tool_map("planning")
         execution = tool_map("execution")
         assert set(planning) == {
+            "vrcforge_compare_skill_versions",
             "vrcforge_preflight_skill_package",
             "vrcforge_preview_path_to_skill",
             "vrcforge_list_user_unity_tools",
         }
         assert set(execution) == {
+            "vrcforge_compare_skill_versions",
             "vrcforge_preflight_skill_package",
             "vrcforge_preview_path_to_skill",
             "vrcforge_list_user_unity_tools",
             "vrcforge_install_user_unity_tools",
             "vrcforge_invoke_user_unity_tool",
             "vrcforge_import_skill_package",
+            "vrcforge_save_personal_skill_fusion",
+            "vrcforge_rollback_personal_skill_version",
             "vrcforge_export_skill_package",
             "vrcforge_set_skill_package_enabled",
             "vrcforge_write_path_to_skill",
@@ -94,6 +104,17 @@ def test_external_vsk_block_lazily_exposes_preview_write_import_and_state_tools(
         assert export_schema["additionalProperties"] is False
         assert "privateKeyPath" in export_schema["properties"]
         assert "privateKeyPem" not in export_schema["properties"]
+        rollback_schema = execution["vrcforge_rollback_personal_skill_version"]["inputSchema"]
+        assert set(rollback_schema["required"]) == {"skillId", "packageVersion", "outputPath"}
+        assert "allowDowngrade" not in rollback_schema["properties"]
+        assert "devMode" not in rollback_schema["properties"]
+        compare_schema = execution["vrcforge_compare_skill_versions"]["inputSchema"]
+        assert set(compare_schema["required"]) == {"userSkillName"}
+        assert {"packageId", "baseVersion"} <= set(compare_schema["properties"])
+        fusion_schema = execution["vrcforge_save_personal_skill_fusion"]["inputSchema"]
+        assert {"userSkillName", "userModifiedDigest", "captureMode"} <= set(fusion_schema["properties"])
+        assert fusion_schema["properties"]["captureMode"]["enum"] == ["task"]
+        assert "confirmed" not in fusion_schema["properties"]
         state_schema = execution["vrcforge_set_skill_package_enabled"]["inputSchema"]
         assert set(state_schema["required"]) == {"skillPackageId", "enabled"}
         assert "syncProjectedSkill" not in state_schema["properties"]
@@ -240,6 +261,314 @@ def test_external_vsk_dev_export_preflight_import_roundtrip_preserves_handler_re
         registry_path = root / "skill-packages" / "registry.json"
         registry = json.loads(registry_path.read_text(encoding="utf-8"))
         assert registry["skills"][package_id]["id"] == package_id
+
+
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_agent_can_compare_upgraded_official_and_save_confirmed_personal_fusion(mode: str) -> None:
+    from tests.external_mcp_approval_support import review_external_proposal
+    from tests.skill_evolution_support import export_official_skill
+
+    with isolated_external_vsk_gateway(mode) as root:
+        gateway = composition.AGENT_GATEWAY
+
+        def write(tool, arguments, *, personal=False):
+            call = gateway.external_tools.call_external_mcp_tool
+            result = call(tool, arguments)
+            if mode == "roslyn_full_auto":
+                assert result["status"] == "done" and "confirmation" not in result, result
+            elif personal or result["status"] == "awaiting_approval":
+                assert result["status"] == "awaiting_approval" and result["reason"], result
+                if personal:
+                    assert not Path(arguments["outputPath"]).exists()
+                confirmation = review_external_proposal(gateway, result)
+                result = call(tool, {**arguments, "confirmation": confirmation})
+            return result
+
+        service = composition.SKILL_PACKAGES.skill_package_service()
+        key_pair = service.generate_signing_keypair()
+        service.designate_official_signer(
+            key_pair.fingerprint, reason="isolated fusion integration test",
+        )
+        package_id = "community.examples.read-only-avatar-audit"
+        skill_name = "read-only-avatar-audit"
+        previous_body = "Previous official guidance for the old release."
+        first = export_official_skill(root, service, key_pair.private_key_pem, "1.0.0", previous_body)
+        old_import = write(
+            "vrcforge_import_skill_package",
+            {"packagePath": str(first), "source": "fusion-old-official"},
+        )
+        assert old_import["status"] == "done"
+
+        projected = root / "skills" / skill_name / "SKILL.md"
+        user_change = "User's explicitly chosen guidance must survive the update."
+        projected.write_text(
+            projected.read_text(encoding="utf-8") + "\n" + user_change + "\n",
+            encoding="utf-8",
+        )
+        latest_body = "New official guidance for the upgraded release."
+        latest = export_official_skill(root, service, key_pair.private_key_pem, "1.1.0", latest_body)
+        upgraded = write(
+            "vrcforge_import_skill_package",
+            {"packagePath": str(latest), "source": "fusion-new-official"},
+        )
+        assert upgraded["status"] == "done", upgraded
+        assert user_change in projected.read_text(encoding="utf-8")
+
+        comparison_result = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_compare_skill_versions",
+            {"packageId": package_id, "baseVersion": "1.0.0", "userSkillName": skill_name},
+        )
+        assert comparison_result["status"] == "ok"
+        comparison = comparison_result["result"]
+        assert comparison["complete"] is True, comparison
+        assert comparison["missing"] == []
+        assert comparison["sources"]["previousOfficial"]["instructions"] == previous_body
+        assert user_change in comparison["sources"]["userModified"]["instructions"]
+        assert comparison["sources"]["userModified"]["modified"] is True
+        assert comparison["sources"]["newOfficial"]["instructions"] == latest_body
+        # The projection retains its true base version even when the archive loses the entrypoint.
+        original = service.skill_store / package_id / "versions" / "1.0.0" / "SKILL.md"
+        unavailable = original.rename(root / "held-back-archive.md")
+        try:
+            missing_base = gateway.external_tools.call_external_mcp_tool(
+                "vrcforge_compare_skill_versions", {"userSkillName": skill_name},
+            )["result"]
+        finally:
+            unavailable.rename(original)
+        assert missing_base["complete"] is False
+        assert missing_base["baseVersion"] == "1.0.0"
+        assert missing_base["missing"] == ["previousOfficial"]
+        assert missing_base["sources"]["previousOfficial"]["available"] is False
+        assert user_change in missing_base["sources"]["userModified"]["instructions"]
+        assert missing_base["sources"]["newOfficial"]["instructions"] == latest_body
+
+        output = root / "personal-fusion.vsk"
+        fusion = {
+            "packageId": package_id,
+            "baseVersion": "1.0.0",
+            "mergedVersion": "1.1.0",
+            "sourceSkillName": skill_name,
+            "skillId": "read-only-avatar-audit-personal",
+            "title": "Personal Avatar Audit",
+            "description": "User-reviewed fusion of a verified official Skill and explicit edits.",
+            "instructions": (
+                "Keep the user's explicit preservation rule: " + user_change + "\r\n"
+                "For this release, follow the updated official check: " + latest_body
+            ),
+            "userModifiedDigest": comparison["sources"]["userModified"]["projectionDigest"],
+            "outputPath": str(output),
+        }
+        saved = write("vrcforge_save_personal_skill_fusion", fusion, personal=True)
+        assert saved["status"] == "done"
+        assert output.is_file()
+        assert saved["result"]["official"] is False
+        assert saved["result"]["derivedFrom"] == {
+            "packageId": package_id, "baseVersion": "1.0.0", "mergedVersion": "1.1.0",
+        }
+        assert saved["result"]["rollback"]["availableVersions"] == ["1.0.0"]
+        personal_package = service.list_installed(
+            package_ids={"personal.read-only-avatar-audit-personal"},
+        )[0]
+        assert personal_package["official"] is False
+        assert personal_package["verified"] is False
+        assert personal_package["signature_status"] == "dev"
+
+        installed = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_read_installed_skill",
+            {"name": "read-only-avatar-audit-personal"},
+        )
+        user_skills = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_list_installed_skills", {"includeDisabled": True},
+        )
+        personal_skill = next(
+            row for row in user_skills.get("result", {}).get("skills", [])
+            if row.get("name") == "read-only-avatar-audit-personal"
+        )
+        assert installed["status"] == "ok", {
+            "installed": installed,
+            "personalSkill": {
+                key: personal_skill.get(key)
+                for key in ("enabled", "available", "availabilityReasons", "validation", "loadError")
+            },
+        }
+        assert latest_body in installed["result"]["instructions"]
+        assert user_change in installed["result"]["instructions"]
+        assert previous_body not in installed["result"]["instructions"]
+        assert installed["result"]["instructions"].splitlines() == fusion["instructions"].splitlines()
+        exported = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_preflight_skill_package",
+            {"packagePath": str(output)},
+        )
+        assert exported["status"] == "ok"
+        exported_manifest = exported["result"]["preview"]["manifest"]
+        assert exported_manifest["derivedFrom"] == saved["result"]["derivedFrom"]
+        assert "official" not in exported_manifest
+
+        newer_body = "Second official upgrade guidance."
+        personal_change = "The personal workflow keeps its selected review order."
+        personal_projection = root / "skills" / "read-only-avatar-audit-personal" / "SKILL.md"
+        personal_projection.write_text(
+            personal_projection.read_text(encoding="utf-8") + "\n" + personal_change + "\n",
+            encoding="utf-8",
+        )
+        newest = export_official_skill(root, service, key_pair.private_key_pem, "1.2.0", newer_body)
+        newest_import = write(
+            "vrcforge_import_skill_package",
+            {"packagePath": str(newest), "source": "fusion-second-official-upgrade"},
+        )
+        assert newest_import["status"] == "done", newest_import
+        second_comparison = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_compare_skill_versions",
+            {
+                "packageId": package_id,
+                "baseVersion": "1.1.0",
+                "userSkillName": "read-only-avatar-audit-personal",
+            },
+        )["result"]
+        second_output = root / "personal-fusion-v1.2.vsk"
+        second_fusion = {
+            **fusion,
+            "baseVersion": "1.1.0",
+            "userSkillName": "read-only-avatar-audit-personal",
+            "mergedVersion": "1.2.0",
+            "instructions": "Preserve the user's explicit rule: " + user_change
+            + "\n" + personal_change + "\nUse the latest release update: " + newer_body,
+            "userModifiedDigest": second_comparison["sources"]["userModified"]["projectionDigest"],
+            "outputPath": str(second_output),
+        }
+        second_saved = write("vrcforge_save_personal_skill_fusion", second_fusion, personal=True)
+        assert second_saved["status"] == "done", second_saved
+        assert second_saved["result"]["rollback"]["availableVersions"] == ["1.0.0", "1.0.1"]
+        re_fused = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_read_installed_skill",
+            {"name": "read-only-avatar-audit-personal"},
+        )
+        assert re_fused["status"] == "ok"
+        assert personal_change in re_fused["result"]["instructions"]
+
+        rollback_params = {
+            "skillId": "read-only-avatar-audit-personal",
+            "packageVersion": saved["result"]["readback"]["version"],
+            "outputPath": str(root / "personal-fusion-rollback.vsk"),
+        }
+        rollback = write("vrcforge_rollback_personal_skill_version", rollback_params, personal=True)
+        assert rollback["status"] == "done", rollback
+        assert rollback["result"]["restoredVersion"] == "1.0.0"
+        assert rollback["result"]["installedVersion"] == "1.0.2"
+        with zipfile.ZipFile(rollback_params["outputPath"]) as archive:
+            rolled_back_manifest = json.loads(archive.read("manifest.json"))
+            assert rolled_back_manifest["version"] == "1.0.2"
+            assert archive.read("references/audit-method.md").decode("utf-8").replace("\r\n", "\n") == (
+                "Read only: " + latest_body + "\n"
+            )
+        restored = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_read_installed_skill",
+            {"name": "read-only-avatar-audit-personal"},
+        )
+        assert restored["status"] == "ok"
+        assert newer_body not in restored["result"]["instructions"]
+        assert latest_body in restored["result"]["instructions"]
+        assert user_change in restored["result"]["instructions"]
+
+        reexport_path = root / "personal-fusion-reexport.vsk"
+        reexported = write(
+            "vrcforge_export_skill_package",
+            {
+                "skillName": "read-only-avatar-audit-personal",
+                "outputPath": str(reexport_path),
+            },
+        )
+        assert reexported["status"] == "done", reexported
+        assert reexport_path.is_file()
+        reexport_preflight = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_preflight_skill_package",
+            {"packagePath": str(reexport_path)},
+        )
+        assert reexport_preflight["status"] == "ok", reexport_preflight
+        assert reexport_preflight["result"]["preview"]["manifest"]["derivedFrom"] == (
+            saved["result"]["derivedFrom"]
+        )
+
+        task_capture_output = root / "task-capture.vsk"
+        task_capture = {
+            "packageId": package_id,
+            "baseVersion": "1.2.0",
+            "mergedVersion": "1.2.0",
+            "sourceSkillName": skill_name,
+            "skillId": "task-learned-avatar-audit",
+            "title": "Task Learned Audit",
+            "description": "An explicit reusable lesson from a completed isolated task.",
+            "instructions": "For a completed audit, preserve the user's exact intended output format before drafting the checklist.",
+            "captureMode": "task",
+            "outputPath": str(task_capture_output),
+        }
+        task_saved = write("vrcforge_save_personal_skill_fusion", task_capture, personal=True)
+        assert task_saved["status"] == "done", task_saved
+        assert task_saved["result"]["official"] is False
+        assert task_saved["result"]["derivedFrom"] == {
+            "packageId": package_id, "baseVersion": "1.2.0", "mergedVersion": "1.2.0",
+        }
+        assert task_capture_output.is_file()
+        captured = gateway.external_tools.call_external_mcp_tool(
+            "vrcforge_read_installed_skill",
+            {"name": "task-learned-avatar-audit"},
+        )
+        assert captured["status"] == "ok"
+        assert captured["result"]["instructions"] == task_capture["instructions"]
+        with zipfile.ZipFile(task_capture_output) as archive:
+            assert archive.read("references/audit-method.md").decode("utf-8").replace("\r\n", "\n") == (
+                "Read only: " + newer_body + "\n"
+            )
+
+
+@pytest.mark.parametrize("scenario", ["saved", "task", "support"])
+def test_next_upgrade_respects_saved_personal_version_and_unreviewed_edits(scenario):
+    from tests.skill_evolution_support import export_official_skill
+
+    with isolated_external_vsk_gateway() as root:
+        packages = composition.SKILL_PACKAGES
+        service = packages.skill_package_service()
+        pair = service.generate_signing_keypair()
+        service.designate_official_signer(pair.fingerprint, reason="isolated re-merge test")
+        package = "community.examples.read-only-avatar-audit"
+        name = "read-only-avatar-audit"
+
+        def upgrade(version):
+            path = export_official_skill(root, service, pair.private_key_pem, version, "Official " + version)
+            packages.controller.import_package({"packagePath": str(path)})
+
+        upgrade("1.0.0")
+        initial = {"packageId": package, "sourceSkillName": name, "skillId": "my-audit",
+                   "baseVersion": "1.0.0", "mergedVersion": "1.0.0", "captureMode": "task",
+                   "instructions": "My selected audit order.", "outputPath": str(root / "first.vsk")}
+        packages.save_personal_fusion_sync(initial)
+        upgrade("1.1.0")
+        personal = root / "skills" / "my-audit"
+        target = personal / ("references/guide.md" if scenario == "support" else "SKILL.md")
+        if scenario != "saved":
+            target.write_text(target.read_text(encoding="utf-8") + "\nPreserve this local edit.\n", encoding="utf-8")
+        before = target.read_bytes()
+        compared = packages.compare_skill_versions_sync({"userSkillName": "my-audit"})
+        assert compared["packageId"] == package and compared["baseVersion"] == "1.0.0"
+        assert compared["sourceSkillName"] == name and compared["mergedVersion"] == "1.1.0"
+        user = compared["sources"]["userModified"]
+        assert compared["complete"] and user["instructions"].startswith(initial["instructions"])
+        output = root / "second.vsk"
+        request = {**initial, "mergedVersion": "1.1.0", "userSkillName": "my-audit",
+                   "userModifiedDigest": user["projectionDigest"], "outputPath": str(output),
+                   "instructions": initial["instructions"] + "\nOfficial 1.1.0"}
+        if scenario != "task":
+            request.pop("captureMode")
+        if scenario == "saved":
+            assert user["modified"]
+            saved = packages.save_personal_fusion_sync(request)
+            assert saved["derivedFrom"]["mergedVersion"] == "1.1.0"
+            assert request["instructions"] in target.read_text(encoding="utf-8")
+        else:
+            with pytest.raises(AgentGatewayError, match="edits"):
+                packages.save_personal_fusion_sync(request)
+            assert target.read_bytes() == before
+            assert not output.exists()
 
 
 def test_external_vsk_roundtrip_crosses_stdio_and_reads_back_an_isolated_import(monkeypatch) -> None:

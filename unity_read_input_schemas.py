@@ -99,6 +99,16 @@ _BLENDSHAPE_DRIVER_INPUT_SCHEMA = {
 }
 
 UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "vrcforge_compare_skill_versions": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["userSkillName"],
+        "properties": {
+            "userSkillName": {"type": "string", "minLength": 1, "description": "Current edited or personal Skill name. The original package and base version are resolved from its recorded origin."},
+            "packageId": {"type": "string", "minLength": 1, "description": "Optional expected official package id, if already known."},
+            "baseVersion": {"type": "string", "minLength": 1, "description": "Optional expected official base version, if already known."},
+        },
+    },
     TRANSACTION_TOOL: TRANSACTION_SCHEMA,
     **{name: UDON_SCHEMAS[writer] for name, writer in UDON_PREVIEWS.items()},
     "vrcforge_inspect_udonsharp": {

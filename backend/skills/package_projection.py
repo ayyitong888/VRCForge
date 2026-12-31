@@ -171,6 +171,7 @@ class SkillPackageProjectionService:
         enabled: bool,
         package_id: str,
         projection_digest: str,
+        package_version: str | None = None,
     ) -> Path:
         state_path = target_dir / self._ports.state_name
         if os.path.lexists(state_path) and (
@@ -185,6 +186,7 @@ class SkillPackageProjectionService:
                 "packageId": package_id,
                 "projectionDigest": projection_digest,
                 "schema": self._ports.state_schema,
+                **({"packageVersion": package_version} if package_version else {}),
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -454,6 +456,9 @@ class SkillPackageProjectionService:
         self,
         target_dir: Path,
         manifest: dict[str, Any],
+        *,
+        allow_modified: bool = False,
+        expected_current_digest: str | None = None,
     ) -> tuple[str, str, bool, bool]:
         package_id = self._package_id(manifest)
         if not package_id:
@@ -501,7 +506,12 @@ class SkillPackageProjectionService:
                 f"Projected skill ownership state is invalid: {target_dir.name}"
             )
         current_digest = self._projection_digest(target_dir)
+        if expected_current_digest is not None and current_digest != expected_current_digest:
+            conflict = ModifiedSkillProjection(target_dir.name, current_digest)
+            raise self._ports.make_conflict_error(str(conflict)) from conflict
         if current_digest != expected_digest:
+            if allow_modified:
+                return package_id, current_digest, bool(state["enabled"]), False
             conflict = ModifiedSkillProjection(target_dir.name, current_digest)
             raise self._ports.make_conflict_error(str(conflict)) from conflict
         return package_id, current_digest, bool(state["enabled"]), False
@@ -612,12 +622,24 @@ class SkillPackageProjectionService:
         manifest: dict[str, Any],
         *,
         enabled: bool = True,
+        replace_modified_personal: bool = False,
+        expected_projection_digest: str | None = None,
     ) -> dict[str, Any] | None:
+        if replace_modified_personal:
+            lineage = manifest.get("derivedFrom")
+            if (
+                not str(manifest.get("id") or "").startswith("personal.")
+                or not isinstance(lineage, dict)
+                or not all(str(lineage.get(key) or "").strip() for key in ("packageId", "baseVersion", "mergedVersion"))
+            ):
+                raise SkillPackageError("Personal fusion projection requires a valid personal package lineage.")
         with self._ports.user_skill_lock:
             return self._project_installed(
                 installed_path,
                 manifest,
                 enabled=enabled,
+                replace_modified_projection=replace_modified_personal,
+                expected_projection_digest=expected_projection_digest,
             )
 
     def _project_installed(
@@ -626,6 +648,8 @@ class SkillPackageProjectionService:
         manifest: dict[str, Any],
         *,
         enabled: bool = True,
+        replace_modified_projection: bool = False,
+        expected_projection_digest: str | None = None,
     ) -> dict[str, Any] | None:
         target_name = self._name(manifest)
         if target_name:
@@ -722,7 +746,12 @@ class SkillPackageProjectionService:
             raise SkillPackageError("Projected skill package id is required.")
         if os.path.lexists(target_dir):
             _owner, _digest, existing_enabled, _migrated = (
-                self._require_owned_target(target_dir, manifest)
+                self._require_owned_target(
+                    target_dir,
+                    manifest,
+                    allow_modified=replace_modified_projection,
+                    expected_current_digest=expected_projection_digest,
+                )
             )
             enabled = existing_enabled
         skills_root.mkdir(parents=True, exist_ok=True)
@@ -753,6 +782,7 @@ class SkillPackageProjectionService:
                 enabled,
                 package_id,
                 projection_digest,
+                str(manifest.get("version") or ""),
             )
             if os.path.lexists(target_dir):
                 os.replace(target_dir, backup_dir)
@@ -850,6 +880,7 @@ class SkillPackageProjectionService:
             enabled,
             package_id,
             projection_digest,
+            str(manifest.get("version") or ""),
         )
         if self._path_is_link_like(state_path):
             raise RuntimeError(f"Projected skill state changed during readback: {target_name}")

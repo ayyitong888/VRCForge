@@ -21,6 +21,7 @@ from backend.skills.package_projection import (
     PROJECTION_DIGEST_DOMAIN, PROJECTION_MAX_ENTRIES, PROJECTION_MAX_FILE_BYTES,
     PROJECTION_MAX_TOTAL_BYTES, ModifiedSkillProjection, SkillPackageProjectionService,
 )
+from backend.skills.projection_conflict import bundled_update_conflict_result
 from skill_packages import (
     SkillPackageError, SkillPackageService, _compare_semver,
     _path_contains_symlink_like,
@@ -66,14 +67,31 @@ def deliver_bundled_packages(
                 results.append({"id": package_id, "status": "retained", "version": existing["version"], "enabled": bool(existing.get("enabled", False))})
                 continue
             enabled = bool(existing.get("enabled", False)) if existing else False
+            projection_conflict = None
             with service.install_transaction(root / filename, source="application-package") as installed:
                 # Reuse the service's verified manifest, rather than a second
                 # package reader or a new trust/identity mechanism.
                 manifest = installed.preview.manifest
                 if bool(installed.registry_entry.get("enabled")) != enabled:
                     service.set_enabled(manifest["id"], enabled)
-                projection.project_installed(installed.installed_path, manifest, enabled=enabled)
-            results.append({"id": manifest["id"], "status": "updated" if existing else "imported", "version": manifest["version"], "enabled": enabled})
+                try:
+                    projection.project_installed(installed.installed_path, manifest, enabled=enabled)
+                except Exception as exc:
+                    if not existing or not isinstance(exc.__cause__, ModifiedSkillProjection):
+                        raise
+                    projection_conflict = exc
+            if projection_conflict is not None:
+                results.append(bundled_update_conflict_result(
+                    projection_conflict,
+                    projection=projection,
+                    package_id=package_id,
+                    manifest=manifest,
+                    previous=existing,
+                    installed=installed,
+                    enabled=enabled,
+                ))
+            else:
+                results.append({"id": manifest["id"], "status": "updated" if existing else "imported", "version": manifest["version"], "enabled": enabled})
         except Exception as exc:  # One edited/conflicting package must not hide the others.
             result = {"id": package_id, "status": "conflict", "error": str(exc)}
             if existing and isinstance(exc.__cause__, ModifiedSkillProjection):

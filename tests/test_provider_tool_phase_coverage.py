@@ -40,8 +40,11 @@ def test_new_tool_without_a_mapping_fails_the_coverage_gate():
 
 @pytest.mark.parametrize(("name", "phase"), [
     ("read_memory", "预览"),
+    ("unity_compare_skill_versions", "找工具"),
+    ("unity_save_personal_skill_fusion", "审批"),
+    ("unity_rollback_personal_skill_version", "恢复"),
 ])
-def test_memory_calls_keep_their_phase_across_planner_and_runtime_names(name, phase):
+def test_memory_and_skill_calls_keep_their_phase_across_planner_and_runtime_names(name, phase):
     runtime = "vrcforge_" + name.removeprefix("unity_")
     assert classify_request_phases([{"name": name}, {"name": runtime}], {}) == ([phase], phase)
 

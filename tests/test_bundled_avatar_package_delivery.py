@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 import bundled_skill_delivery as delivery
-from backend.skills.catalog import parse_skill_markdown, runtime_skill_package_audit_context
+from backend.skills.catalog import PROJECTED_SKILL_STATE_NAME, parse_skill_markdown, runtime_skill_package_audit_context
 from backend.external.config import AgentGatewayConfig
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 from skill_packages import SkillPackageService
@@ -286,11 +286,11 @@ def test_signed_upgrade_keeps_switch_and_existing_signer(profile, tmp_path, enab
     guide.write_text(current, encoding="utf-8")
     (source / legacy).unlink()
     del manifest["entrypoints"]["workflow"]
-    manifest["version"] = "1.0.99"
+    manifest["version"] = "1.1.99"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     publish(service, resources, [source], key)
     result = deliver(app, gateway, service)
-    assert result == [{"id": row["id"], "status": "updated", "version": "1.0.99", "enabled": enabled}]
+    assert result == [{"id": row["id"], "status": "updated", "version": "1.1.99", "enabled": enabled}]
     installed = service.load_registry()["skills"][row["id"]]
     assert installed["signature_status"] == "signed" and installed["signer_fingerprint"] == key.fingerprint
     skill = gateway.skills.find_user_skill("vrcforge-avatar-audit")
@@ -346,15 +346,25 @@ def test_edited_old_package_or_projection_stays_untouched(profile, tmp_path, edi
     assert deliver(app, gateway, service)[0]["status"] == "imported"
     edited = (gateway.skills.user_skills_dir / "vrcforge-avatar-slime/SKILL.md" if edited_tree == "projection"
               else service.skill_store / row["id"] / "versions" / row["version"] / "SKILL.md")
+    if edited_tree == "projection":
+        state_path = edited.parent / PROJECTED_SKILL_STATE_NAME
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state.pop("packageVersion", None)
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     edited.write_bytes(edited.read_bytes() + b"\nUser edit stays.\n")
     before = edited.read_bytes()
     registry_before = service.registry_path.read_bytes()
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
-    manifest["version"] = "1.0.99"
+    manifest["version"] = "1.1.99"
     (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     publish(service, resources, [source], key)
     result = deliver(app, gateway, service)
     assert result[0]["status"] == "conflict", result
+    if edited_tree == "projection":
+        assert result[0].get("packageInstalled") is True, result
+        assert result[0]["projectionPreserved"] is True
+        assert service.load_registry()["skills"][row["id"]]["version"] == "1.1.99"
+        assert (service.skill_store / row["id"] / "versions/1.1.99").is_dir()
     if edited_tree == "projection":
         previous, local, incoming = result[0]["conflictSources"]
         source_type = "official" if designated else "package"
@@ -363,12 +373,26 @@ def test_edited_old_package_or_projection_stays_untouched(profile, tmp_path, edi
         assert local["source"] == "user_modified_projection"
         assert local["version"] is None and local["baseVersion"] == row["version"]
         assert local["projectionDigest"] == app.SKILL_PACKAGES.projection._projection_digest(edited.parent)
-        assert incoming == {"source": f"new_{source_type}", "origin": "application-package", "version": "1.0.99"}
+        assert incoming == {"source": f"new_{source_type}", "origin": "application-package", "version": "1.1.99"}
+        state = json.loads((edited.parent / PROJECTED_SKILL_STATE_NAME).read_text(encoding="utf-8"))
+        assert state["packageVersion"] == row["version"]
+        manifest["version"] = "1.2.0"
+        (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        publish(service, resources, [source], key)
+        second_update = deliver(app, gateway, service)[0]
+        assert second_update["packageInstalled"] is True
+        assert second_update["version"] == "1.2.0"
+        assert second_update["conflictSources"][0]["version"] == row["version"]
+        assert second_update["conflictSources"][2]["version"] == "1.2.0"
+        assert edited.read_bytes() == before
     else:
         assert "conflictSources" not in result[0]
     assert edited.read_bytes() == before
-    assert service.registry_path.read_bytes() == registry_before
-    assert not (service.skill_store / row["id"] / "versions/1.0.99").exists()
+    if edited_tree == "projection":
+        assert service.registry_path.read_bytes() != registry_before
+    else:
+        assert service.registry_path.read_bytes() == registry_before
+        assert not (service.skill_store / row["id"] / "versions/1.1.99").exists()
 
 
 def test_dev_does_not_replace_signed_package(profile, tmp_path):
@@ -378,7 +402,7 @@ def test_dev_does_not_replace_signed_package(profile, tmp_path):
     row = publish(service, resources, [source], service.generate_signing_keypair())[0]
     deliver(app, gateway, service)
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
-    manifest["version"] = "1.0.99"
+    manifest["version"] = "1.1.99"
     (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     publish(service, resources, [source])
     result = deliver(app, gateway, service)

@@ -137,7 +137,7 @@ _RESTRICTED = frozenset({
     "vrcforge_web_fetch", "vrcforge_web_search", "shell", "unity_shell",
     "vrcforge_execute_shell", "vrcforge_shell_process", "vrcforge_list_memory", "vrcforge_read_memory",
     "vrcforge_remember_memory", "vrcforge_delete_memory", "vrcforge_read_installed_skill",
-    "vrcforge_list_installed_skills",
+    "vrcforge_list_installed_skills", "vrcforge_compare_skill_versions",
 })
 
 

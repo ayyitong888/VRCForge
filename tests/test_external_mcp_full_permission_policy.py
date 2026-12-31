@@ -149,6 +149,8 @@ def test_external_other_modes_preserve_high_risk_user_confirmation(
     [
         ("vrcforge_restore_checkpoint", "Checkpoint restore always requires"),
         ("vrcforge_build_and_upload_avatar", "VRChat avatar upload always requires"),
+        ("vrcforge_save_personal_skill_fusion", "personal Skill fusion always requires"),
+        ("vrcforge_rollback_personal_skill_version", "archived personal Skill version always requires"),
     ],
 )
 @pytest.mark.parametrize(
@@ -179,6 +181,19 @@ def test_checkpoint_restore_and_irreversible_upload_follow_current_mode(
             "metadata": {"mode": "preserve_remote"}, "thumbnail": {"mode": "keep"},
             "expectedAvatarGlobalObjectId": "avatar-fixture", "expectedCurrentPipelineId": "avtr_fixture",
             "expectedSdkUserId": "usr_fixture", "expectedPlatform": "StandaloneWindows64",
+        }
+    elif tool_name == "vrcforge_save_personal_skill_fusion":
+        arguments = {
+            "packageId": "community.fixture.skill", "baseVersion": "1.0.0",
+            "mergedVersion": "1.1.0", "sourceSkillName": "fixture-skill",
+            "skillId": "personal.fixture-skill", "instructions": "User-confirmed complete body.",
+            "outputPath": str(tmp_path / "personal-fusion.vsk"),
+        }
+    elif tool_name == "vrcforge_rollback_personal_skill_version":
+        arguments = {
+            "skillId": "personal.fixture-skill",
+            "packageVersion": "1.0.0",
+            "outputPath": str(tmp_path / "personal-rollback.vsk"),
         }
     result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 

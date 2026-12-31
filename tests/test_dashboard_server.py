@@ -9892,6 +9892,8 @@ class DashboardServerTests(unittest.TestCase):
         write_targets = {item["name"] for item in payload["writeTargets"]}
         self.assertIn("vrcforge_apply_blendshapes", write_targets)
         self.assertIn("vrcforge_import_skill_package", write_targets)
+        self.assertIn("vrcforge_save_personal_skill_fusion", write_targets)
+        self.assertIn("vrcforge_rollback_personal_skill_version", write_targets)
         self.assertIn("vrcforge_export_skill_package", write_targets)
         self.assertIn("vrcforge_set_skill_package_enabled", write_targets)
         self.assertIn("vrcforge_uninstall_skill_package", write_targets)

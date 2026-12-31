@@ -390,7 +390,7 @@ def render_skill_markdown(skill: dict[str, Any]) -> str:
             lines.append(f"{yaml_key}: {yaml_scalar(str(value or ''))}")
     lines.append("---")
     lines.append("")
-    lines.append(str(skill.get("instructions") or "").strip())
+    lines.append(str(skill.get("instructions") or "").strip().replace("\r\n", "\n"))
     lines.append("")
     return "\n".join(lines)
 

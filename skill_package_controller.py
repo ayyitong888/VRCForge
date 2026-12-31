@@ -5,11 +5,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from backend.skills.package_import import import_skill_package
 from skill_packages import ImportPreview, InstallResult, PackageStateResult, UninstallResult
 
 
 class SkillPackageControllerStorePort(Protocol):
     """Expose only package operations used by import/toggle/uninstall."""
+
+    def load_registry(self) -> dict[str, Any]: ...
 
     def preflight_import(
         self,
@@ -57,6 +60,10 @@ class SkillPackageControllerPorts:
         AbstractContextManager[dict[str, Any]],
     ]
     make_bad_request: Callable[[str], Exception]
+    preserve_modified_projection_base_version: Callable[[str, str, str], str]
+    project_personal_fusion_skill: Callable[
+        [Path, dict[str, Any], bool, str | None], dict[str, Any] | None,
+    ]
 
 
 class SkillPackageController:
@@ -72,57 +79,15 @@ class SkillPackageController:
         self._ports = ports
 
     def import_package(self, params: dict[str, Any]) -> dict[str, Any]:
-        service = self._ports.make_service()
-        if bool(params.get("dryRun") or params.get("dry_run") or False):
-            preview = service.preflight_import(
-                str(params.get("packagePath") or params.get("package_path") or ""),
-                allow_downgrade=bool(
-                    params.get("allowDowngrade")
-                    or params.get("allow_downgrade")
-                    or False
-                ),
-                dev_mode=bool(
-                    params.get("devMode") or params.get("dev_mode") or False
-                ),
-            )
-            return {"ok": True, "dryRun": True, "preview": preview.as_dict()}
-        projection = None
-        with self._ports.write_lock:
-            with service.install_transaction(
-                str(params.get("packagePath") or params.get("package_path") or ""),
-                source=str(params.get("source") or "local-import"),
-                allow_downgrade=bool(
-                    params.get("allowDowngrade")
-                    or params.get("allow_downgrade")
-                    or False
-                ),
-                dev_mode=bool(
-                    params.get("devMode") or params.get("dev_mode") or False
-                ),
-            ) as result:
-                if (
-                    params.get(
-                        "projectToUserSkills",
-                        params.get("project_to_user_skills", True),
-                    )
-                    is not False
-                ):
-                    projection = self._ports.project_installed_skill(
-                        result.installed_path,
-                        result.preview.manifest,
-                        bool(result.registry_entry.get("enabled", True)),
-                    )
-        changed = result.changed or projection is not None
-        return {
-            "ok": True,
-            "imported": result.as_dict(),
-            "projectedSkill": projection,
-            "schema": "vrcforge.skill_package_import.v1",
-            "changed": changed, "saved": True, "preview": False, "verified": True,
-            "mutationStarted": changed, "mutationApplied": changed,
-            "committed": True, "commitState": "committed" if changed else "no_change",
-            "readback": {"scope": "installed_skill_package", "installedPath": str(result.installed_path), "manifest": result.preview.manifest, "projectedSkill": projection},
-        }
+        return import_skill_package(self._ports, params)
+
+    def import_personal_fusion_package(
+        self, params: dict[str, Any], *, expected_projection_digest: str | None,
+    ) -> dict[str, Any]:
+        return import_skill_package(
+            self._ports, params, personal_fusion=True,
+            expected_projection_digest=expected_projection_digest,
+        )
 
     def set_enabled(self, params: dict[str, Any]) -> dict[str, Any]:
         skill_id = str(

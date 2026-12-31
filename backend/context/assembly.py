@@ -241,28 +241,32 @@ def complete_model_information(
         fields.append("memoryReceipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
         return "; ".join([*fields, *causal_fields])
     if (
-        tool_name in {"vrcforge_read_installed_skill", "vrcforge_list_installed_skills"}
+        tool_name in {"vrcforge_read_installed_skill", "vrcforge_list_installed_skills",
+                      "vrcforge_compare_skill_versions"}
         and isinstance(result, dict) and result.get("ok") is True
         and step.get("status") not in {"failed", "error", "rejected"}
     ):
-        # These existing read tools are the on-demand Skill content
-        # boundary. A generic 600-character tool summary loses the
-        # actual instructions before the next model turn can use them.
-        content = {
-            key: result[key] for key in (
+        # Use the owner-model pager for Skill documents. The generic result
+        # summary truncates long content and flattens Markdown line breaks.
+        if tool_name == "vrcforge_compare_skill_versions":
+            field = "skillVersionComparison"
+            keys = ("packageId", "skillName", "sourceSkillName", "baseVersion", "mergedVersion", "complete", "missing", "sources")
+        else:
+            field = "installedSkillRead"
+            keys = (
                 "name", "title", "description", "version", "instructions", "recommendedTools", "disallowedTools",
                 "supportFiles", "file", "content", "skills", "count",
-            ) if key in result
-        }
+            )
+        content = {key: result[key] for key in keys if key in result}
         if "recommendedTools" not in content and "allowedTools" in result:
             content["recommendedTools"] = result["allowedTools"]
         content = observations._sanitize_complete_planner_value(redaction.copy_planner_value(content))
         if native_fields is None:
-            fields.append("installedSkillRead=" + json.dumps(
+            fields.append(field + "=" + json.dumps(
                 content, ensure_ascii=False, separators=(",", ":"),
             ))
         else:
-            native_fields["installedSkillRead"] = content
+            native_fields[field] = content
         fields.append("SkillReadPolicy=Reading does not activate a Skill. Load public references if needed, call only live model names. Recommendations grant no permission. Read support files on demand.")
         return "; ".join([*fields, *causal_fields])
     if tool_name == "vrcforge_read_recent_logs":

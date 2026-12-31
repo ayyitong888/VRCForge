@@ -66,6 +66,8 @@ def _ports(service: Any, calls: list[object]) -> SkillPackageControllerPorts:
         )
         or _TrackingContext(calls, "delete", {"deleted": True}),
         make_bad_request=lambda message: AgentGatewayError(message, status_code=400),
+        preserve_modified_projection_base_version=lambda *_args: pytest.fail("no projection conflict"),
+        project_personal_fusion_skill=lambda *_args: pytest.fail("no personal fusion"),
     )
 
 
@@ -95,6 +97,8 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
         "set_projected_skill_enabled",
         "delete_projected_skill",
         "make_bad_request",
+        "preserve_modified_projection_base_version",
+        "project_personal_fusion_skill",
     }
     assert {
         name
@@ -102,6 +106,7 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
         if callable(value) and not name.startswith("__")
     } == {
         "preflight_import",
+        "load_registry",
         "install_transaction",
         "set_enabled_transaction",
         "uninstall_transaction",
@@ -181,6 +186,8 @@ def test_dry_run_uses_preflight_only_and_preserves_aliases() -> None:
         set_projected_skill_enabled=lambda *_args: pytest.fail("no projection"),
         delete_projected_skill=lambda *_args: pytest.fail("no projection"),
         make_bad_request=ports.make_bad_request,
+        preserve_modified_projection_base_version=ports.preserve_modified_projection_base_version,
+        project_personal_fusion_skill=ports.project_personal_fusion_skill,
     )
 
     result = SkillPackageController(ports).import_package(
@@ -234,6 +241,9 @@ def test_live_import_keeps_install_projection_order_and_is_not_false_semantics(
     )
 
     class Service:
+        def load_registry(self) -> dict[str, Any]:
+            return {"skills": {}}
+
         def install_transaction(self, package_path: str, **kwargs: object) -> object:
             calls.append(("install", package_path, kwargs))
             return _TrackingContext(calls, "install-tx", result)
@@ -265,6 +275,8 @@ def test_toggle_rejects_missing_id_before_factory_and_preserves_transaction() ->
         SkillPackageControllerPorts(
             make_service=lambda: pytest.fail("no service"),
             write_lock=_TrackingContext(no_effects, "lock"),
+            preserve_modified_projection_base_version=lambda *_args: pytest.fail("no projection conflict"),
+            project_personal_fusion_skill=lambda *_args: pytest.fail("no personal fusion"),
             project_installed_skill=lambda *_args: pytest.fail("no projection"),
             set_projected_skill_enabled=lambda *_args: pytest.fail("no projection"),
             delete_projected_skill=lambda *_args: pytest.fail("no projection"),

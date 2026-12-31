@@ -23,6 +23,7 @@ from backend.skills.catalog import (
     parse_skill_markdown,
 )
 from backend.skills.package_projection import SkillPackageProjectionPorts, SkillPackageProjectionService
+from backend.skills.projection_conflict import preserve_conflict_base_version
 from backend.tools.contracts import AgentGatewayError
 from path_to_skill import DEFAULT_MIN_VRCFORGE_VERSION
 from path_to_skill_controller import PathToSkillPreviewService, PathToSkillWritePorts, PathToSkillWriteService
@@ -86,6 +87,16 @@ class SkillPackages:
                 ),
                 delete_projected_skill=self.projection.delete_transaction,
                 make_bad_request=lambda message, error_type=AgentGatewayError: error_type(message, status_code=400),
+                preserve_modified_projection_base_version=lambda name, package_id, fallback: (
+                    preserve_conflict_base_version(self.projection, name, package_id, fallback)
+                ),
+                project_personal_fusion_skill=lambda installed_path, manifest, enabled, digest: (
+                    self.projection.project_installed(
+                        installed_path, manifest, enabled=enabled,
+                        replace_modified_personal=True,
+                        expected_projection_digest=digest,
+                    )
+                ),
             )
         )
         self.governance = SkillPackageGovernanceService(
@@ -132,6 +143,43 @@ class SkillPackages:
             dev_mode=bool(params.get("devMode") or params.get("dev_mode") or False),
         )
         return {"ok": True, "preview": preview.as_dict()}
+
+    def compare_skill_versions_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.skills.evolution import compare_skill_versions
+
+        with self._write_lock, self._skills.write_lock:
+            comparison, _, _ = compare_skill_versions(
+                self._skills,
+                self.skill_package_service(),
+                params,
+                user_skill_manifest_max_bytes=USER_SKILL_MANIFEST_MAX_BYTES,
+            )
+            return comparison
+
+    def save_personal_fusion_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.skills.evolution import save_personal_fusion
+
+        with self.write_guard():
+            return save_personal_fusion(
+                self._skills,
+                self.skill_package_service(),
+                self.controller,
+                self.projection,
+                params,
+                user_skill_manifest_max_bytes=USER_SKILL_MANIFEST_MAX_BYTES,
+            )
+
+    def rollback_personal_skill_version_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.skills.evolution import rollback_personal_skill_version
+
+        with self.write_guard():
+            return rollback_personal_skill_version(
+                self._skills,
+                self.skill_package_service(),
+                self.controller,
+                self.projection,
+                params,
+            )
 
     def _exportable_user_skill(self, skill_name: str) -> tuple[dict[str, Any], Path]:
         skill = self._skills.find_user_skill(skill_name)
@@ -333,7 +381,19 @@ class SkillPackages:
         # Package-managed skills use their installed source as the export authority.
         # The runtime projection is a derived view and is not read back for proof.
         stored_skill = root.joinpath(*PurePosixPath(relative).parts)
-        return self._copy_manifest_user_skill_export_source(stored_skill, source, service, source_root=root)
+        copied = self._copy_manifest_user_skill_export_source(stored_skill, source, service, source_root=root)
+        if not copied:
+            return False
+        payload, _excluded = service._collect_source_files(root)
+        for normalized, data in payload.items():
+            if normalized == "manifest.json":
+                continue
+            destination = source.joinpath(*PurePosixPath(normalized).parts)
+            if os.path.lexists(destination):
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+        return True
 
     def export_skill_package_sync(self, params: dict[str, Any]) -> dict[str, Any]:
         skill_name = str(params.get("skillName") or params.get("skill_name") or "").strip()
