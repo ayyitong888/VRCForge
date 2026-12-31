@@ -47,22 +47,42 @@ def test_old_incomplete_reply_private_guidance_is_not_a_business_message():
         assert result["plan"]["businessStatus"] == {"code": notice["code"], "blockerReason": "tool_failed"}
 
 
-def test_grouped_review_survives_delivery_and_reloading_a_clipped_turn(monkeypatch):
-    from types import SimpleNamespace
-
+def test_visual_checkpoint_keeps_selected_captures_when_a_clipped_turn_reloads(tmp_path, monkeypatch):
     from backend.sessions import history
+    from tests.test_agent_question_service import _service
+    from tests.test_agent_runtime_run_ledger import make_ledger
+    from tests.test_runtime_visual_review import IDS, observation, prepare
 
-    review = {"groups": [{"label": "East entrance", "captures": [], "details": ["Night view pending"]}],
-              "notice": "Missing night view", "followup": "Check the entrance at night."}
-    owner = {"sessionId": "session", "turnId": "turn", "clientTurnId": "client",
+    ledger, lock = make_ledger(tmp_path)
+    steps = observation()
+    owner = {"sessionId": "parent", "turnId": "turn", "clientTurnId": "live",
              "continuationSource": "foreground_completed"}
-    event = project_runtime_turn_event({**owner, "plan": {"nextStep": "done", "visualReview": review}})
-    assert project_response(event)["plan"]["visualReview"] == review
-    monkeypatch.setattr(history, "_runtime_history", SimpleNamespace(read_terminal_continuation=lambda **_: event),
-                        raising=False)
-    item = {"type": "agent", "id": "review", "response": {**owner, "plan": {}, "timelineTruncated": True}}
-    restored = history._restore_public_chat_item(item, owner["sessionId"])
-    assert restored["response"]["plan"]["visualReview"] == review
+    question = _service(tmp_path, lock, []).create({
+        **prepare(steps), "sessionId": owner["sessionId"], "projectRoot": "Project",
+    })["question"]
+    gate = {"status": "blocked", "reason": "question_pending", "questionId": question["questionId"]}
+    view = steps[-1]
+    event = project_runtime_turn_event({
+        **owner, "plan": {"nextStep": "needs_user_action", "completionGate": gate},
+        "timeline": [{"id": "view", "sequence": 1, "kind": "tool_result",
+                      "payload": {"actionId": view["actionId"], "tool": view["tool"], **view["result"]}}],
+    })
+    delivered = project_response(event)
+    ledger.append({**owner, "event": "runtime_turn_completed", "status": "completed", "continuationEvent": event})
+
+    restarted, lock = make_ledger(tmp_path)
+    monkeypatch.setattr(history, "_runtime_history", restarted)
+    clipped = {**delivered, "timeline": [], "timelineTruncated": True}
+    restored = history._restore_public_chat_item(
+        {"type": "agent", "id": "review", "response": clipped}, owner["sessionId"],
+    )
+    question_id = restored["response"]["plan"]["completionGate"]["questionId"]
+    reopened = _service(tmp_path, lock, []).get_public(question_id)
+
+    for timeline, card in ((delivered["timeline"], question), (restored["timeline"], reopened)):
+        previews = {capture["preview"]["captureId"]: capture["preview"]["resourceUri"]
+                    for capture in timeline[0]["payload"]["captures"]}
+        assert [image["resourceUri"] for image in card["reviewedCaptures"]] == [previews[key] for key in IDS]
 
 
 def test_output_truncation_stays_separate_across_terminal_reprojection() -> None:
