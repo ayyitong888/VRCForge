@@ -208,6 +208,8 @@ RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
     "A launch or pending status proves no outcome. For delegated reads cite the delivered report actionId and respect coverage gaps. "
     f"Follow this reply format. {REPLY_FORMAT_DESCRIPTION} "
     "Cite the completed actionIds that establish the requested outcomes in completion_claim.evidence_action_ids. "
+    "Use the latest runtime state for tool availability. Only openVisualFeedback in the latest questionTask snapshot "
+    "lists pending visual issues. An empty list or a null questionTask clears earlier visual issues. "
     "For questionTask, recover remaining outcomes from the objective, related prior answers and latest user direction. "
     "Prior questionTask answers grant no new permissions. Honor user scope changes. Continue authorized work or seek the "
     "specific approval or input needed. "
@@ -596,19 +598,8 @@ def project_provider_history(
     projected = _without_legacy_memory_slots(projected)
     from backend.context.knowledge import knowledge_changes, scope_skill_receipts
     visible = {}
-    last_feedback = None
     for i, message in enumerate(projected):
         payload = _owned_runtime_context(message)
-        if "questionTask" in payload:
-            # A questionTask delta replaces the entire open list, including when cleared.
-            # Keep original human messages and the saved runtime snapshots intact.
-            if last_feedback is not None:
-                old = projected[last_feedback]
-                context = _owned_runtime_context(old)
-                context["questionTask"].pop("openVisualFeedback")
-                projected[last_feedback] = {**old, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
-                    context, ensure_ascii=False, separators=(",", ":"))}
-            last_feedback = i if ensure_dict(payload["questionTask"]).get("openVisualFeedback") else None
         handoff.observe(payload)
         if related := payload.get("relatedContext"):
             view = knowledge_changes(related, visible)

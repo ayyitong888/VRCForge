@@ -127,7 +127,7 @@ def routing(names, blocks=("core",), **fields):
     return {"role": "system", "content": STATE + json.dumps(payload, separators=(",", ":"))}
 
 
-def test_only_closed_turn_additions_become_ordered_patches_against_the_full_state():
+def test_closing_a_turn_preserves_previously_sent_tool_states():
     from responses_native_protocol import build_responses_input
     base = routing(["a", "d"])
     first = routing(["a", "b", "d"], ("core", "read"))
@@ -137,22 +137,29 @@ def test_only_closed_turn_additions_become_ordered_patches_against_the_full_stat
     closed = [base, first, snapshot(), second]
     history = [*closed, user, base, first]
     original = deepcopy(history)
+    sent = send(closed)
     projected = send(history)
     assert history == original
-    assert send(closed)[-1] == second and send(closed)[1] == first
-    assert projected[0] == base and projected[4:] == [user, base, first]
-    assert projected[2] == send(closed)[2]
-    for index in (1, 3):
-        prefix, patch = projected[index]["content"].split(": ", 1)
-        assert "Historical runtime state" in prefix and "JSON Patch" in prefix
-        restored = json.loads(base["content"][len(STATE):])
-        for op in json.loads(patch):
-            assert op["op"] == "add"
-            _, key, pos = op["path"].split("/")
-            restored[key].insert(int(pos), op["value"])
-        assert restored == json.loads(original[index]["content"][len(STATE):])
-    assert build_responses_input(projected)[-3:] == build_responses_input(history)[-3:]
+    assert sent[0] == base and sent[1] == first and sent[-1] == second
+    assert build_responses_input(projected) == [
+        *build_responses_input(sent), *build_responses_input([user, base, first]),
+    ]
     assert send(history[1:])[0] == first
+
+
+@pytest.mark.parametrize("source", ["priorAnswers", "latestFeedback"])
+def test_only_earlier_human_answers_can_replace_a_quoted_answer(source):
+    quote = "Keep the sleeve."
+    human = {"role": "user", "messageId": "question-answer:q", "content": quote}
+    if source == "priorAnswers":
+        slot = snapshot(None, questionTask={"priorAnswers": [
+            {"questionId": "q", "resolution": "answered", "answer": quote, "question": "Which part?"}]})
+    else:
+        slot = snapshot({"latestFeedback": {"questionId": "q", "text": quote}})
+    prior = send([slot])
+    assert quote in prior[0]["content"]
+    assert send([slot, human])[:1] == prior
+    assert quote not in send([human, slot])[-1]["content"]
 
 
 @pytest.mark.parametrize("boundary", [

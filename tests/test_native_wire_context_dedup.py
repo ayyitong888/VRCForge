@@ -199,6 +199,37 @@ def _core_and_block_tools() -> tuple[PlannerTool, ...]:
     )
 
 
+def test_visual_feedback_updates_preserve_the_wire_prefix_and_clear_the_current_task():
+    from backend.context.instructions import project_provider_history
+
+    planner = _planner_with_tools(_core_and_block_tools())
+    history = [{"role": "user", "content": "Check both sleeves."}]
+    left, right = [
+        {"questionId": side, "question": f"Is the {side} sleeve correct?", "resolution": "fail",
+         "answer": f"Adjust the {side} cuff."} for side in ("left", "right")
+    ]
+    wire = []
+    for pending in ([left, right], [right], [], None):
+        observe = {"questionTask": {"openVisualFeedback": pending}} if pending is not None else {}
+        request, _ = native_context.build_native_plan_request(
+            planner.projection, history, observe=observe, exposure_layer="execution",
+            project_context_active=True, project_path="D:/proj", internal_tool_blocks=[],
+            global_instructions="", project_instructions="",
+        )
+        history = request["messages"]
+        with planner.turn_scope.bind({}):
+            delivered = project_provider_history(planner.turn_scope.metadata, history)
+        current = _merged_slot_context(delivered, "runtimeContextTurn")
+        if pending is None:
+            assert "questionTask" not in current
+        else:
+            assert current["questionTask"]["openVisualFeedback"] == pending
+        updated = build_responses_input(delivered)
+        assert updated[:len(wire)] == wire
+        wire = updated
+        history = [*history, {"role": "user", "content": "Recheck the remaining work."}]
+
+
 def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> None:
     planner = _planner_with_tools(_core_and_block_tools())
     history: list[dict] = [{"role": "user", "content": "Inspect avatar"}]

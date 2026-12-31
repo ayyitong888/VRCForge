@@ -23,7 +23,7 @@ from agent_native_handoff_blocks import (
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from backend.sessions.tool_media import ToolMediaHistory
-from backend.context.snapshot_projection import project_historical_states, project_investigations
+from backend.context.snapshot_projection import project_investigations
 from backend.agent.native_snapshot_ops import (
     MAX_PARALLEL_READS, validate_inventory_snapshot, set_unloaded_blocks,
     apply_tool_block_selection_update, serialize_tool_selections,
@@ -402,9 +402,13 @@ def project_native_runtime_state_history(messages: list[dict[str, Any]], *, user
     projected = []
     previous = ""
     visible = []
-    for row in messages if user_feedback is None else user_feedback:
-        if row.get("role") != "user" or row.get("hidden") or row.get("runtimeInputSource"):
-            continue
+    # Provider messages omit source IDs. Consume the corresponding original
+    # human rows in order so a later answer cannot change an earlier quote.
+    human_rows = iter(user_feedback) if user_feedback is not None else None
+
+    def record_answer(row):
+        if row.get("hidden") or row.get("runtimeInputSource"):
+            return
         content = row.get("content")
         if isinstance(content, list):
             content = "\n".join(part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str))
@@ -413,13 +417,15 @@ def project_native_runtime_state_history(messages: list[dict[str, Any]], *, user
 
     def project_context(message, payload):
         task, investigation = feedback_projection(payload.get("questionTask"), payload.get("investigationContext"), visible)
-        if "questionTask" in payload:
+        if payload.get("questionTask") is not None:
             payload["questionTask"] = task
-        if "investigationContext" in payload:
+        if payload.get("investigationContext") is not None:
             payload["investigationContext"] = investigation
         return {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
 
     for message in messages:
+        if message.get("role") == "user":
+            record_answer(next(human_rows) if human_rows is not None else message)
         if _native_runtime_state_boundary(message):
             previous = ""
         state = native_runtime_state_content(message)
@@ -489,14 +495,12 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
             todos = payload["activeTodo"]
             break
     user_feedback = []
-    same_route = True
     for item in handoff_provider_messages(messages):
         record = {key: value for key, value in item.items()
                   if key not in {"runtimeInputSource", "messageId", "handoffUser", "handoffOmittedCallId",
                                   "handoffSourceText", "handoffAttachments", "handoffReferences"}}
         origin = record.pop("providerRoute", None)
         if provider_route and record.get("role") == "assistant" and origin != provider_route:
-            same_route = False
             # The target adapter encodes canonical calls and their matching results.
             # Signed thinking, encrypted output and protocol hints belong to the source.
             record = {key: record[key] for key in ("role", "content", "tool_calls") if key in record}
@@ -534,10 +538,7 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
         projected = inject_native_handoff_context(projected, [{"role": "system", "content":
             NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(inventory_context, ensure_ascii=False, separators=(",", ":"))}])
     project_investigations(projected, NATIVE_RUNTIME_CONTEXT_PREFIX, NATIVE_RUNTIME_STATE_PREFIX, MODEL_HANDOFF_PREFIX)
-    projected = project_native_runtime_state_history(projected, user_feedback=user_feedback)
-    if same_route:
-        project_historical_states(projected, NATIVE_RUNTIME_STATE_PREFIX, MODEL_HANDOFF_PREFIX)
-    return projected
+    return project_native_runtime_state_history(projected, user_feedback=user_feedback)
 
 
 @dataclass(frozen=True)
