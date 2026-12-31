@@ -27,7 +27,7 @@ def test_followup_reviews_current_request_and_preserves_original_result(tmp_path
     def review(record):
         def decide(prompt):
             reviews.append(json.loads(prompt.splitlines()[-1]))
-            return '{"decision":"manual"}'
+            return '{"decision":"manual","reason":"A status inquiry does not authorize a replacement."}'
         return review_auto_approval(record, decide)
 
     service.auto_approval_reviewer = review
@@ -36,6 +36,7 @@ def test_followup_reviews_current_request_and_preserves_original_result(tmp_path
     assert [entry["value"] for entry in invoked] == ["final"]
     assert (project / "after.txt").read_text() == "final"
     assert result["write"]["status"] == "awaiting_approval"
+    assert result["write"]["reason"] == "A status inquiry does not authorize a replacement."
     assert len(reviews) == 1 and reviews[0]["userObjective"] == status_request
     assert reviews[0]["arguments"]["value"] == "replacement"
     assert "Make the final version" not in json.dumps(reviews[0])
@@ -143,7 +144,8 @@ def test_owned_answer_limits_following_candidate_to_current_choice(tmp_path):
     gateway.turns._runtime_turn_completed = lambda _: done.set()
     def review(record):
         return review_auto_approval(
-            record, lambda prompt: reviews.append(json.loads(prompt.splitlines()[-1])) or '{"decision":"manual"}')
+            record, lambda prompt: reviews.append(json.loads(prompt.splitlines()[-1])) or
+            '{"decision":"manual","reason":"The current version must be kept."}')
     gateway.approval_transactions.auto_approval_reviewer = review
     run(gateway, project, message="Make and compare two variants", clientTurnId="choose")
     question = gateway.questions.list(session_id="native-session", project_root=str(project))["questions"][0]
@@ -158,7 +160,8 @@ def test_owned_answer_limits_following_candidate_to_current_choice(tmp_path):
     assert "unfinishedAssignment" not in reviews[0]
 
 
-def test_authenticated_choice_reaches_the_real_resumed_write_without_review(tmp_path):
+@pytest.mark.parametrize("candidate", ["Second", "First"])
+def test_authenticated_choice_reviews_the_actual_resumed_write(tmp_path, candidate):
     from threading import Event
 
     project = tmp_path / "UnityProject"
@@ -167,7 +170,7 @@ def test_authenticated_choice_reaches_the_real_resumed_write_without_review(tmp_
             {"id": "variant", "title": "Apply the choice", "status": "in_progress"}]}),
         call("pick", "vrcforge_ask_user", {"question": "Which variant?", "kind": "decision",
                                             "options": [{"label": "First"}, {"label": "Second"}]}),
-        _write(tmp_path, "apply", "Second"),
+        _write(tmp_path, "apply", candidate),
         call("done", "vrcforge_progress_replace", {"items": [
             {"id": "variant", "title": "Apply the choice", "status": "completed"}]}),
         finish,
@@ -179,14 +182,26 @@ def test_authenticated_choice_reaches_the_real_resumed_write_without_review(tmp_
     _set_mode(gateway, "roslyn_full_auto")
     done, reviews = Event(), []
     gateway.turns._runtime_turn_completed = lambda _: done.set()
-    gateway.approval_transactions.auto_approval_reviewer = lambda record: reviews.append(record) or "manual"
+    def decide(prompt):
+        evidence = json.loads(prompt.splitlines()[-1])
+        reviews.append(evidence)
+        if evidence["arguments"]["value"] == evidence["currentAnswer"]:
+            return '{"decision":"allow_auto"}'
+        return '{"decision":"manual","reason":"The other variant was not selected."}'
+
+    gateway.approval_transactions.auto_approval_reviewer = lambda record: review_auto_approval(record, decide)
     run(gateway, project, message="Apply the variant I choose.", clientTurnId="choose")
     question, = gateway.questions.list(session_id="native-session", project_root=str(project))["questions"]
     gateway.questions.answer(question["questionId"], {"sessionId": "native-session", "projectRoot": str(project),
                              "selectedOptionId": question["options"][1]["id"], "answer": "Second"})
     assert done.wait(5)
     assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
-    assert not reviews and [item["value"] for item in invoked] == ["Second"]
+    review, = reviews
+    assert review["selectedOptionId"] == question["options"][1]["id"]
+    assert [item["label"] for item in review["questionOptions"]] == ["First", "Second"]
+    assert review["arguments"]["value"] == candidate
+    assert review["currentAnswer"] == "Second"
+    assert [item["value"] for item in invoked] == (["Second"] if candidate == "Second" else [])
 
 
 def test_only_an_owned_unfinished_assignment_accompanies_an_answer():
@@ -201,7 +216,7 @@ def test_only_an_owned_unfinished_assignment_accompanies_an_answer():
     assert "openWork" not in current_write_scope({"text": "Status?"}, task, [item])
     observed = []
     review_auto_approval({"taskContext": {**task, "currentWriteRequest": live}},
-        lambda prompt: observed.append(json.loads(prompt.splitlines()[-1])) or '{"decision":"manual"}')
+        lambda prompt: observed.append(json.loads(prompt.splitlines()[-1])) or '{"decision":"manual","reason":"Unclear."}')
     assert observed[0]["unfinishedAssignment"]["objective"] == task["objective"]
 
 
@@ -245,7 +260,7 @@ def test_free_text_question_answer_keeps_the_original_scope_for_review():
     }}
     assert review_auto_approval({"taskContext": task},
                                 lambda text: prompt.append(json.loads(text.splitlines()[-1]))
-                                or '{"decision":"manual"}') == "manual"
+                                or '{"decision":"manual","reason":"Not in scope."}').decision == "manual"
     assert prompt[0]["userObjective"] == "Finish the task"
     assert prompt[0]["currentAnswer"] == "Actually also replace the Avatar"
 
@@ -268,7 +283,7 @@ def test_followup_context_excludes_retired_or_replaced_assignments(tmp_path):
     request = ctx["currentWriteRequest"]
     evidence = []
     review_auto_approval({"taskContext": ctx}, lambda p: evidence.append(json.loads(p.splitlines()[-1])) or
-                         '{"decision":"manual"}')
+                         '{"decision":"manual","reason":"Unclear."}')
     assert evidence[0]["userObjective"] == "Please proceed."
     assert evidence[0]["unfinishedAssignment"]["objective"] == "Finish assembling the selected parts."
     live = {**request["openWork"][0], "ownerTaskId": "task"}
@@ -370,6 +385,7 @@ def test_manual_mode_project_shell_uses_normal_approval_without_review(tmp_path)
 
 @pytest.mark.parametrize(("command", "choice", "cwd", "expect"), [
     (r".\approved.exe --version", False, ".", "direct"),
+    (r".\approved.exe --version", True, ".", "review"),
     (r".\elsewhere\approved.exe --version", False, ".", "manual"),
     (r"vrc-get.exe --version; .\unknown.exe --version", False, ".", "manual"),
     (r"Invoke-WebRequest https://example.test/app -OutFile .\new.exe; .\new.exe", True, ".", "manual"),
@@ -381,7 +397,7 @@ def test_manual_mode_project_shell_uses_normal_approval_without_review(tmp_path)
     (r"git.exe help", False, ".", "review"),
     (r"Set-Content note.txt hello", True, "Assets", "review"),
     (r"Copy-Item ..\source.txt Assets\note.txt", True, ".", "review"),
-    (r"Get-ChildItem Assets/Clips | Select-String 'path' | % Line | Sort -Unique", True, ".", "direct"),
+    (r"Get-ChildItem Assets/Clips | Select-String 'path' | % Line | Sort -Unique", True, ".", "review"),
     (r"Get-ChildItem Assets/Clips | Select-String 'path' | % Line | Sort -Unique", False, ".", "review"),
 ])
 def test_full_permission_shell_continuation_stays_inside_the_owned_project(tmp_path, monkeypatch, command, choice, cwd, expect):
@@ -454,7 +470,8 @@ def test_unfinished_assignment_requires_distinct_authority_for_resume(tmp_path):
     decisions = iter(["resume_task", "allow_auto", "manual", "manual"])
     def decide(prompt):
         prompts.append(json.loads(prompt.splitlines()[-1]))
-        return json.dumps({"decision": next(decisions)})
+        decision = next(decisions)
+        return json.dumps({"decision": decision, **({"reason": "Wrong assignment."} if decision == "manual" else {})})
     service.auto_approval_reviewer = lambda row: review_auto_approval(row, decide)
     scope = review.AssignmentReview()
     def write(value):
@@ -474,12 +491,14 @@ def test_unfinished_assignment_requires_distinct_authority_for_resume(tmp_path):
     assert [r["value"] for r in invoked] == ["assemble", "finish", "chosen"]
 
 
-def test_resume_decision_cannot_authorize_retired_or_edited_work(tmp_path):
+def test_resume_decision_cannot_authorize_retired_work_edits_or_option_answers(tmp_path):
     from backend.approval.review import AssignmentReview, review_decision
     ctx = _active_context(tmp_path)
-    for change in ({"openWork": []}, {"replacesClientTurnId": "first"}, {"assignmentTaskId": "another"}):
+    for change in ({"openWork": []}, {"replacesClientTurnId": "first"}, {"assignmentTaskId": "another"},
+                   {"inputId": "question-answer:q", "question": "Which package?"},
+                   {"inputId": "question-answer:q", "answerTaskId": ctx["taskId"], "selectedOptionId": "one"}):
         record = {"taskContext": {**ctx, "currentWriteRequest": {**ctx["currentWriteRequest"], **change}}}
-        assert review_decision(lambda _: "resume_task", record, AssignmentReview()) == "unavailable"
+        assert review_decision(lambda _: "resume_task", record, AssignmentReview()).decision == "unavailable"
 
 
 @pytest.mark.parametrize(("change", "still_covered"), [

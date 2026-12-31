@@ -49,7 +49,8 @@ const writeGroup = {
   ],
   reads: [{ stepId: "lookup", runtimeTool: "inspect" }],
 };
-const approval = { id: "review", status: "pending", targetTool: "vrcforge_execute_transaction", preview: { scope, writeGroup } };
+const approval = { id: "review", status: "pending", targetTool: "vrcforge_execute_transaction",
+  explicitApprovalReason: "第二项写入超出了所选范围。", preview: { scope, writeGroup } };
 const browser = await chromium.launch({ channel: "msedge", headless: true });
 try {
   const page = await browser.newPage();
@@ -64,6 +65,7 @@ try {
   for (const entry of ["scoped", "strip", "inline", "timeline"]) {
     const card = page.locator("#" + entry);
     const text = await card.innerText();
+    assert.equal(text.split(approval.explicitApprovalReason).length, 2, entry + " should show the reason once");
     for (const value of [scope.project, scope.scene, "Root/Target", "Assets/NewFolder", "Assets/Main.unity.meta",
       "Assets/NewFolder.meta", "first.object", "lookup", "inspect", "整个项目", "保存回调", "残留", "另行批准"]) {
       assert.ok(text.includes(value), entry + " missing " + value);

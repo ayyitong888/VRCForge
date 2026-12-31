@@ -69,7 +69,8 @@ def test_native_followup_reviews_only_the_current_unfinished_assignment(tmp_path
 
     def decide(prompt):
         reviews.append(json.loads(prompt.splitlines()[-1]))
-        return json.dumps({"decision": "resume_task" if case == "resume" else "manual"})
+        return json.dumps({"decision": "resume_task"} if case == "resume"
+                          else {"decision": "manual", "reason": "No current authorization to continue."})
 
     gateway.approval_transactions.auto_approval_reviewer = lambda record: review_auto_approval(record, decide)
     run(gateway, project, message=objective, clientTurnId="original", maxAgenticTurns=2)

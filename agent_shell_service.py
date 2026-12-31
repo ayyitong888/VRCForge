@@ -507,9 +507,7 @@ class AgentShellService:
         if git_argv:
             result["gitReadOnlyArgv"] = git_argv
         if task_context and protected_project and not read_only and not irreversible_reason and not params.get("env"):
-            result["assignmentScope"] = shell_assignment_scope(
-                task_context, result, command_segments, write_targets, read_pipeline=read_pipeline,
-            )
+            result["assignmentScope"] = shell_assignment_scope(task_context, result, command_segments, write_targets)
         return result
 
     def execute(

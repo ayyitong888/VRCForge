@@ -409,23 +409,21 @@ def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
     assert calls == [] and not gateway._approvals
 
 
-@pytest.mark.parametrize(("request_change", "mode", "auto_approved", "expected_reviews"), [
-    ({}, "roslyn_full_auto", True, 0),
-    ({"outside": True}, "roslyn_full_auto", False, 0),
-    ({"selectedOptionId": "skip"}, "roslyn_full_auto", False, 1),
-    ({"selectedOptionId": "custom"}, "roslyn_full_auto", False, 1),
-    ({"replacesClientTurnId": "prior"}, "roslyn_full_auto", False, 1),
-    ({"inputId": "followup"}, "roslyn_full_auto", False, 1),
-    ({"questionKind": "visual_checkpoint"}, "roslyn_full_auto", False, 1),
-    ({"selectedOptionId": "unlisted"}, "roslyn_full_auto", False, 1),
-    ({"assignmentTaskId": "another"}, "roslyn_full_auto", False, 1),
-    ({"openWork": []}, "roslyn_full_auto", False, 1),
-    ({"openWork": [{"progressId": "work", "instanceId": "one", "title": "Finish work", "status": "completed"}]}, "roslyn_full_auto", False, 1),
-    ({}, "auto", False, 1),
+@pytest.mark.parametrize(("request_change", "mode"), [
+    ({}, "roslyn_full_auto"),
+    ({"outside": True}, "roslyn_full_auto"),
+    ({"selectedOptionId": "skip"}, "roslyn_full_auto"),
+    ({"selectedOptionId": "custom"}, "roslyn_full_auto"),
+    ({"replacesClientTurnId": "prior"}, "roslyn_full_auto"),
+    ({"inputId": "followup"}, "roslyn_full_auto"),
+    ({"questionKind": "visual_checkpoint"}, "roslyn_full_auto"),
+    ({"selectedOptionId": "unlisted"}, "roslyn_full_auto"),
+    ({"assignmentTaskId": "another"}, "roslyn_full_auto"),
+    ({"openWork": []}, "roslyn_full_auto"),
+    ({"openWork": [{"progressId": "work", "instanceId": "one", "title": "Finish work", "status": "completed"}]}, "roslyn_full_auto"),
+    ({}, "auto"),
 ])
-def test_only_owned_choice_answer_is_directly_approved_in_full_permission(
-    tmp_path, request_change, mode, auto_approved, expected_reviews,
-):
+def test_question_choice_alone_never_approves_a_write(tmp_path, request_change, mode):
     gateway = _gateway(tmp_path)
     config = gateway.external_config.ensure_config()
     config.execution_mode = mode
@@ -447,7 +445,8 @@ def test_only_owned_choice_answer_is_directly_approved_in_full_permission(
         "openWork": work,
     }
     request_change = dict(request_change)
-    extra = {"outputPath": str(tmp_path / "other" / "unselected.asset")} if request_change.pop("outside", False) else {}
+    outside = request_change.pop("outside", False)
+    extra = {"outputPath": str(tmp_path / "other" / "unselected.asset")} if outside else {}
     context = {"taskId": "active", "sessionId": "session", "projectRoot": str(tmp_path / "Project"),
                "schema": "vrcforge.agent_task_loop.v2", "objective": "Finish the task",
                "currentWriteRequest": {**request, **request_change}}
@@ -455,10 +454,95 @@ def test_only_owned_choice_answer_is_directly_approved_in_full_permission(
         {"targetTool": "fixture_choice_write", "arguments": {"projectRoot": context["projectRoot"], **extra}},
         task_context=context, internal_runtime=True,
     )
-    assert result.get("autoApproved", False) is auto_approved, {"result": result, "reviews": reviews}
-    assert result["approval"]["status"] == ("applied" if auto_approved else "pending")
-    assert len(reviews) == expected_reviews
-    assert len(writes) == (1 if auto_approved else 0)
+    assert not result.get("autoApproved") and not writes
+    assert result["approval"]["status"] == "pending"
+    assert len(reviews) == (0 if outside else 1)
+    if outside:
+        assert "outside the selected project" in result["approval"]["explicitApprovalReason"]
+        assert "Auto Approve mode" not in result["approval"]["explicitApprovalReason"]
+
+
+@pytest.mark.parametrize(("mode", "has_code"), [
+    ("roslyn_full_auto", False), ("roslyn_full_auto", True), ("auto", True),
+])
+def test_import_reviews_the_prepared_package_and_limits_each_decision(tmp_path, monkeypatch, mode, has_code):
+    from backend.approval.review import AssignmentReview, review_auto_approval
+    from chat_display_projection import display_approval
+    from tests.test_followup_write_scope import _active_context
+
+    gateway = _gateway(tmp_path)
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = mode
+    config.roslyn_risk_acknowledged = mode == "roslyn_full_auto"
+    gateway.external_config.save_config(config)
+    service = gateway.approval_transactions
+    reviews, executions = [], []
+    project = tmp_path / "Project"
+    context = _active_context(project, input_id="question-answer:package")
+    context["currentWriteRequest"].update(
+        answerTaskId=context["taskId"], questionKind="decision", question="Which package?", answerAction="option",
+        selectedOptionId="a", text="A.unitypackage", questionOptions=[
+            {"id": "a", "label": "A.unitypackage"}, {"id": "b", "label": "B.unitypackage"}],
+    )
+    scope = AssignmentReview()
+    tool = "vrcforge_import_outfit_package"
+    reason = "The proposed package was not selected."
+
+    def decide(prompt):
+        evidence = json.loads(prompt.splitlines()[-1])
+        reviews.append(evidence)
+        if Path(evidence["source"]["path"]).name == evidence["currentAnswer"]:
+            return '{"decision":"allow_auto"}'
+        return json.dumps({"decision": "manual", "reason": reason})
+
+    def stop_before_apply(self, params, *, automatic_mode):
+        executions.append(automatic_mode)
+        return {"status": "done", "result": {"ok": True}}
+
+    monkeypatch.setattr(type(service), "apply_approved", stop_before_apply)
+    service.auto_approval_reviewer = lambda record: review_auto_approval(record, decide)
+    service.register_write_handler(
+        tool, "Import fixture.", "medium", lambda _: pytest.fail("Unexpected apply"),
+        risk_level_resolver=lambda _: "high" if has_code else "medium",
+        request_preparer=lambda args, _: (args, {
+            "plan": {"source": {"path": str(tmp_path), "actualPackagePath": args["packagePath"]}},
+            "importSummary": {"targetFolders": ["Assets/Fixture"], "fileCount": 1, "overwriteFiles": [],
+                              "codePayloadPaths": ["Assets/Fixture/Editor.cs"] if has_code else []},
+        }),
+    )
+
+    def request(package, *, initial=False):
+        task = {**context, "objective": "Import A.unitypackage"}
+        if initial:
+            task.pop("currentWriteRequest")
+        return service.create_apply_request(
+            {"targetTool": tool, "arguments": {"projectRoot": str(project),
+                                               "packagePath": str(tmp_path / f"{package}.unitypackage")}},
+            task_context=task, internal_runtime=True, assignment_review=scope,
+        )
+
+    first, selected = request("A", initial=True), request("A")
+    if mode == "auto":
+        for result in (first, selected):
+            assert result["approval"]["status"] == "pending"
+            assert "Auto Approve mode" in result["approval"]["explicitApprovalReason"]
+        assert not reviews and not executions
+        return
+
+    assert first["autoApproved"] and selected["autoApproved"]
+    assert len(reviews) == 1 and executions == [mode, mode]
+    pending = request("B")["approval"]
+    assert pending["status"] == "pending" and pending["permissionMode"] == mode
+    assert display_approval(pending)["explicitApprovalReason"] == reason
+    assert [Path(row["source"]["path"]).name for row in reviews] == ["A.unitypackage", "B.unitypackage"]
+    events = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
+    event, = [row for row in events if row["event"] == "approval_independent_auto_review"
+              and row["approvalId"] == pending["id"]]
+    assert event["reviewerReason"] == reason and not event["manualPolicyRequired"]
+
+    service.auto_approval_reviewer = lambda _: "resume_task"
+    assert request("B")["approval"]["status"] == "pending"
+    assert not scope.confirmed and executions == [mode, mode]
 
 
 def test_auto_import_without_summary_waits_for_manual_approval(tmp_path: Path) -> None:

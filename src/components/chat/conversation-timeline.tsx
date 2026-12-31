@@ -1672,6 +1672,7 @@ export function InlineApprovalCard({
         <div className="min-w-0 flex-1 text-muted-foreground">
           <span className="font-medium text-foreground">{presentation.title}</span>
           {` · ${t("approval.awaitingInline")}`}
+          {presentation.confirmationReason ? <p className="mt-1 break-words">{presentation.confirmationReason}</p> : null}
           <TransactionDiff approval={approval} />
           {presentation.operationSkippedFiles?.length ? (
             <p className="mt-1">{t("checkpoint.afterStateSkippedFiles", { files: presentation.operationSkippedFiles.join(", ") })}</p>

@@ -83,7 +83,7 @@ def mandatory_write_confirmation(
 
 def strictest_step_policy(steps, full_permission, auto_reason, preview):
     """A higher declared risk must not hide another step's escalation or manual policy."""
-    manual = mandatory = auto = ""
+    manual = mandatory = action = elevation = ""
     risk = "low"
     for handler, arguments, (reason, base, effective) in steps:
         risk = max(risk, effective, key=_RISK_RANK.__getitem__)
@@ -92,9 +92,9 @@ def strictest_step_policy(steps, full_permission, auto_reason, preview):
             handler.name, full_permission, reason, effect_declared=handler.effect_declared,
         )
         mandatory = mandatory or required
-        if effective != base and not auto:
-            auto = (f"These arguments elevate {handler.name} from {base} to {effective} risk "
-                    "and require manual approval in Auto Approve mode.")
-        auto = auto or auto_reason(handler.name, arguments, preview)
+        if effective != base and not elevation:
+            elevation = (f"These arguments elevate {handler.name} from {base} to {effective} risk "
+                         "and require manual approval in Auto Approve mode.")
+        action = action or auto_reason(handler.name, arguments, preview)
         preview = None  # The authoritative preview covers the entire group.
-    return manual, risk, auto, mandatory
+    return manual, risk, action, mandatory, elevation

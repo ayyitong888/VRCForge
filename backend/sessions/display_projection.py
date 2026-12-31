@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from backend.agent.completion_feedback import public_issues, public_summary
+from backend.common.redaction import redact_credential_text
 from background_goal_runtime import classify_runtime_step_failure
 from chat_resource_image import public_capture_previews
 from external_tool_result_contract import is_mcp_error_status
@@ -15,6 +16,14 @@ from external_tool_result_contract import is_mcp_error_status
 
 def pick(value, keys):
     return {key: value[key] for key in keys.split() if isinstance(value, dict) and key in value}
+
+
+def compact_approval(approval, fields):
+    result = pick(approval, fields)
+    reason = approval.get("explicitApprovalReason")
+    if approval.get("status") == "pending" and isinstance(reason, str) and reason:
+        result["explicitApprovalReason"] = redact_credential_text(reason)
+    return result
 
 
 def assistant_summary(message_id, text):

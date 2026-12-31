@@ -215,6 +215,16 @@ def test_runtime_turn_projection_rejects_non_shell_or_unowned_events() -> None:
     assert project_runtime_turn_event({"continuationSource": "shell_process_finished", "turnId": "t"}) is None
 
 
+def test_pending_review_reason_reaches_both_compact_receipts_without_the_execution_plan():
+    approval = {"id": "review", "status": "pending", "targetTool": "vrcforge_import_outfit_package",
+                "explicitApprovalReason": "The package was not selected.", "arguments": {"private": True}}
+    write = {"tool": approval["targetTool"], "status": "awaiting_approval", "approval": approval}
+    result = project_response({"write": write, "steps": [{"kind": "write", "result": write}]})
+    for receipt in (result["write"]["approval"], result["steps"][0]["result"]["approval"]):
+        assert receipt["explicitApprovalReason"] == approval["explicitApprovalReason"]
+        assert "arguments" not in receipt
+
+
 @pytest.mark.parametrize("source", ["approval_finished", "approval_revision_requested"])
 def test_approval_runtime_turn_uses_the_same_bounded_owner_projection(source) -> None:
     projected = project_runtime_turn_event(

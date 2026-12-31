@@ -1749,13 +1749,14 @@ def test_import_review_uses_prepared_destinations_and_card_keeps_one_inventory(t
               "taskContext": {"objective": "Import this outfit"}, "arguments": prepared, "preview": preview,
               "approvedUnityExecutionPlan": {"calls": build_prepared_execution_plan(prepared)}}
     prompts = []
-    review_auto_approval(record, lambda p: prompts.append(p) or '{"decision":"manual"}')
+    review_auto_approval(record, lambda p: prompts.append(p) or '{"decision":"manual","reason":"Check overwrites."}')
     preview["priorTargetWrites"] = [{"status": "denied"}]
-    review_auto_approval(record, lambda p: prompts.append(p) or '{"decision":"manual"}')
+    review_auto_approval(record, lambda p: prompts.append(p) or '{"decision":"manual","reason":"Check overwrites."}')
     assert prompts[0] == prompts[1]
     evidence = json.loads(prompts[0].splitlines()[-1])
     assert evidence == {
         "approvalId": "", "tool": record["targetTool"], "risk": "high", "userObjective": "Import this outfit",
+        "source": {"path": str(package)},
         "importSummary": {"targetFolders": ["Assets/Outfits"], "fileCount": len(files),
                           "overwriteFiles": ["Assets/Outfits/New.prefab.meta", "Assets/Outfits/Old.mat",
                                              "Assets/Outfits/Old.mat.meta"],

@@ -25,7 +25,7 @@ from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CA
 from backend.approval.audit import apply_run_fields, iter_applied_events
 from backend.tools.mcp_client.runtime import McpAgentTools
 from backend.approval.review import (
-    AssignmentReview, observed_assignment_target, owned_question_choice, project_review, review_decision, review_failure_reason,
+    AssignmentReview, WriteReview, WriteReviewer, observed_assignment_target, project_review, review_decision,
 )
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.approval.write_jobs import WriteJobCheckpoints
@@ -229,7 +229,7 @@ def _assigned_asset_edit(task, arguments):
     """A custom answer cannot grant a new operation or extend the task to another asset."""
     current = task.get("currentWriteRequest") or {}
     if ((current.get("answerAction") or current.get("selectedOptionId")) != "custom" or current.get("questionKind") != "decision"
-            or current.get("answerTaskId") != task.get("taskId") or not AssignmentReview.scope(task)
+            or current.get("answerTaskId") != task.get("taskId") or not AssignmentReview.active_scope(task)
             or not current["inputId"].startswith("question-answer:")):
         return False
     requested = task.get("requestedArguments") or {}
@@ -1072,8 +1072,8 @@ class AgentApprovalTransactionService:
         self._checkpoint_prepare_handler: Callable[[Path], dict[str, Any]] | None = None
         self.checkpoint_scene_persist_handler: Callable[[Path, str], dict[str, Any]] | None = None
         self.shell_asset_refresh_handler: Callable[[Path, list[str]], dict[str, Any]] | None = None
-        self._auto_approval_reviewer: Callable[[dict[str, Any]], str] | None = None
-        self._scoped_approval_reviewer: Callable[[dict[str, Any]], str] | None = None
+        self._auto_approval_reviewer: WriteReviewer | None = None
+        self._scoped_approval_reviewer: WriteReviewer | None = None
         self._recovery_readback_probe: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
         self._on_recovery_changed: Callable[[], Any] | None = None
         self._settled_recovery_notices: list[dict[str, Any]] = []
@@ -1427,19 +1427,19 @@ class AgentApprovalTransactionService:
         self._checkpoint_prepare_handler = callback
 
     @property
-    def scoped_approval_reviewer(self) -> Callable[[dict[str, Any]], str] | None:
+    def scoped_approval_reviewer(self) -> WriteReviewer | None:
         return self._scoped_approval_reviewer
 
     @scoped_approval_reviewer.setter
-    def scoped_approval_reviewer(self, callback: Callable[[dict[str, Any]], str] | None) -> None:
+    def scoped_approval_reviewer(self, callback: WriteReviewer | None) -> None:
         self._scoped_approval_reviewer = callback
 
     @property
-    def auto_approval_reviewer(self) -> Callable[[dict[str, Any]], str] | None:
+    def auto_approval_reviewer(self) -> WriteReviewer | None:
         return self._auto_approval_reviewer
 
     @auto_approval_reviewer.setter
-    def auto_approval_reviewer(self, callback: Callable[[dict[str, Any]], str] | None) -> None:
+    def auto_approval_reviewer(self, callback: WriteReviewer | None) -> None:
         self._auto_approval_reviewer = callback
 
     @property
@@ -1746,10 +1746,12 @@ class AgentApprovalTransactionService:
                 mode = self.permission_audit_context()["permissionMode"]
                 scoped = project_review(assignment_review, task_context, mode, extract_project_root(params))
                 if (mode != "approval" and task_context and task_context.get("currentWriteRequest")
-                        and not (scoped and scoped.covers(task_context)) and review_decision(self._auto_approval_reviewer,
-                            {"targetTool": tool_name, "arguments": params, "taskContext": task_context}, scoped) != "allow_auto"):
-                    raise _write_rejection(tool_name, "This action is not confirmed by the current request. "
-                                           "Report existing results or clarify the requested change.", status_code=403)
+                        and not (scoped and scoped.covers(task_context))):
+                    review = review_decision(self._auto_approval_reviewer,
+                        {"targetTool": tool_name, "arguments": params, "taskContext": task_context}, scoped)
+                    if review.decision != "allow_auto":
+                        raise _write_rejection(tool_name, "This action is not confirmed by the current request. "
+                                               + review.confirmation_reason, status_code=403)
                 outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
         except AgentGatewayError as exc:
             error_details = build_external_tool_error(
@@ -2013,16 +2015,16 @@ class AgentApprovalTransactionService:
         execution_mode = normalize_execution_mode(config.execution_mode)
         full_permission_auto = execution_mode == "roslyn_full_auto"
         if steps:
-            mandatory_manual_approval_reason, effective_risk_level, auto_policy_reason, always_manual_reason = strictest_step_policy(
+            mandatory_manual_approval_reason, effective_risk_level, action_reason, always_manual_reason, elevation = strictest_step_policy(
                 steps, full_permission_auto, self._write_auto_manual_approval_reason, preview,
             )
             auto_restore = False
         else:
             mandatory_manual_approval_reason, base, effective_risk_level = _write_policy(write_handler, arguments, preview)
-            auto_policy_reason = self._write_auto_manual_approval_reason(target_tool, arguments, preview)
-            if effective_risk_level != base:
-                auto_policy_reason = (f"These arguments elevate the request from {base} to "
-                                      f"{effective_risk_level} risk and require manual approval in Auto Approve mode.")
+            action_reason = self._write_auto_manual_approval_reason(target_tool, arguments, preview)
+            elevation = (f"These arguments elevate the request from {base} to {effective_risk_level} risk "
+                         "and require manual approval in Auto Approve mode." if effective_risk_level != base else "")
+        auto_policy_reason = action_reason or (elevation if execution_mode == "auto" else "")
         requires_explicit_approval = bool(
             params.get("requires_explicit_approval")
             or params.get("requiresExplicitApproval")
@@ -2102,8 +2104,9 @@ class AgentApprovalTransactionService:
         local_play = internal_runtime and target_tool in _LOCAL_PLAY_TOOLS
         task = normalized_task_context or {}
         current_scope = internal_runtime and not local_play and bool(task.get("currentWriteRequest"))
-        if full_permission_auto and current_scope and auto_policy_reason:
-            always_manual_reason = always_manual_reason or auto_policy_reason
+        if full_permission_auto and current_scope:
+            # A continuation cannot extend consent to a destructive or out-of-project action.
+            always_manual_reason = always_manual_reason or action_reason or (mandatory_manual_approval_reason if elevation else "")
         requires_explicit_for_mode = bool(always_manual_reason) or (
             False if full_permission_auto else (
                 never_auto_approve
@@ -2113,14 +2116,18 @@ class AgentApprovalTransactionService:
         )
         project = extract_project_root(arguments)
         scoped = project_review(assignment_review, task, execution_mode, project)
-        if (current_scope and full_permission_auto and not requires_explicit_for_mode
-                and project and project == Path(task.get("projectRoot") or "")):
+        if current_scope and (elevation or target_tool == "vrcforge_import_outfit_package"):
+            # Review this exact follow-up, even when a previous action resumed the assignment.
+            # Only Auto Approve makes its risk policy a mandatory manual hold.
+            scoped = None
+        elif (current_scope and full_permission_auto and not requires_explicit_for_mode
+              and project and project == Path(task.get("projectRoot") or "")):
             def covered_member(tool, requested, prepared):
                 target = action_target(prepared.get("arguments") if prepared.get("toolName") else prepared)
                 return (observed_assignment_target(task, action_target(requested), target)
                         or _assigned_asset_edit({**task, "tool": tool, "requestedArguments": requested}, prepared))
 
-            covered = owned_question_choice(task) or scoped and scoped.covers(task)
+            covered = scoped and scoped.covers(task)
             if not covered:
                 covered = (all(covered_member(m["tool"], m["request"], m["arguments"])
                                for m in arguments["_authoring"]["members"]) if composed else
@@ -2182,7 +2189,7 @@ class AgentApprovalTransactionService:
                     separators=(",", ":"),
                 )
             )
-        if full_permission_auto and not always_manual_reason and (
+        if full_permission_auto and approval["status"] == "approved" and (
             never_auto_approve
             or requires_explicit_approval
             or auto_policy_reason
@@ -2227,14 +2234,13 @@ class AgentApprovalTransactionService:
             stored_approval = self._ports.state.approvals.get(str(approval.get("id") or ""), approval)
             scoped_rule = self._matching_project_category_allow_rule(stored_approval, write_handler, config)
             if scoped_rule is not None:
-                decision = review_decision(self._scoped_approval_reviewer, stored_approval)
-                if decision in ("unavailable", "not_configured"):
+                review = review_decision(self._scoped_approval_reviewer, stored_approval)
+                if review.decision != "allow_auto":
                     with self._ports.state.shared_state_lock:
                         if stored_approval["status"] == "pending":
-                            reason = review_failure_reason(decision)
-                            approval["explicitApprovalReason"] = stored_approval["explicitApprovalReason"] = reason
+                            approval["explicitApprovalReason"] = stored_approval["explicitApprovalReason"] = review.confirmation_reason
                             self._persist_pending_approvals_locked()
-                if decision == "allow_auto":
+                else:
                     auto_payload = self._scoped_rule_execute_approval(stored_approval, scoped_rule)
                     if auto_payload is not None:
                         if settled_recoveries:
@@ -2247,7 +2253,8 @@ class AgentApprovalTransactionService:
                         "targetTool": target_tool,
                         "projectRoot": scoped_rule["projectRoot"],
                         "category": scoped_rule["category"],
-                        "reviewerDecision": decision,
+                        "reviewerDecision": review.decision,
+                        **({"reviewerReason": review.reason} if review.reason else {}),
                     }
                 )
         result_payload: dict[str, Any] = {
@@ -2296,16 +2303,17 @@ class AgentApprovalTransactionService:
             and (write_handler is None or write_handler.checkpoint_prepare_handler is None)
         )
 
-    def _review_write_approval(self, approval: dict[str, Any], assignment_review=None) -> str:
-        decision = review_decision(self._auto_approval_reviewer, approval, assignment_review)
+    def _review_write_approval(self, approval: dict[str, Any], assignment_review=None) -> WriteReview:
+        review = review_decision(self._auto_approval_reviewer, approval, assignment_review)
         self._ports.append_audit({
             "event": "approval_independent_auto_review",
             "approvalId": approval["id"],
             "targetTool": approval["targetTool"],
-            "reviewerDecision": decision,
+            "reviewerDecision": review.decision,
+            **({"reviewerReason": review.reason} if review.reason else {}),
             "manualPolicyRequired": bool(approval.get("requiresExplicitApproval")),
         })
-        return decision
+        return review
 
     def _auto_execute_approval(
         self, approval: dict[str, Any], config: AgentGatewayConfig | None = None,
@@ -5981,18 +5989,18 @@ class AgentApprovalTransactionService:
             return False
 
         if target_lower == "vrcforge_export_vrm":
-            return "VRM export requires manual confirmation of content rights in Auto Approve mode."
+            return "VRM export requires manual confirmation of content rights."
         if any(token in target_lower for token in AUTO_APPROVAL_MANUAL_WRITE_TOKENS):
-            return "Delete, remove, restore, reset, or uninstall write requests require manual approval in Auto Approve mode."
+            return "Delete, remove, restore, reset, or uninstall write requests require manual approval."
 
         for key, value in iter_param_leaf_values(arguments):
             key_lower = key.lower()
             text_value = str(value or "").strip()
             value_lower = text_value.lower()
             if any(token in key_lower for token in AUTO_APPROVAL_MANUAL_WRITE_TOKENS) and value not in {False, None, "", 0, "false", "False"}:
-                return "Delete, remove, restore, reset, or uninstall write requests require manual approval in Auto Approve mode."
+                return "Delete, remove, restore, reset, or uninstall write requests require manual approval."
             if key_lower.split(".")[-1] in {"action", "operation", "mode"} and value_lower in AUTO_APPROVAL_MANUAL_WRITE_TOKENS:
-                return "Delete, remove, restore, reset, or uninstall write requests require manual approval in Auto Approve mode."
+                return "Delete, remove, restore, reset, or uninstall write requests require manual approval."
 
         project_root = extract_project_root(arguments)
         sources = [(arguments, project_root)]
@@ -6015,7 +6023,7 @@ class AgentApprovalTransactionService:
                     continue
                 text = str(value or "").strip()
                 if (looks_like_absolute_path(text) or ".." in Path(text).parts) and not is_path_within(root / text, root):
-                    return "Write requests that reference paths outside the selected project require manual approval in Auto Approve mode."
+                    return "Write requests that reference paths outside the selected project require manual approval."
         return ""
 
     def _prior_target_write_history(
@@ -6128,14 +6136,14 @@ class AgentApprovalTransactionService:
             approval["userConstraintsApplied"] = True
             approval["userConstraintsPath"] = str(user_constraints.path)
         if review_before_publish:
-            decision = self._review_write_approval(approval, assignment_review)
-            if decision in ("unavailable", "not_configured"):
+            review = self._review_write_approval(approval, assignment_review)
+            if review.decision != "allow_auto":
                 approval.update(
                     requiresExplicitApproval=True, autoApprovalBlocked=True,
-                    explicitApprovalReason=review_failure_reason(decision),
+                    explicitApprovalReason=review.confirmation_reason,
                 )
                 approval.pop("allowFutureEligible", None)
-            if decision == "allow_auto":
+            else:
                 current_config = self._ports.ensure_config()
                 current_mode = normalize_execution_mode(current_config.execution_mode)
                 if current_mode == permission_context["permissionMode"] and current_mode in {"auto", "roslyn_full_auto"}:
@@ -6253,9 +6261,10 @@ class AgentApprovalTransactionService:
         execution_mode = normalize_execution_mode(config.execution_mode)
         full_permission = execution_mode == "roslyn_full_auto"
         if steps:
-            manual, effective_risk_level, destructive_reason, confirmation_reason = strictest_step_policy(
+            manual, effective_risk_level, destructive_reason, confirmation_reason, elevation = strictest_step_policy(
                 steps, full_permission, self._write_auto_manual_approval_reason, preview,
             )
+            destructive_reason = destructive_reason or elevation
         else:
             manual, base, effective_risk_level = _write_policy(write_handler, arguments, preview, external=True)
             destructive_reason = self._write_auto_manual_approval_reason(normalized_target, arguments, preview)
@@ -6329,12 +6338,9 @@ class AgentApprovalTransactionService:
                 "preview": copy.deepcopy(prepared["preview"]),
                 "riskLevel": effective_risk_level,
             })
-            if review != "allow_auto":
+            if review.decision != "allow_auto":
                 prepared["requiresUserConfirmation"] = True
-                prepared["confirmationReason"] = (
-                    "The independent approval reviewer requires manual confirmation."
-                    if review == "manual" else review_failure_reason(review)
-                )
+                prepared["confirmationReason"] = review.confirmation_reason
         return prepared
 
     def _external_mcp_planned_calls(

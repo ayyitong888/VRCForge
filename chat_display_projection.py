@@ -8,6 +8,7 @@ from backend.approval.review import manual_approval_card
 from backend.unity.transaction_contract import public_transaction_receipt
 from chat_resource_image import public_capture_previews
 from backend.sessions.display_projection import (
+    compact_approval,
     display_plan, timeline_fields, apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
 )
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
@@ -71,9 +72,9 @@ def public_result(value):
     info = pick(value, "ok status restored checkpointId checkpoint_id restoreSafetyCheckpointId afterStateSkippedFiles "
                        "approvalId approval_id exitCode timedOut durationSeconds diskRestored diskVerified unityReloadPending")
     if isinstance(value, dict):
-        for key in ("approval", "question"):
+        for key, project in (("approval", compact_approval), ("question", pick)):
             if isinstance(value.get(key), dict):
-                info[key] = pick(value[key], "id approvalId status kind targetTool questionId blocking needsUserAction")
+                info[key] = project(value[key], "id approvalId status kind targetTool questionId blocking needsUserAction")
         if captures := public_capture_previews(value):
             info["captures"] = captures
         failures = [pick(row.get("providerError"), "errorType retainImages retryable")
@@ -299,7 +300,7 @@ def project_response(response, *, source=None, events=None, context=False):
             if isinstance(slot.get("classification"), dict):
                 value["classification"] = pick(slot["classification"], "risk reasons")
             if isinstance(slot.get("approval"), dict):
-                value["approval"] = pick(slot["approval"], "id status targetTool checkpoint")
+                value["approval"] = compact_approval(slot["approval"], "id status targetTool checkpoint")
             if minimal := public_result(slot.get("result")):
                 value["result"] = minimal
             info[field] = value

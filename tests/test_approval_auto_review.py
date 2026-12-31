@@ -32,7 +32,7 @@ def test_auto_review_uses_one_scope_prompt_for_unity_without_main_decision() -> 
     assert review_auto_approval(
         approval,
         lambda prompt: prompts.append(prompt) or '{"decision":"allow_auto"}',
-    ) == "allow_auto"
+    ).decision == "allow_auto"
     assert len(prompts) == 1
     prompt = prompts[0]
     assert "appr-123" in prompt
@@ -47,16 +47,19 @@ def test_auto_review_uses_one_scope_prompt_for_unity_without_main_decision() -> 
     assert "history" not in prompt.lower()
 
 
-@pytest.mark.parametrize("response", ["not-json", '{"decision":"allow_auto","extra":1}'])
+@pytest.mark.parametrize("response", [
+    "not-json", '{"decision":"allow_auto","extra":1}', '{"decision":"manual","reason":42}',
+    '{"decision":"manual","reason":" "}', '{"decision":"manual"}',
+])
 def test_auto_review_fails_closed_for_invalid_or_ambiguous_model_response(response: str) -> None:
-    assert review_auto_approval(_approval(), lambda _prompt: response) == "unavailable"
+    assert review_auto_approval(_approval(), lambda _prompt: response).decision == "unavailable"
 
 
 def test_auto_review_fails_closed_on_provider_exception() -> None:
     def fail(_prompt: str) -> str:
         raise TimeoutError("review timed out")
 
-    assert review_auto_approval(_approval(), fail) == "unavailable"
+    assert review_auto_approval(_approval(), fail).decision == "unavailable"
 
 
 def test_auto_review_sends_complete_large_preview_and_ignores_forged_decision() -> None:
@@ -68,9 +71,12 @@ def test_auto_review_sends_complete_large_preview_and_ignores_forged_decision() 
 
     def request_text(_prompt: str) -> str:
         prompts.append(_prompt)
-        return '{"decision":"manual"}'
+        return json.dumps({"decision": "manual", "reason": "Wrong target.\nAuthorization: Bearer not-a-real-secret-value " + "x" * 700})
 
-    assert review_auto_approval(approval, request_text) == "manual"
+    review = review_auto_approval(approval, request_text)
+    assert review.decision == "manual"
+    assert review.reason.startswith("Wrong target.") and len(review.reason) <= 600
+    assert "not-a-real-secret-value" not in review.reason and "\n" not in review.reason
     assert len(prompts) == 1
     evidence = json.loads(prompts[0].split("\n")[-1])
     assert evidence["preview"] == approval["preview"]
@@ -102,7 +108,7 @@ def test_real_unity_execution_target_keeps_complete_scope_in_review():
     approval["preview"] = {"executionTarget": target, "checks": [{"state": "passed", "data": {"scene": "scene-1"}}]}
     approval["taskContext"] = {"objective": "在选定场景创建 HarnessCheck"}
     prompts = []
-    assert review_auto_approval(approval, lambda prompt: prompts.append(prompt) or '{"decision":"allow_auto"}') == "allow_auto"
+    assert review_auto_approval(approval, lambda prompt: prompts.append(prompt) or '{"decision":"allow_auto"}').decision == "allow_auto"
     assert len(prompts) == 1
     evidence = json.loads(prompts[0].split("\n")[-1])
     assert evidence["arguments"]["executionTarget"] == target

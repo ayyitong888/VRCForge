@@ -184,6 +184,8 @@ def group(transaction_service, monkeypatch):
 
     def review(prompt):
         state["review"].append(json.loads(prompt.splitlines()[-1]))
+        if state["decision"] == "manual":
+            return '{"decision":"manual","reason":"The second writer is outside this choice."}'
         return json.dumps({"decision": state["decision"]})
 
     def run(mode="roslyn_full_auto", enabled=True):
@@ -247,7 +249,10 @@ def test_new_work_in_same_turn_needs_one_fresh_review_for_the_whole_group(group)
                                    {"replacesClientTurnId": "edited", "openWork": [
                                        {"progressId": "extra", "instanceId": "new",
                                         "title": "Unrequested task", "status": "in_progress"}]},
-                                   {"text": "Only the first choice.", "question": "Which variant?"}])
+                                   {"text": "Only the first choice.", "question": "Which variant?"},
+                                   {"text": "First only", "question": "Which variant?", "questionKind": "decision",
+                                    "inputId": "question-answer:q", "answerTaskId": "task", "answerAction": "option",
+                                    "selectedOptionId": "one", "questionOptions": [{"id": "one", "label": "First only"}]}])
 def test_no_auto_dispatch_for_unselected_or_retired_context(group, change):
     group["context"]["currentWriteRequest"].update(change)
     group["decision"] = "manual"

@@ -11,6 +11,7 @@ export type ApprovalPresentation = {
   technicalDetails: Record<string, unknown>;
   importDetails?: string;
   historyWarning?: string;
+  confirmationReason?: string;
   operationSkippedFiles?: string[];
 };
 
@@ -185,13 +186,12 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
     if (transactionPlan) transactionPlan = rollback;
   }
 
+  const confirmationReason = approval.status === "pending" && approval.targetTool !== "vrcforge_restore_checkpoint"
+    ? approval.explicitApprovalReason : undefined;
   return {
     title,
-    summary: [
-      historyWarning,
-      approval.status === "pending" && approval.targetTool !== "vrcforge_restore_checkpoint" ? approval.explicitApprovalReason : undefined,
-      summary,
-    ].filter(Boolean).join(" "),
+    summary: [historyWarning, confirmationReason, summary].filter(Boolean).join(" "),
+    confirmationReason,
     historyWarning,
     notificationSummary,
     project,
