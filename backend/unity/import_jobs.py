@@ -200,7 +200,9 @@ def instantiate_prefab_sync(params: dict[str, Any]) -> dict[str, Any]:
         payload.setdefault("commitState", "not_started")
         payload.setdefault("persistenceState", "not_applicable")
         payload.setdefault("readbackState", "not_required")
-    if not preview:
+    if not preview and payload.get("ok") is not False:
+        if request.get("expectedResultPath"):
+            payload["expectedResultPath"] = request["expectedResultPath"]
         emit_log("info", "prefab", "Prefab instantiated.", {"assetPath": asset_path or guid, "parentPath": parent_path})
     return payload
 

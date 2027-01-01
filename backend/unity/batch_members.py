@@ -1,5 +1,7 @@
 """Composition facts supplied by the same registered Unity writers and previews."""
-from backend.unity import scene
+from pathlib import Path
+
+from backend.unity import asset_previews, scene, scene_save_checkpoint
 
 
 def _scene_edit(args, preview, scene_path, targets, outputs, reads=()):
@@ -36,6 +38,70 @@ def verify_outfit(member, result):
             or read.get("scenePath") != member["scene"] or not read.get("globalObjectId")):
         raise ValueError("The created object was not independently read back under the approved parent.")
     return {**read, "outputs": {"globalObjectId": read["globalObjectId"]}}
+
+
+def _scene_preview(handler, arguments):
+    (name, request), = handler.approved_execution_plan_builder(arguments)
+    preview = asset_previews._invoke_authoritative_unity_preview(arguments, name, {**request, "preview": True})
+    if not isinstance(preview, dict) or preview.get("preview") is not True:
+        error = preview.get("error") if isinstance(preview, dict) else None
+        raise ValueError(str(error or "Unity could not preview the requested scene edit."))
+    return request, preview
+
+
+def instantiate(handler, arguments, prepare, staged):
+    request, preview = _scene_preview(handler, arguments)
+    path = preview.get("expectedResultPath")
+    if (not path or not preview.get("assetPath") or not preview.get("prefabGuid")
+            or (request["parentPath"] and not preview.get("parentGlobalObjectId"))):
+        raise ValueError("The prefab, parent or destination identity was not verified.")
+    args = {**arguments, "expectedPrefabGuid": preview["prefabGuid"], "expectedScenePath": preview["scenePath"],
+            "expectedResultPath": path, "expectedParentGlobalObjectId": preview.get("parentGlobalObjectId") or ""}
+    return _scene_edit(args, preview, preview["scenePath"], [path], {"gameObjectPath": path}, [preview["assetPath"]])
+
+
+def verify_instantiate(member, result):
+    preview = member["preview"]
+    read = (result.get("readback") or {}).get("data") or {}
+    if (result.get("verified") is not True or result.get("readbackVerified") is not True
+            or result.get("inMemoryReadback") is not True or result.get("sceneSaved") is not False
+            or result.get("scenePath") != member["scene"] or read.get("exists") is not True
+            or (result.get("parentGlobalObjectId") or "") != (preview.get("parentGlobalObjectId") or "")
+            or read.get("prefabPath") != preview["assetPath"] or read.get("prefabGuid") != preview["prefabGuid"]
+            or read.get("gameObjectPath") != preview["expectedResultPath"]
+            or not read.get("globalObjectId") or read["globalObjectId"] != result.get("globalObjectId")):
+        raise ValueError("The created prefab, parent or scene did not match the approved destination.")
+    return {**read, "scenePath": member["scene"], "sceneSaved": False, "inMemory": True,
+            "parentGlobalObjectId": preview.get("parentGlobalObjectId"), "expectedResultPath": preview["expectedResultPath"],
+            "outputs": {"globalObjectId": read["globalObjectId"]}}
+
+
+def delete_object(handler, arguments, prepare, staged):
+    request, preview = _scene_preview(handler, arguments)
+    path, identity = preview.get("gameObjectPath"), preview.get("globalObjectId")
+    if not path or not identity or (request["globalObjectId"] and request["globalObjectId"] != identity):
+        raise ValueError("No exact scene object identity for deletion.")
+    args = {**arguments, "globalObjectId": identity}
+    scene_path = request.get("scenePath")
+    if not scene_path:
+        # The delete preview identifies the object but omits its scene.
+        owner = scene.get_gameobject_sync(args)
+        if owner.get("ok") is not True or owner.get("globalObjectId") != identity:
+            raise ValueError("The deletion target could not be resolved in its scene.")
+        scene_path = args["scenePath"] = owner.get("scenePath")
+    return _scene_edit(args, preview, scene_path, [path],
+                       {"gameObjectPath": path, "globalObjectId": identity})
+
+
+def verify_delete(member, result):
+    read = result.get("readback") or {}
+    if (result.get("verified") is not True or result.get("readbackVerified") is not True
+            or result.get("inMemoryReadback") is not True or result.get("sceneSaved") is not False
+            or result.get("scenePath") != member["scene"] or read.get("deleted") is not True
+            or read.get("gameObjectPath") != member["outputs"]["gameObjectPath"]
+            or result.get("globalObjectId") != member["outputs"]["globalObjectId"]):
+        raise ValueError("Deletion of the approved scene object was not verified.")
+    return {**read, "scenePath": member["scene"], "globalObjectId": result["globalObjectId"], "sceneSaved": False}
 
 
 def unpack(handler, arguments, prepare, staged):
@@ -89,32 +155,52 @@ def save_scene(handler, arguments, prepare, staged):
     args, preview = prepare(handler, arguments, None)
     call = args["arguments"]
     path = call["scenePath"]
-    if (call["action"] != "save" or not path or not call.get("expectedSceneGuid") or call.get("saveProjectAssets")
+    if (call["action"] not in {"save", "save_as"} or not path or not call.get("expectedSceneGuid") or call.get("saveProjectAssets")
             or call.get("targetAssetGuids") or preview.get("assetsToSave")):
         raise ValueError("Only an explicit save of this scene is composable. Save other assets separately.")
     edits = [row["id"] for row in staged if row.get("scene") == path]
-    if edits:
+    if edits and call["action"] == "save":
         envelopes = (arguments, arguments.get("arguments"), arguments.get("params"))
         if any(isinstance(item, dict) and "expectedSceneClean" in item for item in envelopes):
             raise ValueError("The requested scene precondition cannot follow the earlier edit. Submit separately.")
         call["expectedSceneClean"] = False
         preview = {**preview, "afterGroupSceneEdits": True,
                    "applyBinding": {**preview.get("applyBinding", {}), "expectedSceneClean": False}}
-    return {"arguments": args, "preview": preview, "scene": path, "reads": [], "writes": [path], "dependsOn": edits,
-            "directories": [], "outputs": {"scenePath": path}, "saveScene": True, "fullProtection": True}
+    destination = call["destinationScenePath"] if call["action"] == "save_as" else path
+    # A clean in-place preview cannot observe callbacks for a later, dirty scene.
+    # Save-as always previews the callbacks and the absence of the destination.
+    full = True
+    if call["action"] == "save_as":
+        protection = scene_save_checkpoint.prepare_scene_save_checkpoint(Path(args["projectPath"]), args, preview)
+        full = not protection.get("assetFootprint")
+    return {"arguments": args, "preview": preview, "scene": path, "reads": [], "writes": [destination],
+            "dependsOn": edits, "directories": [], "outputs": {"scenePath": destination},
+            "saveScene": True, "fullProtection": full}
 
 
 def verify_scene(member, result):
     read = result.get("readback") or {}
     call = member["arguments"]["arguments"]
+    destination = member["outputs"]["scenePath"]
+    current = read.get("scene") or {}
+    guid = read.get("guid")
+    if call["action"] == "save_as":
+        if (not guid or guid == call["expectedSceneGuid"] or current.get("path") != destination
+                or current.get("loaded") is not True or current.get("active") is not True
+                or not scene_save_checkpoint._regular_existing_asset(
+                    Path(member["arguments"]["projectPath"]), destination, guid)):
+            raise ValueError("The new scene asset, metadata or active scene was not verified.")
+    elif guid != call["expectedSceneGuid"]:
+        raise ValueError("The saved scene identity changed.")
     if (result.get("verified") is not True or read.get("sceneVerified") is not True
-            or read.get("path") != member["scene"] or read.get("guid") != call["expectedSceneGuid"]
-            or read.get("savedAssets") != [] or read.get("assetSaveErrors")
-            or (read.get("scene") or {}).get("dirty") is not False
+            or read.get("path") != destination or read.get("savedAssets") != [] or read.get("assetSaveErrors")
+            or current.get("dirty") is not False
             or not (read.get("sceneSaved") is True or (
                 call.get("expectedSceneClean") is True and result.get("cleanNoChange") is True))):
         raise ValueError("Scene persistence, selected identity or unchanged asset save scope was not verified.")
-    return {"scenePath": member["scene"], "sceneGuid": read["guid"], "sceneSaved": read["sceneSaved"],
+    return {"scenePath": destination, "sceneGuid": guid, "sceneSaved": read["sceneSaved"],
+            "sourceScenePath": member["scene"], "sourceSceneGuid": call["expectedSceneGuid"],
+            "activeScenePath": current.get("path") if current.get("active") else None,
             "remainingDirtyAssetCount": read.get("remainingDirtyAssetCount"), "savedAssets": []}
 
 
