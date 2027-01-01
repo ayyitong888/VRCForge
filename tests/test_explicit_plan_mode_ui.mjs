@@ -1,18 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import ts from "typescript";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { history, openWorkspace, unity } from "./test_sidebar_project_navigation_ui.mjs";
 import { build } from "esbuild";
-
-// Composer's real three-state picker is covered by the Chromium fixture;
-// this unit keeps only the request/replay contracts below.
-const composerSource = readFileSync("src/components/chat/composer.tsx", "utf8");
-assert.match(composerSource, /data-composer-agent-mode-trigger/);
-assert.match(composerSource, /data-composer-agent-mode-option=\{mode\.value\}/);
-assert.match(composerSource, /execute[\s\S]*plan[\s\S]*orchestrator/);
 
 // Test real request construction for both browser and Tauri routes.
 const bundle = await build({ entryPoints: ["src/lib/api/agent-runtime.ts"], bundle: true, write: false, format: "esm", platform: "node" });
 const api = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
+const originalFetch = globalThis.fetch;
 globalThis.window = { setTimeout, clearTimeout };
 const requests = [];
 globalThis.fetch = async (_url, init) => { requests.push(JSON.parse(init.body)); return new Response('{"ok":true}'); };
@@ -31,6 +26,8 @@ assert.equal(requests.at(-1).planMode, true);
 await api.recordAgentRunQueued("http://fixture.invalid", queuedRoute);
 assert.deepEqual(requests.at(-1), {command: "record_agent_run_queued", ...queuedRoute, timeoutMs: 30000});
 
+globalThis.fetch = originalFetch;
+delete globalThis.window;
 const submitBundle = await build({ entryPoints: ["src/features/chat/turns/submit-composer-turn.ts"], bundle: true, write: false, format: "esm", platform: "node" });
 const { submitComposerTurn } = await import("data:text/javascript;base64," + Buffer.from(submitBundle.outputFiles[0].text).toString("base64"));
 const selectedRoute = {provider: "fixture", model: "worker", thinkingLevel: "high"};
@@ -44,49 +41,110 @@ for (const agentMode of ["execute", "orchestrator", "plan"]) {
   assert.equal(sent.thinkingLevel, agentMode === "orchestrator" ? "low" : undefined);
 }
 
-// Execute the real retry function against an unrelated active composer mode.
-const app = readFileSync("src/App.tsx", "utf8");
-const edit = readFileSync("src/hooks/use-message-edit.ts", "utf8");
-assert.match(edit, /const editAgentMode = resolveAgentMode\(item\.agentMode, item\.planMode\)/, "edit replays the source item's mode");
-const retrySource = edit.slice(edit.indexOf("  async function saveMessageEdit("), edit.indexOf("  return {\n    editingMessage,"));
-const retryJs = ts.transpileModule(retrySource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-for (const [originalMode, agentMode, sourceRoute] of [
-  [true], [false], [undefined], [false, "execute", {model: "original-worker"}], [false, "orchestrator", {model: "original-worker"}], [false, "orchestrator"],
-]) {
-  const plannerRoute = {provider: "fixture", model: "original-planner", thinkingLevel: "low"};
-  const chat = { id: "a", agentMode: "execute", planMode: !originalMode, subAgentRoute: { model: "new-worker" },
-    items: [{ id: "u", type: "user", text: "original", planMode: originalMode, agentMode, plannerRoute, subAgentRoute: sourceRoute }] };
-  let sent;
-  const handlers = new Function("isChatRunActive", "compacting", "readContextChat", "activeChatId", "latestConversationItemId", "isRetryableConversationItem", "resolveContextLimit", "providerSnapshot", "currentModelInfo", "apiConfig", "cloneChatAttachments", "runTurnNow", "fixtureChat", `
-    const retryStateRef = { current: { busy: false, chatId: "a", runs: [], tasks: [] } };
-    const pendingConversationRetry = () => false;
-    const getChatById = () => ({ ...fixtureChat });
-    const resolveAgentMode = (mode, plan) => mode || (plan ? "plan" : "execute");
-    const normalizeSubAgentRoute = (route) => route;
-    const displayedUserMessageText = (item) => item.text;
-    const replayInputIdentity = (item) => ({ id: item.id, chatId: "a", relayAttribution: undefined });
-    const editingMessage = {chatId: "a", itemId: "u", draftText: "edited", draftAttachments: [], priorAttachments: []};
-    const messageEditSaveInFlightRef = {current: false};
-    const messageEditSnapshotRef = {current: {draft: editingMessage, chatId: "a"}};
-    const hasQueue = false, hasUnresolvedRuntimeState = () => false, validateMessageAttachmentCounts = () => true;
-    const setSavingMessageEdit = () => {}, setEditingMessage = () => {}, setInput = () => {}, setAttachments = () => {};
-    ${retryJs}; return {retryConversationItem, saveMessageEdit};`)(
-    () => false, false, async () => chat, "a", () => "u", () => true, () => ({ known: false }), {}, null, null, (items) => items,
-    (_id, turn) => { sent = turn; }, chat,
-  );
-  for (const replay of [() => handlers.retryConversationItem("u"), () => handlers.saveMessageEdit()]) {
-    sent = undefined;
-    await replay();
-    assert.equal(sent.planMode, originalMode === true);
-    assert.equal(sent.agentMode, agentMode || (originalMode ? "plan" : "execute"));
-    assert.equal(sent.model, agentMode === "orchestrator" ? plannerRoute.model : undefined);
-    assert.equal(sent.thinkingLevel, agentMode === "orchestrator" ? plannerRoute.thinkingLevel : undefined);
-    assert.deepEqual(sent.subAgentRoute, sourceRoute, "retry and edit retain the source route, including follow-main");
+// The controller's same-mode steer and mode-change queue paths run in test_background_agentic_budget_ui.mjs.
+const replayBundle = await build({
+  stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+    import { createRoot } from "react-dom/client";
+    import { initializeI18n } from "./src/i18n";
+    import { useMessageEdit } from "./src/hooks/use-message-edit";
+    import { normalizeStoredChatSnapshot } from "./src/features/chat/history/stored-chat";
+    let owner;
+    window.sent = [];
+    window.errors = [];
+    function Editor() {
+      window.editor = useMessageEdit({
+        activeChatId: owner.id, sending: false, compacting: false, hasQueue: false, runtimeRuns: [], subAgentTasks: [],
+        providerSnapshot: { provider: "fixture", model: "new-main", thinkingLevel: "high" },
+        getChatById: () => owner, readContextChat: async () => owner, isChatRunActive: () => false,
+        hasUnresolvedRuntimeState: () => false, validateMessageAttachmentCounts: () => true,
+        runTurnNow: async (id, turn, options) => { window.sent.push({id, turn, sessionId: options.sessionId}); return true; },
+        setRuntimeNotice() {}, setError: text => window.errors.push(text), actionErrorMessage: (_, error) => error.message,
+      });
+      return null;
+    }
+    initializeI18n().then(() => {
+      const root = createRoot(document.body.appendChild(document.createElement("div")));
+      window.restore = chat => {
+        owner = normalizeStoredChatSnapshot([chat]).chats[0];
+        window.sent = [];
+        root.render(<Editor key={owner.id}/>);
+        return owner.planMode;
+      };
+    });
+  ` }, bundle: true, jsx: "automatic", write: false, define: { "import.meta.url": "location.href" },
+});
+const fixture = await createStartupBrowserFixture();
+try {
+  const first = history("plan", unity, { planMode: true });
+  const second = history("other", unity, { agentMode: "execute" });
+  const { page, errors } = await openWorkspace(fixture.openStartup, {
+    chats: [first, second], selectedProjectPath: unity.path,
+  });
+  const mode = page.locator("[data-composer-agent-mode-trigger]");
+  const choose = async value => {
+    await mode.click();
+    const options = page.locator("[data-composer-agent-mode-option]");
+    assert.deepEqual(await options.evaluateAll(items => items.map(item => item.dataset.composerAgentModeOption)),
+      ["execute", "plan", "orchestrator"]);
+    await page.locator('[data-composer-agent-mode-option="' + value + '"]').click();
+    await page.locator('[data-composer-agent-mode-trigger][data-agent-mode="' + value + '"]').waitFor();
+  };
+  await page.locator('[data-vrcforge-chat-id="plan"]').click();
+  await page.getByText(first.items[0].text).first().waitFor();
+  assert.equal(await mode.getAttribute("data-agent-mode"), "plan");
+  await choose("orchestrator");
+  await page.locator('[data-vrcforge-chat-id="other"]').click();
+  await page.getByText(second.items[0].text).first().waitFor();
+  assert.equal(await mode.getAttribute("data-agent-mode"), "execute");
+  await choose("plan");
+  await page.locator('[data-vrcforge-chat-id="plan"]').click();
+  await page.getByText(first.items[0].text).first().waitFor();
+  assert.equal(await mode.getAttribute("data-agent-mode"), "orchestrator");
+  assert.deepEqual(errors, []);
+
+  const replay = page;
+  replay.setDefaultTimeout(4500);
+  await replay.route("**/*", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+  await replay.goto("https://fixture.test/");
+  await replay.addScriptTag({ content: replayBundle.outputFiles[0].text });
+  await replay.waitForFunction(() => !!window.restore);
+  let sequence = 0;
+  for (const [planMode, agentMode, sourceRoute] of [
+    [true], [false], [undefined], [false, "execute", {model: "original-worker"}],
+    [false, "orchestrator", {model: "original-worker"}], [false, "orchestrator"],
+  ]) {
+    const plannerRoute = {provider: "fixture", model: "original-planner", thinkingLevel: "low"};
+    const chat = history("retry-" + sequence++, unity, { agentMode: "execute", planMode: !planMode,
+      subAgentRoute: { model: "new-worker" }, items: [
+        { id: "u", type: "user", text: "original", planMode, agentMode, plannerRoute, subAgentRoute: sourceRoute },
+      ] });
+    assert.equal(await replay.evaluate(chat => {
+      window.editor = null;
+      return window.restore(chat);
+    }, chat), !planMode);
+    await replay.waitForFunction(() => !!window.editor);
+    await replay.evaluate(() => window.editor.retryConversationItem("u"));
+    await replay.evaluate(() => window.editor.editConversationMessage("u"));
+    await replay.waitForFunction(() => window.editor.editingMessage?.draftText === "original");
+    await replay.evaluate(() => window.editor.updateEditingMessageText("edited"));
+    await replay.waitForFunction(() => window.editor.editingMessage?.draftText === "edited");
+    await replay.evaluate(() => window.editor.saveMessageEdit());
+    const sent = await replay.evaluate(() => window.sent);
+    assert.deepEqual(await replay.evaluate(() => window.errors), []);
+    assert.deepEqual(sent.map(({turn}) => turn.text), ["original", "edited"]);
+    for (const {id, turn, sessionId} of sent) {
+      assert.equal(id, chat.id);
+      assert.equal(sessionId, chat.sessionId);
+      assert.equal(turn.planMode, planMode === true);
+      assert.equal(turn.agentMode, agentMode || (planMode ? "plan" : "execute"));
+      assert.equal(turn.model, agentMode === "orchestrator" ? plannerRoute.model : "new-main");
+      assert.equal(turn.thinkingLevel, agentMode === "orchestrator" ? plannerRoute.thinkingLevel : "high");
+      assert.deepEqual(turn.subAgentRoute, sourceRoute);
+    }
   }
+} finally {
+  await fixture.close();
 }
-const sessions = readFileSync("src/features/chat/history/stored-chat.ts", "utf8");
-assert.match(sessions, /planMode: chat\.planMode === true/);
-assert.match(app, /composerModes\(displayChat,/, "indicator is scoped to the displayed chat");
 const modeBundle = await build({ entryPoints: ["src/components/chat/composer-options.ts"], bundle: true, write: false, format: "esm", platform: "node" });
 const { composerModes } = await import("data:text/javascript;base64," + Buffer.from(modeBundle.outputFiles[0].text).toString("base64"));
 const changes = [];
@@ -103,9 +161,6 @@ assert.deepEqual(changes, [
   { agentMode: "plan", planMode: true },
   { subAgentRoute: undefined },
 ]);
-const controller = readFileSync("src/features/chat/turns/use-chat-run-controller.ts", "utf8");
-assert.match(controller, /const requestedMode = resolveAgentMode\(turn\.agentMode, turn\.planMode\)/, "turn mode is resolved before steering");
-assert.match(controller, /resolveAgentMode\(ownerTurn\?\.agentMode, ownerTurn\?\.planMode\) === requestedMode/, "different mode must enqueue instead of steering current turn");
 for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
   const strings = JSON.parse(readFileSync(`src/locales/${locale}.json`, "utf8")).composerAction;
   for (const key of ["plan", "planDesc", "planEnabledDesc", "planDisable", "planPlaceholder"]) assert.ok(strings[key]);

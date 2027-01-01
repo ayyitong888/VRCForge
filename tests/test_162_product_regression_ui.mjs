@@ -1,62 +1,88 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace, unity } from "./test_sidebar_project_navigation_ui.mjs";
 
-const root = resolve(import.meta.dirname, "..");
-const read = (path) => readFile(resolve(root, path), "utf8");
+const owner = history("reports", unity), other = history("other", unity);
+owner.items = Array.from({ length: 32 }, (_, index) => ({
+  ...owner.items[0], id: "entry-" + index, text: ("Prior work in entry " + index + ". ").repeat(14),
+}));
+let goal;
+const fixture = await createStartupBrowserFixture();
+try {
+  const { page, requests, errors, composer } = await openWorkspace(fixture.openStartup, {
+    chats: [owner, other], selectedProjectPath: unity.path,
+    respond: async ({ path, method, body }, route) => {
+      const reply = async json => { await route.fulfill({ json }); return true; };
+      if (path === "/api/app/runtime/snapshot") return reply({ ok: true, goals: { goals: goal ? [goal] : [] } });
+      if (method !== "POST") return;
+      if (path === "/api/app/agent/goals") {
+        goal = { ...body, status: "active", goalId: "report", elapsedSeconds: 83 };
+        return reply({ ok: true, goal });
+      }
+      if (path === "/api/app/agent/goals/report") {
+        goal = { ...goal, ...body };
+        return reply({ ok: true, goal });
+      }
+    },
+  });
+  await page.locator('[data-vrcforge-chat-id="reports"]').click();
+  const rail = page.locator("[data-vrcforge-project-workbench]");
+  const left = page.locator('[data-vrcforge-chat-id="other"]');
+  await rail.waitFor();
+  for (const [side, panel] of [["left", left], ["right", rail]]) {
+    const toggle = page.locator("[data-vrcforge-" + side + "-sidebar-toggle]");
+    assert.equal(await toggle.count(), 1);
+    assert.equal(await toggle.evaluate(button => Boolean(button.closest("header"))), true);
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    await toggle.click();
+    await panel.waitFor({ state: "hidden" });
+    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+    await toggle.click();
+    await panel.waitFor();
+  }
+  const scroll = page.locator("[data-chat-history-scroll]");
+  const jump = page.locator("[data-chat-scroll-to-bottom]");
+  const atBottom = () => page.waitForFunction(() => {
+    const view = document.querySelector("[data-chat-history-scroll]");
+    return view?.scrollHeight > view?.clientHeight && view.scrollHeight - view.clientHeight - view.scrollTop <= 2;
+  });
+  await atBottom();
+  assert.equal(await jump.isVisible(), false);
+  await scroll.evaluate(el => el.scrollTo(0, 0));
+  await jump.click();
+  await atBottom();
+  await jump.waitFor({ state: "hidden" });
 
-const [app, workspace, workbench, runtimeSidebar, appSidebar, workspaceHeader, subAgentSidebar] = await Promise.all([
-  read("src/App.tsx"),
-  read("src/components/chat/chat-attention.tsx"),
-  read("src/components/runtime/project-workbench-sections.tsx"),
-  read("src/features/runtime/runtime-sidebar.tsx"),
-  read("src/components/sidebar/app-sidebar.tsx"),
-  read("src/components/workspace/workspace-header.tsx"),
-  read("src/components/subagents/sub-agent-sidebar.tsx"),
-]);
-
-// Goal is absent when inactive, appears directly above the composer when
-// active, and remains controllable through both the user slash path and the
-// Agent-owned Goal API/tool path.
-assert.match(workspace, /const activeGoalBar = activeGoal \? \(/);
-assert.match(workspace, /data-chat-active-goal/);
-assert.match(workspace, /\{activeGoalBar\}/);
-assert.match(app, /message === "\/goal" \|\| message\.startsWith\("\/goal "\)/);
-assert.match(app, /createAgentGoal\(/);
-assert.doesNotMatch(workbench, /AgentGoalManagement|WorkflowManagement/);
-assert.match(workspace, /data-chat-active-goal-elapsed/);
-assert.match(workspace, /formatGoalElapsed\(\(goal\.elapsedSeconds \?\? 0\) \+ tick\)/);
-assert.match(workspace, /t\("goal\.elapsed", \{ time: formatGoalElapsed/);
-assert.match(workspace, /window\.setInterval\(\(\) => setTick/);
-
-// Only the top-right titlebar / workspace header owns left & right collapse toggles;
-// sidebars themselves do not duplicate inner collapse buttons or detached rails.
-assert.doesNotMatch(appSidebar, /PanelLeftClose|data-vrcforge-left-sidebar-collapse/);
-assert.doesNotMatch(runtimeSidebar, /PanelRightClose|PanelRightOpen/);
-assert.doesNotMatch(app, /data-vrcforge-right-sidebar-restore/);
-assert.match(workspaceHeader, /data-vrcforge-left-sidebar-toggle/);
-assert.match(workspaceHeader, /data-vrcforge-right-sidebar-toggle/);
-
-// Long conversations expose an explicit jump-to-bottom affordance.
-const viewport = await read("src/components/chat/chat-history-viewport.tsx");
-assert.match(viewport, /data-chat-scroll-to-bottom/);
-assert.match(viewport, /onClick=\{onScrollToBottom\}/);
-assert.match(app, /const conversationScroll = useConversationScroll\(/);
-const navigation = await read("src/components/chat/history-navigation.ts");
-assert.match(navigation, /scroll\.onScroll\(element, edge\)/);
-assert.match(navigation, /showScrollToBottom: !scroll\.pinned/);
-assert.match(navigation, /onScrollToBottom: scroll\.scrollToBottom/);
-
-// Model button accessibility and layout are exercised in test_composer_compact_alignment_browser.mjs.
-
-// General projects follow the compact Cowork hierarchy; Unity keeps its
-// environment-specific surface.
-assert.match(workbench, /title=\{isUnityProject \? t\("workspace\.todo"\) : t\("workspace\.progress"\)\}/);
-assert.match(app, /<SubAgentSidebar\b/);
-assert.match(subAgentSidebar, /aria-label=\{t\("workspace\.subAgents"\)\}/);
-assert.match(workbench, /title=\{workspaceSectionTitle\}/);
-assert.match(workbench, /attachmentCount > 0 \? \(/);
-assert.match(workbench, /title=\{t\("workspace\.sources"\)\}/);
-assert.doesNotMatch(workbench, /title=\{t\("workspace\.context"\)\}/);
-
-console.log("1.6.2 product regression UI contracts: ok");
+  const bar = page.locator("[data-chat-active-goal]");
+  const elapsed = bar.locator("[data-chat-active-goal-elapsed]");
+  assert.equal(await bar.count(), 0);
+  await composer.fill("/goal Prepare reports");
+  await composer.press("Enter");
+  await bar.getByText("Prepare reports").waitFor();
+  assert.equal(goal.chatId, owner.id);
+  assert.equal(goal.sessionId, owner.sessionId);
+  assert.equal(goal.projectRoot, unity.path);
+  assert.equal(await rail.getByText("Prepare reports").count(), 0);
+  const box = await bar.boundingBox();
+  assert.ok(box.y + box.height <= (await composer.boundingBox()).y);
+  const start = await elapsed.innerText();
+  assert.ok(start.includes("1m 23s"));
+  await page.waitForFunction(initial => document.querySelector("[data-chat-active-goal-elapsed]")?.innerText !== initial, start);
+  await bar.getByRole("button", { name: en.goal.pause }).click();
+  await bar.getByRole("button", { name: en.goal.resume }).waitFor();
+  assert.equal(goal.status, "paused");
+  await page.locator('[data-vrcforge-chat-id="other"]').click();
+  await page.getByText(other.items[0].text).first().waitFor();
+  assert.equal(await bar.count(), 0, "a different chat cannot control this goal");
+  await page.locator('[data-vrcforge-chat-id="reports"]').click();
+  await bar.getByRole("button", { name: en.goal.resume }).click();
+  await bar.getByRole("button", { name: en.goal.pause }).waitFor();
+  await bar.getByRole("button", { name: en.goal.cancel }).click();
+  await bar.waitFor({ state: "detached" });
+  assert.deepEqual(requests.filter(request => request.path === "/api/app/agent/goals/report")
+    .map(request => request.body.status), ["paused", "active", "cancelled"]);
+  assert.equal(requests.some(request => request.path === "/api/app/agent/message"), false);
+  assert.deepEqual(errors, []);
+} finally {
+  await fixture.close();
+}
