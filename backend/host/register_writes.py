@@ -750,6 +750,7 @@ def register_writes(
         "high",
         wardrobe_outfit_approved_writes.add_wardrobe_outfit,
         batch_member=staged_writes.wardrobe, batch_verify=staged_writes.verify_wardrobe,
+        batch_rebind=staged_writes.rebind_assets,
         request_preparer=lambda values, caller_preview: prepare_wardrobe_request(
             values, caller_preview, operation="add_wardrobe_outfit",
             preview=lambda tool, query: wardrobe_outfit_workflows.preview_add_wardrobe_outfit(query),
@@ -845,6 +846,7 @@ def register_writes(
         lambda params: unity_animation.write_animation_curve_sync(params, preview=False),
         request_preparer=unity_animation.prepare_animation_curve_request,
         batch_member=batch_members.curves, batch_verify=batch_members.verify_curves,
+        batch_rebind=staged_writes.rebind_assets,
     )
     register_write_handler(
         "vrcforge_manage_expression_parameters",

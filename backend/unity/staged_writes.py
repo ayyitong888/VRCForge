@@ -170,6 +170,51 @@ def asset_copies(handler: Any, arguments: dict[str, Any], prepare: Callable,
     )
 
 
+def rebind_assets(member, handler, prepare, prior_receipts, staged_members):
+    """Refresh the original request, accepting only the effects shown in the group review."""
+    fresh = handler.batch_member(handler, deepcopy(member["request"]), prepare, [])
+    for key in ("scene", "targets", "persistence", "outputs", "fullProtection"):
+        if fresh.get(key) != member.get(key):
+            raise ValueError(f"{member['id']}: the refreshed {key} changed outside the reviewed effects.")
+    for key in ("reads", "writes", "directories"):
+        if not set(fresh[key]) <= set(member[key]):
+            raise ValueError(f"{member['id']}: the refreshed {key} exceed the reviewed scope.")
+    return fresh
+
+
+def _binding_effects(plan, arguments, staged_members):
+    """Describe the missing activation curves after previously declared clip additions."""
+    additions = [added for prior in staged_members for added in prior["outputs"].get("wardrobe", ())
+                 if (added["fxControllerPath"], added["fxLayerName"], added["parameterName"])
+                 == (plan["fxControllerPath"], plan["fxLayerName"], plan["parameterName"])]
+    if not additions:
+        return plan
+    effects = deepcopy(plan)
+    patches = effects.get("existingClipChanges") or {}
+    paths = set(plan["checkpointAssetPaths"])
+    for added in additions:
+        if added["value"] == plan["value"] or added["clipPath"] == plan["clipPath"]:
+            raise ValueError("An earlier step already selected the same value or output clip.")
+        effects["existingOutfitCount"] += 1
+        if not (arguments.get("offObjectPaths") or arguments.get("off_object_paths")):
+            effects["offObjects"] = sorted((set(effects["offObjects"]) | set(added["onObjects"]))
+                                           - set(plan["onObjects"]))
+        for path, bindings in added["existingClipChanges"].items():
+            if path in patches:
+                for binding in bindings:
+                    patches[path].pop(binding, None)
+                if not patches[path]:
+                    del patches[path]
+                    paths.discard(path)
+        missing = set(plan["onObjects"]) - set(added["onObjects"]) - set(added["offObjects"])
+        if missing:
+            patches[added["clipPath"]] = dict.fromkeys(sorted(missing), False)
+            paths.add(added["clipPath"])
+    effects["existingClipChanges"] = patches
+    effects["checkpointAssetPaths"] = sorted(paths)
+    return effects
+
+
 def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
              staged_members: list[dict[str, Any]]) -> dict[str, Any]:
     """Report exact wardrobe mutations, protected inputs and shared clip changes."""
@@ -177,14 +222,14 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
     plans = preview.get("plans")
     if not isinstance(plans, list) or len(plans) != 1:
         raise ValueError("Each member needs one exact wardrobe preview. Submit compound workflows separately.")
-    prior_directories, prior_writes = _prior_facts(staged_members)
+    prior_directories, _ = _prior_facts(staged_members)
     writes: list[str] = []
     checkpoint_files: list[str] = []
     plan_facts: list[dict[str, Any]] = []
     targets: list[str] = []
     scene_paths: set[str] = set()
     for plan_raw in plans:
-        plan = _dict(plan_raw, "Wardrobe Core plan")
+        plan = _binding_effects(_dict(plan_raw, "Wardrobe Core plan"), arguments, staged_members)
         protected = plan.get("checkpointAssetPaths")
         if not isinstance(protected, list) or not protected:
             raise ValueError("Wardrobe plan lacks exact checkpointAssetPaths.")
@@ -215,20 +260,9 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
             raise ValueError("Wardrobe mutations exceed the Core checkpointAssetPaths.")
         writes.extend(actual_writes)
         checkpoint_files.extend(protected_paths)
-        if (set(protected_paths) - scene_paths) & prior_writes:
-            raise ValueError("The shared controller or clips lack an exact staged preview. "
-                             "Preview this member separately after the earlier write.")
         targets.extend(item for item in plan.get("objectGlobalObjectIds", [])
                        if isinstance(item, str) and item)
-        plan_facts.append({
-            "checkpointAssetPaths": protected_paths,
-            "writes": list(dict.fromkeys(actual_writes)),
-            "clipPath": plan.get("clipPath"),
-            "fxControllerPath": plan.get("fxControllerPath"),
-            "menuAssetPath": plan.get("menuAssetPath"),
-            "existingClipChanges": deepcopy(changes),
-            "objectGlobalObjectIds": deepcopy(plan.get("objectGlobalObjectIds") or []),
-        })
+        plan_facts.append({**plan, "writes": sorted(set(actual_writes))})
     if len(scene_paths) > 1:
         raise ValueError("Wardrobe preview spans multiple scenes. Submit it separately.")
     scene = next(iter(scene_paths), "")
@@ -247,6 +281,14 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
     checkpoint_files = list(dict.fromkeys(checkpoint_files))
     side_effects = [path for path in checkpoint_files if path.endswith(".meta")]
     reads = list(dict.fromkeys(path for path in checkpoint_files if path not in writes and not path.endswith(".meta")))
+    directories = set()
+    root = Path(arguments.get("projectPath") or "")
+    if root.is_absolute():
+        for path in writes:
+            for parent in PurePosixPath(path).parents:
+                if parent.as_posix() == "Assets" or (root / parent).exists():
+                    break
+                directories.add(parent.as_posix())
     return {
         "request": deepcopy(arguments),
         "arguments": prepared,
@@ -254,11 +296,11 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
         "reads": reads,
         "writes": writes,
         "sideEffects": side_effects,
-        "directories": [],
+        "directories": sorted(directories - prior_directories),
         "scene": scene,
         "targets": list(dict.fromkeys(targets)),
         "outputs": {"wardrobe": plan_facts},
-        "persistence": "memory",
+        "persistence": "memory" if scene else "disk",
         "fullProtection": any(plan.get("saveCallbacksMayAffectOtherAssets") is True for plan in plans),
     }
 
@@ -345,9 +387,11 @@ def verify_wardrobe(member: dict[str, Any], result: dict[str, Any]) -> dict[str,
     if isinstance(nested, dict) and isinstance(nested.get("data"), dict):
         receipt = nested["data"]
     readback = receipt.get("readback")
+    in_memory = member.get("persistence", "memory") == "memory"
     if (public.get("ok") is False or receipt.get("preview") is not False
             or receipt.get("verified") is not True or receipt.get("readbackVerified") is not True
-            or receipt.get("inMemoryReadback") is not True or receipt.get("saved") is not False
+            or receipt.get("inMemoryReadback") is not in_memory or receipt.get("saved") is not (not in_memory)
+            or (not in_memory and receipt.get("persistedReadback") is not True)
             or not isinstance(readback, dict)):
         raise ValueError("Wardrobe write lacks its independent readback.")
     plans = member.get("outputs", {}).get("wardrobe", [])
@@ -357,7 +401,18 @@ def verify_wardrobe(member: dict[str, Any], result: dict[str, Any]) -> dict[str,
     clip = readback.get("clip")
     if not isinstance(clip, dict) or clip.get("path") != plan.get("clipPath") or clip.get("verified") is not True:
         raise ValueError("Wardrobe clip path or persisted readback differs from the approved plan.")
-    return {"verified": True, "readback": deepcopy(readback)}
+    persisted = {}
+    assets = [clip, *readback.get("existingClips", [])]
+    for field in ("controller", "menu"):
+        assets.extend((readback.get(field) or {}).get("assets", []))
+    for item in assets:
+        if item.get("fileDigest"):
+            persisted[item["path"]] = item["fileDigest"]
+        if item.get("metaDigest"):
+            persisted[item["path"] + ".meta"] = item["metaDigest"]
+    if plan.get("addMenuToggle") and (plan.get("menuAssetPath") or plan["menuPath"]) not in persisted:
+        raise ValueError("The approved menu was not verified on disk.")
+    return {"verified": True, "readback": deepcopy(readback), "persistedFiles": persisted}
 
 
 def rebind_copies(member: dict[str, Any], handler: Any, prepare: Callable,

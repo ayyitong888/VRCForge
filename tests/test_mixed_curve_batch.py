@@ -72,7 +72,8 @@ def curve_editor(state, monkeypatch, request, save, *, preview=None, guid="a" * 
             rows = []
             for item in baseline:
                 path = item["clipPath"]
-                (project / path).write_text("saved-" + path, encoding="utf-8")
+                with (project / path).open("a", encoding="utf-8") as handle:
+                    handle.write("\n" + json.dumps(args["clips"][len(rows)]["curves"]))
                 digest = created_asset_hashes(project, [path])[path]
                 rows.append({"clipPath": path, "assetGuid": item["assetGuid"],
                              "fileDigest": digest, "curves": [{"verified": True}]})
@@ -116,6 +117,41 @@ def test_curve_save_exact_permission_and_no_unrelated_saves(supervised, monkeypa
     root = supervised["project"]
     curve_editor(supervised, monkeypatch, curve_request(root), scene_request(root))
     check_curves(supervised, supervised["run"]())
+
+
+@pytest.mark.parametrize("fault", [None, "disk_drift", "meta"])
+def test_shared_clips_repreview_against_the_predecessor_readback(supervised, monkeypatch, fault):
+    root = supervised["project"]
+    request = curve_request(root)
+    curve_editor(supervised, monkeypatch, request, scene_request(root))
+    supervised["fault"] = fault
+    second = deepcopy(request)
+    second["curveSets"][0][0]["bindingPath"] = "Another"
+    set_members(supervised, [{"id": "first", "tool": CURVES, "arguments": request},
+                             {"id": "second", "tool": CURVES, "arguments": second}])
+    invoke = animation.invoke_unity_mcp
+    previews = []
+
+    def record(settings, name, args, **kwargs):
+        if args.get("preview"):
+            previews.append(len(supervised["calls"]))
+        return invoke(settings, name, args, **kwargs)
+
+    monkeypatch.setattr(animation, "invoke_unity_mcp", record)
+    result = supervised["run"]("auto")
+    assert len(supervised["review"]) == 1
+    if fault:
+        assert len(supervised["calls"]) == 1 and result["result"]["recoveryRequired"]
+        assert "changed" in result["result"]["error"]
+        return
+    assert result["status"] == "done", str(result)[:500]
+    assert previews[-1] == 1
+    assert len(supervised["calls"]) == 2
+    assert result["result"]["verifiedSteps"] == ["first", "second"]
+    for clip in request["clips"]:
+        data = (root / clip["clipPath"]).read_text(encoding="utf-8").splitlines()
+        assert [json.loads(entry)[0]["bindingPath"] for entry in data[1:]] == ["Child", "Another"]
+    assert supervised["review"][0]["preview"]["scope"]["diff"][1]["dependsOn"] == ["first"]
 
 
 @pytest.mark.parametrize("fault", ["incomplete", "disk_drift"])

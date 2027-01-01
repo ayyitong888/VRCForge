@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 from backend.approval import group_plan, transaction_dispatch, transaction_recovery
-from backend.approval.write_preparation import _prepare_write_arguments, _write_policy
+from backend.approval.write_preparation import _write_policy
 from backend.common.values import ensure_dict
 from backend.unity.transaction_contract import NAME
 
@@ -14,10 +14,10 @@ def _journal(ports, recovery, operation):
     ))
 
 
-def _bind(member, handler, policies, receipts, preceding, freeze):
+def _bind(member, handler, policies, receipts, preceding, freeze, scope):
     if not member.get("deferred"):
         return member
-    current = handler.batch_rebind(deepcopy(member), handler, _prepare_write_arguments, receipts, preceding)
+    current = group_plan.rebind_member(member, handler, receipts, preceding, scope)
     if current.get("deferred") or _write_policy(handler, current["arguments"], current["preview"]) != policies:
         raise ValueError("Staged evidence changed the reviewed effects or permissions.")
     current.update(id=member["id"], tool=member["tool"])
@@ -105,7 +105,7 @@ def dispatch(ports, approval, recovery, call, receipt, freeze, validate, create)
         for index, proposed in enumerate(members):
             key = proposed["id"]
             handler, _, policies = group_plan.check_live(ports, approval)[index]
-            member = _bind(proposed, handler, policies, receipts, members[:index], freeze)
+            member = _bind(proposed, handler, policies, receipts, members[:index], freeze, operation["scope"])
             if proposed.get("deferred") and group_plan.check_live(ports, approval)[index][0] != handler:
                 raise ValueError("The registered writer changed during dependent preparation.")
             row = _call(ports, approval, recovery, operation, member, handler, call, receipt, validate, create)

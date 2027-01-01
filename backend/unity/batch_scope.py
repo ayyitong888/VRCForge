@@ -10,6 +10,27 @@ def _files(assets):
     return sorted({p + suffix for p in assets for suffix in ("", ".meta")})
 
 
+def check_shared_versions(member, receipts, scope):
+    """The latest verified writer owns each new version. Keep the original rollback baseline intact."""
+    witnessed = {r["id"]: r["readback"].get("persistedFiles", {}) for r in receipts}
+    paths = _files((set(member["reads"]) | set(member["writes"])) - {member.get("scene")})
+    expected = {path: scope["versions"].get(path) for path in paths}
+    for path, source in member["sharedAssets"].items():
+        version = witnessed.get(source, {}).get(path)
+        if not version:
+            raise ValueError(f"{source}: no verified version of shared asset {path}.")
+        expected[path] = version
+        meta = path + ".meta"
+        if meta not in scope["versions"]:
+            expected[meta] = next((files[meta] for files in witnessed.values() if files.get(meta)), None)
+            if not expected[meta]:
+                raise ValueError(f"{source}: no verified identity for shared asset {path}.")
+    actual = created_asset_hashes(Path(scope["project"]), paths)
+    for path in paths:
+        if actual[path] != expected[path]:
+            raise ValueError(f"{member['id']}: asset changed outside the reviewed steps: {path}.")
+
+
 def _footprint(root, paths, directories):
     existing, absent = [], []
     for path in paths:
@@ -63,7 +84,7 @@ def build_scope(root, members):
             raise ValueError(f"{row['id']}: prior changes invalidate {sorted(overlap)}. "
                              "Preview the dependent operation separately.")
         writes.update(assets)
-        if row.get("scene") and not row.get("saveScene") and not row.get("deferred"):
+        if row.get("scene") and not row.get("saveScene"):
             targets = set(row["targets"])
             if not targets or any(new == old or new.startswith(old + "/") or old.startswith(new + "/")
                                   for new in targets for old in locations):
