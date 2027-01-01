@@ -361,3 +361,31 @@ def test_external_write_branch_error_returns_tool_result_before_target_binding(t
         "preview": True,
     })
     assert valid["status"] == "awaiting_approval"
+
+
+@pytest.mark.parametrize("transport", ["2026", "standard"])
+def test_stdio_independent_searches_preserve_scope_and_follow_one_page(monkeypatch, transport):
+    names = [f"vrcforge_scan_track_{i}" for i in range(11)]
+    fixture = [{"name": name, "description": "Inspect mixer channel.", "inputSchema": {"type": "object"},
+                "_meta": {"toolBlock": LEAF, "permission": "read"}} for name in names]
+    fixture.append({"name": "vrcforge_write_track", "description": "Modify mixer channel.",
+                    "_meta": {"toolBlock": LEAF, "permission": "write"}, "inputSchema": {"type": "object"}})
+    request, bridge = stdio_requester(monkeypatch, transport, "planning", fixture)
+    tool = "vrcforge_list_tool_blocks"
+    args = {"queries": ["mixer channel", "zzzzunmatched", names[0]], "block": LEAF}
+    result = request("tools/call", name=tool, arguments=args)["result"]
+    assert result["isError"] is False
+    content = result["structuredContent"]
+    assert content["fallbackCall"] == {"name": tool, "arguments": {"block": LEAF}}
+    page, empty, exact = content["results"]
+    assert [row["query"] for row in content["results"]] == args["queries"]
+    assert empty["status"] == "empty" and not empty["hasMore"]
+    assert exact["matches"][0]["loadCall"]["arguments"] == {"block": LEAF, "toolNames": [names[0]]}
+    assert page["nextCall"] == {"name": tool, "arguments": {"block": LEAF, "query": "mixer channel", "cursor": 8}}
+    tail = request("tools/call", **page["nextCall"])["result"]["structuredContent"]
+    assert not tail["hasMore"]
+    assert sorted(n for item in (page, tail) for m in item["matches"] for n in m["toolNames"]) == sorted(names)
+    for invalid in ({"queries": []}, {"queries": ["  "]}, {"query": "track"}, {"cursor": 8}):
+        rejected = request("tools/call", name=tool, arguments={**args, **invalid})["result"]
+        assert rejected["isError"] and not rejected["structuredContent"]["mutationStarted"]
+    assert bridge.calls == []

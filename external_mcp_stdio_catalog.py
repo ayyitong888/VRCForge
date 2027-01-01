@@ -89,16 +89,18 @@ def search_external_tools(query, items, displayed_tools, selected_block="", curs
             input_schema=item.get("inputSchema") or {}, write=is_write_tool(item),
         ))
     result = search_tool_leaves(query, tools, displayed_tools, cursor=cursor)
-    if result.get("hasMore"):
-        result["nextCall"] = {"name": "vrcforge_list_tool_blocks", "arguments": {
-            "query": query, "cursor": result["nextCursor"], **({"block": selected_block} if selected_block else {})}}
-    for match in result["matches"]:
-        load = match["loadCall"]
-        if load:
-            match["loadCall"] = {
-                "name": "vrcforge_load_tool_block",
-                "arguments": {"block": load["block"], "toolNames": load["tools"]},
-            }
+    terms = query if isinstance(query, list) else [query]
+    for term, page in zip(terms, result.get("results", [result])):
+        if page.get("hasMore"):
+            page["nextCall"] = {"name": "vrcforge_list_tool_blocks", "arguments": {
+                "query": term, "cursor": page["nextCursor"], **({"block": selected_block} if selected_block else {})}}
+        for match in page["matches"]:
+            load = match["loadCall"]
+            if load:
+                match["loadCall"] = {
+                    "name": "vrcforge_load_tool_block",
+                    "arguments": {"block": load["block"], "toolNames": load["tools"]},
+                }
     return result
 
 
@@ -160,6 +162,7 @@ class StdioToolCatalogue:
                 "name": "vrcforge_list_tool_blocks",
                 "description": (
                     'When to use: Search available tools by task, for example {"query":"preview material scalar propertyChanges"}. '
+                    'For independent tasks use {"queries":["inspect material","find object"]}. '
                     'Copy a match\'s loadCall or reuse the already loaded tools. Pass {"block":"appearance"} to browse one directory '
                     "or {} to browse the root. Search uses the current exposure layer and does not load tools.\n"
                     "When NOT to use: Inspect or change Unity, or assume a search match authorizes a write.\n"
@@ -168,12 +171,18 @@ class StdioToolCatalogue:
                 "inputSchema": {
                     "type": "object",
                     "additionalProperties": False,
+                    "not": {"required": ["queries"], "anyOf": [{"required": ["query"]}, {"required": ["cursor"]}]},
                     "properties": {
                         "block": {
                             "type": "string", "enum": block_enum,
                             "description": "Browse or search within this exact category or leaf.",
                         },
                         "cursor": {"type": "integer", "minimum": 0, "description": "Continue the same query using nextCursor."},
+                        "queries": {
+                            "type": "array", "minItems": 1, "items": {"type": "string", "pattern": r"\S"},
+                            "description": "Independent tasks in order within the optional block. Omit query and cursor. "
+                                           "See each entry in results for matches and a nextCall when more exist.",
+                        },
                         "query": {
                             "type": "string", "pattern": "\\S",
                             "description": f"Search by target and operation, a schema field, or an exact tool name. "
@@ -355,7 +364,7 @@ class StdioToolCatalogue:
             and (layer == "execution" or not is_write_tool(item))
         ]
 
-    def block_inventory(self, selector: Any = "", query: str | None = None, cursor=0) -> dict[str, Any]:
+    def block_inventory(self, selector: Any = "", query: str | list[str] | None = None, cursor=0) -> dict[str, Any]:
         selected_block = self.resolve_block_selector(selector)
         if str(selector or "").strip() and not selected_block:
             return self.reject(
@@ -483,7 +492,7 @@ class StdioToolCatalogue:
             **({"nextCall": tree["nextCall"]} if "nextCall" in tree else {}),
         }
 
-    def search_blocks(self, query: str, selected_block: str, cursor=0) -> dict[str, Any]:
+    def search_blocks(self, query: str | list[str], selected_block: str, cursor=0) -> dict[str, Any]:
         layer = self.requested_layer
         try:
             items = self.manifest_items(layer)
@@ -676,7 +685,7 @@ class StdioToolCatalogue:
 
     def call_control(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if tool_name == "vrcforge_list_tool_blocks":
-            query = arguments.get("query")
+            query = arguments.get("queries", arguments.get("query"))
             return self.block_inventory(arguments.get("block"), query, arguments.get("cursor", 0))
         if tool_name == "vrcforge_invoke_loaded_read_tool":
             return self.invoke_activated_tool(arguments, write=False)

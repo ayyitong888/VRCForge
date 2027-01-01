@@ -261,13 +261,26 @@ def _source(tool):
 def search_tool_leaves(query, tools, selections, *, available_tool_names=None, source="", cursor=0):
     if type(cursor) is not int or cursor < 0 or not isinstance(source, str):
         return {"ok": False, "status": "failed", "error": "Use a nonnegative integer cursor and string source.", "matches": []}
+    records = [t for t in tools if t.block != "core" and "/" in t.block and (not source or _source(t) == source)]
+
+    def page(term):
+        return _search_page(term, records, selections, available_tool_names, source, cursor)
+
+    return {
+        "ok": True, "schema": "vrcforge.internal_tool_search.v1",
+        **({"status": "ok", "results": [page(term) for term in query]} if isinstance(query, list) else page(query)),
+        "fallbackCall": {"tools": []},
+        "policy": "Copy a loadCall once for the needed leaf bundle; reuse loaded definitions. Loading never authorizes execution or writes.",
+    }
+
+
+def _search_page(query, records, selections, available_tool_names, source, cursor):
     query, truncation = _bounded_query(query)
     # An explicit preview command asks for a read-only preview, even when the
     # operation being previewed is a write and has a different input schema.
     preview_command = re.match(r"preview(?:\s+|$)", query, re.IGNORECASE)
     topic_query = query[preview_command.end():] if preview_command else query
     tokens = _terms(topic_query)
-    records = [t for t in tools if t.block != "core" and "/" in t.block and (not source or _source(t) == source)]
     if preview_command:
         search_records = [tool for tool in records
                           if not tool.write and tool.runtime_name.startswith("vrcforge_preview_")]
@@ -408,14 +421,12 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None, s
     offset = cursor + len(page)
     more_matches = offset < len(ranked)
     return {
-        "ok": True, "schema": "vrcforge.internal_tool_search.v1", "query": query,
+        "query": query,
         **truncation,
         "status": "truncated" if more_matches else "ok" if results else "empty", "matches": results,
         "truncated": more_matches, "hasMore": more_matches,
         **({"nextCursor": offset, "nextCall": {"query": query, "tools": [], "cursor": offset,
             **({"source": source} if source else {})}} if more_matches else {}),
-        "fallbackCall": {"tools": []},
         **({"nextAction": "Load a match that fits. Only if none does, use nextCall for more candidates, or search again with one operation and one target (for example, inspect material)."} if more_matches else
            {"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if not results else {}),
-        "policy": "Copy a loadCall once for the needed leaf bundle; reuse loaded definitions. Loading never authorizes execution or writes.",
     }

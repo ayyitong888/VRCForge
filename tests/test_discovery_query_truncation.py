@@ -124,3 +124,57 @@ def test_truncation_does_not_admit_mixed_navigation_or_empty_queries(args):
     result = composition.INTERNAL_TOOL_BLOCKS.load(args)
     assert result["ok"] is False
     assert result["mutationStarted"] is False
+
+
+def test_independent_search_results_keep_order_and_page_each_query(tmp_path, monkeypatch):
+    import json
+    from tests.app_turn_fixture import bind_tool_blocks
+    from tests.test_native_runtime_gateway import finish, run, setup_gateway
+    from tests.test_runtime_planner_service import FakeCatalog
+
+    name = "vrcforge_load_internal_tool_block"
+    loader = PlannerTool("load_internal_tool_block", "Search.", "read", runtime_name=name,
+                         input_schema=planner_tool_input_schema(name), effect="session")
+    tools = (loader, *_tools(), *(PlannerTool(
+        f"inspect_meter_{i}", "Inspect meter.", "read", runtime_name=f"vrcforge_inspect_meter_{i}",
+        block="behavior/animator_clips_bindings", write=False,
+    ) for i in range(11)))
+    gateway, model, _ = setup_gateway(tmp_path, [])
+    gateway.register_tool(name, "When to use: search. When NOT to use: write.", "read/debug",
+                          composition.INTERNAL_TOOL_BLOCKS.load, effect="session")
+    gateway.turns._runtime_planner._catalog = FakeCatalog(
+        planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
+    bind_tool_blocks(monkeypatch, composition, gateway)
+    queries = ["inspect meter", "zzzzunmatched", QUERY, "inspect meter"]
+    args = {"queries": queries, "tools": [], "source": "native"}
+
+    def observation(request, call_id):
+        message = next(m for m in request["messages"] if m.get("tool_call_id") == call_id)
+        return json.loads(message["content"])["observations"][0]
+
+    def continue_last(request):
+        last = observation(request, "search")["toolSearch"]["results"][-1]
+        return call("tail", loader.name, last["nextCall"])
+
+    model.replies = iter([call("search", loader.name, args), continue_last, finish])
+    run(gateway, tmp_path)
+    receipt = observation(model.requests[1], "search")
+    first, empty, clipped, last = receipt["toolSearch"]["results"]
+    assert first == last and first["status"] == "truncated"
+    assert empty["status"] == "empty" and empty["matches"] == [] and not empty["hasMore"]
+    assert clipped["queryTruncated"] and clipped["matches"][0]["toolNames"] == ["unity_scan_materials"]
+    assert "companionScope" not in clipped["matches"][0]
+    assert last["nextCall"] == {"query": queries[-1], "source": "native", "cursor": 8, "tools": []}
+    tail = observation(model.requests[2], "tail")["toolSearch"]
+    assert len(tail["matches"][0]["toolNames"]) == 3 and not tail["hasMore"]
+    assert not gateway.runtime_sessions.internal_tool_selections("native-session")
+    assert "loadedToolDefinitions" not in receipt
+
+
+@pytest.mark.parametrize("extra", [
+    {"queries": []}, {"queries": ["  "]}, {"queries": "scan"}, {"query": "scan"},
+    {"cursor": 8}, {"tools": ["unity_scan_materials"]}, {"block": "appearance"}, {"allTools": True},
+])
+def test_multiple_searches_do_not_fall_through_to_navigation_or_loading(extra):
+    result = composition.INTERNAL_TOOL_BLOCKS.load({"tools": [], "queries": ["inspect material"], **extra})
+    assert not result["ok"] and not result["mutationStarted"]
