@@ -247,7 +247,9 @@ def test_delivery_after_selected_scope_cancellation_does_not_verify_unperformed_
             "completionClaim": {} if satisfied is None else {"satisfied": satisfied}}
     assessed = task.gate_terminal(plan)
     assert assessed["nextStep"] == "done"
-    assert assessed["task"]["status"] == ("incomplete" if satisfied is False else "completed")
+    expected = "unconfirmed" if satisfied is None else ("completed" if satisfied else "incomplete")
+    assert assessed["task"]["status"] == expected
+    assert assessed["task"]["actions"][-1]["status"] == "completed"
     common = dict(active_todo=[todo], native_binding=True, child_read_only=False, task_loop=task, visual_feedback=reviews)
     assert not native_incomplete_reply_reason(plan, assessed, **common)
     if satisfied is True:

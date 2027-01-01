@@ -67,13 +67,19 @@ def test_preflight_rejection_does_not_block_later_success_or_become_success_evid
     rejected = loop.record_action(kind="skill", tool=DESKTOP_TOOL, arguments=arguments, raw_result={}, outcome=outcome)
     action_id = rejected["actionId"]
     assert not loop.action_blocks_completion(action_id)
-    assert loop.gate_terminal({"nextStep": "done"})["task"]["status"] == "failed"
+    report = loop.gate_terminal({"nextStep": "done"})
+    assert report["task"]["status"] == "unconfirmed"
+    assert report["task"]["actions"][0]["outcome"]["status"] == "not_executed"
     assert loop.pending_obligations() == []
-    loop.record_action(kind="skill", tool="fixture_verified_alternative", arguments={}, raw_result={},
-                       outcome={"status": "ok", "summary": "Readback through the alternative route."})
+    alternative = loop.record_action(kind="skill", tool="fixture_verified_alternative", arguments={}, raw_result={},
+                                     outcome={"status": "ok", "summary": "Readback through the alternative route."})
     assert not loop.action_blocks_completion(action_id)
     assert action_id not in loop.completed_action_ids()
-    assert loop.gate_terminal({"nextStep": "done"})["task"]["status"] == "completed"
+    assert loop.gate_terminal({"nextStep": "done"})["task"]["status"] == "unconfirmed"
+    claim = {"satisfied": True, "evidenceActionIds": [alternative["actionId"]]}
+    settled = loop.gate_terminal({"nextStep": "done", "completionClaim": claim})
+    assert settled["task"]["status"] == "completed"
+    assert settled["task"]["evidenceActionIds"] == [alternative["actionId"]]
 
 
 def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch):

@@ -153,6 +153,27 @@ def unresolved_observation(action, requirements, matched):
     return False
 
 
+def resolve_citations(claim, actions, previous_receipts, confirmed):
+    """A citation may describe a failed probe. Only confirmed receipts support success."""
+    raw = claim.get("evidenceActionIds") or claim.get("evidence_action_ids")
+    if not isinstance(raw, list) or not raw:
+        return {}
+    ids = dict.fromkeys(value for value in raw if isinstance(value, str))
+    missing = frozenset(ids.keys() - actions.keys())
+    history = previous_receipts(missing) if missing and previous_receipts else {}
+    evidence, unresolved = [], []
+    for key in ids:
+        receipt = actions.get(key) or history.get(key)
+        if not receipt:
+            unresolved.append(key)
+        elif confirmed(receipt):
+            evidence.append(key)
+    result = {"evidenceActionIds": evidence}
+    if unresolved:
+        result["unresolvedEvidenceActionIds"] = unresolved
+    return result
+
+
 def record_partial_result(plan, claim, task):
     """The turn can deliver an honest partial result without completing the assignment."""
     blocker = ensure_dict(claim.get("blocker"))

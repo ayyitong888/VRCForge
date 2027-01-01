@@ -42,8 +42,6 @@ def terminal_turn_status(plan: Mapping[str, Any]) -> dict[str, Any]:
     hard_error = ensure_dict(plan.get("hardError"))
     error = hard_error if hard_error.get("code") in PROVIDER_HARD_ERROR_CODES else None
     status = _TURN_TERMINAL_STEP_MAP.get(next_step, "failed")
-    if next_step == "done" and classify_runtime_plan_outcome(plan)[0] == "failed":
-        status = "failed"
     return runtime_turn_status(status, error=error)
 
 
@@ -339,10 +337,9 @@ def apply_completion_gates(
     # Re-evaluate after all actions: later requirements can make an earlier
     # observation mandatory. Missing technical readback is reported at delivery.
     reported = task_loop.unconfirmed_actions()
-    claim = top_plan.get("completionClaim") or top_plan.get("completion_claim")
     blocking_completion_outcomes = [
         (action_id, outcome) for action_id, outcome in unresolved_completion_outcomes.items()
-        if action_id not in reported and task_loop.action_blocks_completion(action_id, claim)
+        if action_id not in reported and task_loop.action_blocks_completion(action_id)
     ]
     planner_failure = ensure_dict(top_plan.get("plannerFailure"))
     terminal_planner_failure = (
@@ -520,7 +517,10 @@ def settle_public_reply(
             menu_receipts.unverified_notice(task_loop.snapshot()["actions"]),
             parameter_budget.over_budget_notice(top_plan.get("steps"), top_plan["reply"]),
         ]
-        if reported := ensure_dict(top_plan.get("task")).get("unconfirmedActions"):
+        task = ensure_dict(top_plan.get("task"))
+        if unresolved := task.get("unresolvedEvidenceActionIds"):
+            notices.append(f"答复引用了 {len(unresolved)} 个未能在本会话和工程中核实的执行 ID，未将这些引用计入完成证据。")
+        if reported := task.get("unconfirmedActions"):
             notices.append(unconfirmed.notice(reported, top_plan["task"]["actions"]))
         for notice in notices:
             if notice:
@@ -644,7 +644,7 @@ class SettledTurn:
         )
         memory_evidence = []
         if (self.project_root and not child_read_only and run_status == "completed" and self.steps
-                and classify_runtime_plan_outcome(self.top_plan)[0] == "completed"
+                and classify_runtime_plan_outcome(self.top_plan)[0] in {"completed", "reported"}
                 and memory_access.preferences()["crossSessionEnabled"]):
             memory_evidence = project_memory_evidence(self.steps)
         memory_candidates = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in memory_evidence[-5:]]

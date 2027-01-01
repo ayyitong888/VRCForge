@@ -10,6 +10,30 @@ from backend.common.values import ensure_dict
 from context_compaction import handoff_text_payload
 
 
+def cited_actions(runs, session_id, project_root, action_ids):
+    """Resolve only named receipts. Never import another turn's objectives or pending work."""
+    if not session_id or not action_ids:
+        return {}
+
+    project = runs._normalized_project_path(project_root) if project_root else ""
+
+    def same_scope(event):
+        root = event.get("projectRoot")
+        return (isinstance(root, str) and event.get("chatTurnFields")
+                and (runs._normalized_project_path(root) if root else "") == project)
+
+    events = runs.read_events(session_id=session_id, limit=0, predicate=same_scope,
+                              contains=tuple(json.dumps(key, ensure_ascii=False) for key in action_ids))
+    found = {}
+    for event in events:
+        fields = ensure_dict(event["chatTurnFields"])
+        task = ensure_dict(ensure_dict(fields.get("plan")).get("task") or fields.get("task"))
+        for row in task.get("actions") or ():
+            if isinstance(row, dict) and row.get("actionId") in action_ids:
+                found[row["actionId"]] = row
+    return found
+
+
 def cancelled(record: dict[str, Any] | None) -> bool:
     if not record:
         return False

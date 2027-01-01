@@ -909,7 +909,7 @@ async def _atomic_to_thread(function: Callable[..., Any], /, *args: Any, **kwarg
 def completed_goal_result(response: dict[str, Any]) -> bool:
     """Use the live delivery decision rules before accepting a recovered result."""
     plan = response.get("plan")
-    return (classify_runtime_plan_outcome(plan)[0] == "completed"
+    return (classify_runtime_plan_outcome(plan)[0] in {"completed", "reported"}
             and not _find_approval_id(response) and not _find_question_id(response)
             and not _runtime_failure_outcome(response, settled=settled_action_keys(plan))[0])
 

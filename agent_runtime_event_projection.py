@@ -328,6 +328,8 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
             },
         },
     }
+    if isinstance(task := plan.get("task"), Mapping):
+        result["plan"]["task"] = {"taskId": _text(task.get("taskId"), 80), "status": _text(task.get("status"), 40)}
     # This is the owning ledger's terminal time, never a message timestamp or
     # projection/reconnect time. Waiting boundaries do not supply this field.
     for field in ("completedAt", "startedAt"):

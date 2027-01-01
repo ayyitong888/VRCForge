@@ -651,11 +651,12 @@ def rejected_write_proposal(outcome: Mapping[str, Any]) -> bool:
 
 
 def settled_action_keys(plan: Any) -> frozenset[tuple[str, str]]:
-    """Bind historical receipts to the completed task, never just a tool name."""
+    """Bind settled attempts to this delivered report, independently of goal success."""
     if not isinstance(plan, dict) or plan.get("nextStep") != "done":
         return frozenset()
     task = plan.get("task")
-    if not isinstance(task, dict) or task.get("status") != "completed" or not isinstance(task.get("actions"), list):
+    if (not isinstance(task, dict) or task.get("status") not in {"completed", "unconfirmed", "incomplete"}
+            or not isinstance(task.get("actions"), list)):
         return frozenset()
     verified = frozenset(
         ("verified_write", action["actionId"]) for action in task["actions"]
@@ -2726,8 +2727,8 @@ class AgentTaskLoop:
             status = "running"
         elif "failed" in statuses:
             status = "failed"
-        elif statuses == {"completed"} and self.completed_action_ids() and not self.has_unmet_requirements():
-            status = "completed"
+        elif statuses == {"completed"} and self.completed_action_ids():
+            status = "completed" if self._requirements and not self.has_unmet_requirements() else "unconfirmed"
         else:
             status = "planning"
         return {
@@ -2759,7 +2760,7 @@ class AgentTaskLoop:
             return action_id, action["outcome"]
         return None
 
-    def action_blocks_completion(self, action_id: str, claim=None) -> bool:
+    def action_blocks_completion(self, action_id: str) -> bool:
         """A failed observation is history unless it blocks an actual obligation."""
         action = self._actions.get(action_id)
         if action is None:
@@ -2780,23 +2781,21 @@ class AgentTaskLoop:
             if not shell_not_executed(outcome):
                 if not finished_shell_failure(outcome) or self._requires_execution_resolution(action):
                     return True
-                if not (self._requirements and not self.has_unmet_requirements()) and not self._later_evidence(action_id, claim):
+                if not (self._requirements and not self.has_unmet_requirements()) and not self._later_evidence(action_id):
                     return True
         elif action.get("kind") != "skill":
             return True
         return completion_feedback.unresolved_observation(action, self._requirements.values(), self._requirement_matched)
 
-    def _later_evidence(self, action_id, claim):
-        if not isinstance(claim, Mapping) or claim.get("satisfied") is not True:
-            return False
-        cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids")
-        if isinstance(cited, list):
-            for key, row in reversed(self._actions.items()):
-                if key == action_id:
-                    break
-                if (key in cited and not row["tool"].startswith("vrcforge_progress_")
-                        and self._action_completion_confirmed(row)):
-                    return True
+    def _later_evidence(self, action_id):
+        # A later observation can support a report even without a completion
+        # claim. Explicit requirements and execution uncertainty still decide
+        # whether the failed command itself needs resolution.
+        for key, row in reversed(self._actions.items()):
+            if key == action_id:
+                break
+            if not row["tool"].startswith("vrcforge_progress_") and self._action_completion_confirmed(row):
+                return True
         return False
 
     def _remember_pagination_receipt(self, action_id: str, raw_result: Any, outcome: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -2953,7 +2952,7 @@ class AgentTaskLoop:
     def unconfirmed_actions(self):
         return unconfirmed.unconfirmed_actions(self._actions.values(), self._restored_actions)
 
-    def gate_terminal(self, plan: Mapping[str, Any]) -> dict[str, Any]:
+    def gate_terminal(self, plan: Mapping[str, Any], *, previous_receipts=None) -> dict[str, Any]:
         gated = dict(plan)
         next_step = _status(gated.get("nextStep"))
         if next_step in _TERMINAL_BYPASS_STEPS:
@@ -2985,8 +2984,7 @@ class AgentTaskLoop:
                 continue
             if status == "failed" and running:
                 continue
-            claim = gated.get("completionClaim") or gated.get("completion_claim")
-            if status == "failed" and not self.action_blocks_completion(action["actionId"], claim):
+            if status == "failed" and not self.action_blocks_completion(action["actionId"]):
                 continue
             outcome = action.get("outcome")
             if status in {"pending", "partial", "unknown"}:
@@ -3049,15 +3047,23 @@ class AgentTaskLoop:
                     "reply": "", "summary": "", "publicMessages": [], "completionClaim": {"satisfied": False},
                     "completionGate": {"status": "pending", "reason": "child_result_missing", "child": missing}}
         gated["nextStep"] = "done"
-        only_failed_evidence = (
-            any(action.get("status") == "failed" for action in actions)
-            and not self.completed_action_ids()
+        # The reply ends the turn. A successful step alone says nothing about
+        # whether all the work the user requested has been performed.
+        claim = claim if isinstance(claim, Mapping) else {}
+        citations = completion_feedback.resolve_citations(
+            claim, self._actions, previous_receipts, self._action_completion_confirmed,
         )
-        if not only_failed_evidence and isinstance(claim, Mapping) and claim.get("satisfied") is False:
+        completed = self.completed_action_ids()
+        supported = citations.get("evidenceActionIds", completed)
+        if claim.get("satisfied") is False:
             completion_feedback.record_partial_result(gated, claim, self.snapshot("incomplete"))
-        elif only_failed_evidence or self.has_unmet_requirements():
+        elif self.has_unmet_requirements() or (not supported and any(
+                action["kind"] == "write" and action["status"] == "failed" for action in actions)):
             gated["task"] = self.snapshot("failed")
         else:
-            gated["task"] = self.snapshot("completed" if self._actions else "")
+            satisfied = claim.get("satisfied") is True or bool(self._requirements)
+            confirmed = satisfied and supported and not reported and not citations.get("unresolvedEvidenceActionIds")
+            gated["task"] = self.snapshot("completed" if confirmed else "unconfirmed")
+        gated["task"].update(citations)
         unconfirmed.attach_report(gated, reported)
         return gated

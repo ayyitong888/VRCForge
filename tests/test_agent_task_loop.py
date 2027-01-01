@@ -961,6 +961,10 @@ def test_llm_completion_requires_satisfied_and_valid_references() -> None:
     assert "taskCompletion" not in missing
     assert unknown["nextStep"] == "done"
     assert "taskCompletion" not in unknown
+    assert missing["task"]["status"] == unknown["task"]["status"] == "unconfirmed"
+    assert unknown["task"]["unresolvedEvidenceActionIds"] == ["action_not_executed"]
+    assert not unknown["task"]["evidenceActionIds"]
+    assert accepted["task"]["evidenceActionIds"] == [action["actionId"]]
     assert accepted["nextStep"] == "done"
     assert accepted["task"]["status"] == "completed"
     assert "taskCompletion" not in accepted
@@ -2277,10 +2281,12 @@ def test_report_of_rejected_preview_keeps_the_action_failed() -> None:
             "completionClaim": {"satisfied": False, "evidence_action_ids": [action["actionId"]]}}
     reported = loop.gate_terminal(plan)
     assert reported["nextStep"] == "done"
-    assert "taskCompletion" not in reported
+    assert reported["taskCompletion"]["status"] == "incomplete"
     assert reported["task"]["actions"][0]["status"] == "failed"
-    assert classify_runtime_plan_outcome(reported) == ("failed", "incomplete")
-    assert reported["task"]["status"] == "failed"
+    assert classify_runtime_plan_outcome(reported) == ("parked", "incomplete")
+    assert reported["task"]["status"] == "incomplete"
+    assert not reported["task"]["evidenceActionIds"]
+    assert "unresolvedEvidenceActionIds" not in reported["task"]
     reported_preview_plan = {
         **reported,
         "completionGate": {"status": "reported", "reason": "preview_rejection_reported", "actionId": action["actionId"]},
@@ -2306,8 +2312,11 @@ def test_observation_failure_without_requirement_is_history_across_all_gates():
                        raw_result={"ok": True}, outcome={"status": "ok"})
     assert not loop.action_blocks_completion(failed["actionId"])
     assert not loop.pending_obligations()
-    assert loop.snapshot()["status"] == "completed"
-    assert loop.gate_terminal({"nextStep": "done"})["task"]["status"] == "completed"
+    assert loop.snapshot()["status"] == "unconfirmed"
+    report = loop.gate_terminal({"nextStep": "done", "reply": "The inspection results."})
+    assert report["nextStep"] == "done" and report["task"]["status"] == "unconfirmed"
+    assert not report.get("completionGate")
+    assert [a["status"] for a in report["task"]["actions"]] == ["failed", "completed"]
     loop.require_action(kind="skill", tool="inspect", arguments={"path": "missing"})
     assert loop.action_blocks_completion(failed["actionId"])
     assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
@@ -2340,6 +2349,10 @@ def test_optional_shell_failure_stays_in_history_without_blocking_a_supported_cl
         kind="skill", tool="vrcforge_read_text_file", arguments={"path": "file"},
         raw_result={"text": "contents"}, outcome={"status": "ok"},
     )
+    report = optional.gate_terminal({"nextStep": "done", "reply": "Read via the alternative."})
+    assert report["nextStep"] == "done" and report["task"]["status"] == "unconfirmed"
+    assert not optional.pending_obligations() and not report.get("completionGate")
+    assert report["task"]["actions"][0]["status"] == "failed"
     cited.append(read["actionId"])
     assert optional.gate_terminal(claim)["task"]["status"] == "completed"
 

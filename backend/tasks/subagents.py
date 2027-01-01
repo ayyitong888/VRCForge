@@ -307,7 +307,7 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
     # reads. A failed probe in the immutable step log cannot undo that decision.
     settled = (plan.get("task") or {}).get("actions") or []
     settled_worker = execution_worker and settled and (
-        (plan.get("task") or {}).get("status") == "completed"
+        (plan.get("task") or {}).get("status") in {"completed", "unconfirmed"}
         or all(action.get("status") in {"completed", "superseded"} for action in settled)
     )
     claim = plan.get("completionClaim") or plan.get("completion_claim")
@@ -329,6 +329,8 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
                 "sourceIncomplete": True,
                 "reason": "completion_claim_unsatisfied",
             }
+        elif (plan.get("task") or {}).get("status") == "unconfirmed":
+            result["evidenceCoverage"] = {"taskStatus": "unconfirmed"}
         return result
 
     error = str(issue_description(notice) or notice.get("message") or gate.get("why") or failure.get("error")

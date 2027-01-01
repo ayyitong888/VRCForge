@@ -81,6 +81,7 @@ from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_progress_evidence import accepted_receipt, visual_receipt_id
 from backend.agent import todo_gate_hooks
 from backend.sessions.queue import cross_session_wake_chain
+from backend.sessions.turn_history import cited_actions
 from agent_runtime_event_projection import is_sub_agent_wait
 from agent_runtime_skill_executor import checkpoint_restore_absence_paths
 from backend.agent.shell_receipts import is_shell_process_observation
@@ -619,9 +620,13 @@ def run_turn_body(
     has_history = bool(replacement or history or native_turn.has_prior_context or prior_task or pending_task or visual_feedback)
     separate_followup = separate_input and has_history
 
+    @cache
+    def previous_receipts(action_ids):
+        return cited_actions(self._runtime_run_ledger, session_id, project_root, action_ids)
+
     def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
         task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes)
-        return task_loop.gate_terminal(plan)
+        return task_loop.gate_terminal(plan, previous_receipts=previous_receipts)
 
     native_incomplete_reply_continuations = 0
     native_incomplete_reply_limit = 2

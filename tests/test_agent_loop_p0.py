@@ -374,14 +374,14 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["plan"]["nextStep"], "done")
         self.assertFalse(result["plan"].get("continueLoop"))
         self.assertIs(result["plan"]["completionClaim"]["satisfied"], False)
-        self.assertEqual(result["task"]["status"], "failed")
-        self.assertEqual(result["turnStatus"]["status"], "failed")
+        self.assertEqual(result["task"]["status"], "incomplete")
+        self.assertEqual(result["turnStatus"]["status"], "completed")
         self.assertEqual(result["task"]["requirements"], [])
         self.assertTrue(all(step["status"] == "failed" for step in result["task"]["actions"]))
-        self.assertNotIn("taskCompletion", result["plan"])
+        self.assertEqual(result["plan"]["taskCompletion"]["status"], "incomplete")
         completed = [event for event in self.gateway.runtime_runs.read_events()
                      if event.get("event") == "runtime_turn_completed"]
-        self.assertEqual(completed[-1]["status"], "failed")
+        self.assertEqual(completed[-1]["status"], "completed")
 
     def test_cross_block_tool_selection_recovers_to_read_success(self) -> None:
         """A wrong leaf with an exact name needs no second load."""
@@ -2669,7 +2669,8 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(len(prompts), 2, result)
         self.assertEqual(result["plan"]["reply"], "ACCEPTED_FINAL")
-        self.assertEqual(result["task"]["status"], "completed")
+        self.assertEqual(result["turnStatus"]["status"], "completed")
+        self.assertEqual(result["task"]["status"], "unconfirmed")
         self.assertEqual(result["steps"][0]["actionId"], result["task"]["actions"][0]["actionId"])
         self.assertEqual(result["steps"][0]["outcome"]["status"], "ok")
         assistant_events = [item for item in result["timeline"] if item.get("kind") == "assistant"]
@@ -2880,7 +2881,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         assert result["plan"]["completionGate"]["reason"] == "question_pending"
         assert result["plan"]["nextStep"] == "needs_user_action"
 
-    def test_honest_incomplete_explanation_is_a_visible_failed_final(self) -> None:
+    def test_honest_incomplete_explanation_is_delivered_as_incomplete(self) -> None:
         gateway = self.gateway
         project = self._unity_project()
         reply = "衣柜未完成：左肩仍有穿模，当前没有可用的网格修改工具。"
@@ -2904,12 +2905,14 @@ class AgentLoopP0Tests(unittest.TestCase):
         assert result["plan"]["nextStep"] == "done"
         assert result["plan"]["reply"] == reply
         assert "completionGate" not in result["plan"]
-        assert "taskCompletion" not in result["plan"]
+        assert result["plan"]["taskCompletion"] == {"taskId": result["task"]["taskId"], "status": "incomplete"}
+        assert result["task"]["status"] == "incomplete"
+        assert result["turnStatus"]["status"] == "completed"
         finals = [event["payload"] for event in result["timeline"]
                   if event.get("kind") == "assistant" and event.get("payload", {}).get("phase") == "final_answer"]
         assert any(event.get("summary") == reply for event in finals)
 
-    def test_public_honest_incomplete_final_is_failed_and_not_duplicated(self) -> None:
+    def test_public_honest_incomplete_final_is_delivered_once(self) -> None:
         gateway = self.gateway
         project = self._unity_project()
         reply = "衣柜未完成：左肩仍有穿模，当前没有可用的网格修改工具。"
@@ -2940,7 +2943,9 @@ class AgentLoopP0Tests(unittest.TestCase):
         assert any(event.get("summary") == reply for event in finals)
         assert len([event for event in finals if event.get("summary") == reply]) == 1
         assert any(event.get("payload", {}).get("status") == "progress" for event in result["timeline"] if event.get("payload", {}).get("messageId") == "progress-1")
-        assert "taskCompletion" not in result["plan"]
+        assert result["plan"]["taskCompletion"] == {"taskId": result["task"]["taskId"], "status": "incomplete"}
+        assert result["task"]["status"] == "incomplete"
+        assert result["turnStatus"]["status"] == "completed"
 
     def test_project_completion_claim_correction_still_fails_closed(self) -> None:
         gateway = self.gateway
@@ -3530,12 +3535,12 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(payload["plan"]["nextStep"], "done")
         self.assertEqual(payload["plan"]["reply"], "完成了。")
         self.assertNotIn("taskCompletion", payload["plan"])
-        self.assertEqual(payload["plan"]["task"]["status"], "failed")
-        self.assertEqual(payload["turnStatus"]["status"], "failed")
+        self.assertEqual(payload["plan"]["task"]["status"], "unconfirmed")
+        self.assertEqual(payload["turnStatus"]["status"], "completed")
         self.assertEqual(payload["steps"][0]["status"], "failed")
         persisted, completed = self._material_scan_turn(payload)
         self.assertEqual(persisted["steps"][0]["outcome"]["status"], "failed")
-        self.assertEqual(completed["status"], "failed")
+        self.assertEqual(completed["status"], "completed")
         task = persisted["plan"]["task"]
         self.assertEqual(task["requirements"], [])
         [scan] = task["actions"]
@@ -3620,17 +3625,30 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         return persisted, completed
 
+    def _bind_first_requirement(self, requirement):
+        # A new app message does not inherit a previous task's checklist.
+        # Exercise the requirement on the actual plan which dispatches this scan.
+        planner = self.gateway.turns.runtime_planner
+        original = planner.plan_agent_turn
+
+        def plan(*args, **kwargs):
+            nonlocal requirement
+            result = original(*args, **kwargs)
+            if requirement:
+                self.assertEqual(result["skillTool"], requirement["tool"])
+                result["completionRequirement"] = requirement
+                requirement = None
+            return result
+
+        return patch.object(planner, "plan_agent_turn", side_effect=plan)
+
     def _check_material_scan_then_health(self, *, required: bool) -> None:
         self._use_deepseek_plan_config()
         gateway = self.gateway
         session_id = "required-scan" if required else "exploratory-scan"
         project = str(self._unity_project())
-        task = AgentTaskLoop("完成这个复杂检查", session_id=session_id, project_root=project)
-        if required:
-            requirement = task.require_action(kind="skill", tool="vrcforge_scan_materials", arguments={})
-            gateway.runtime_sessions.set_pending_obligations(
-                session_id, task.pending_obligations(), project_root=project, task_id=task.task_id,
-            )
+        scan_args = {}
+        requirement = {"kind": "skill", "tool": "vrcforge_scan_materials", "arguments": scan_args} if required else None
         gateway.runtime_sessions.load_internal_tool_block(
             session_id, "appearance/materials_shaders"
         )
@@ -3682,7 +3700,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 },
             }
 
-        with patch(
+        with self._bind_first_requirement(requirement), patch(
             "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=lambda *_args, **_kwargs: next(llm_results),
         ):
@@ -3728,7 +3746,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertNotEqual(health["actionId"], scan["actionId"])
         pending = gateway.runtime_sessions.pending_task(session_id, project)
         if required:
-            self.assertEqual(scan["actionId"], requirement["actionId"])
+            self.assertEqual(scan["actionId"], canonical_action_id("skill", "vrcforge_scan_materials", scan_args))
             self.assertEqual(recorded["requirements"][0]["actionId"], scan["actionId"])
             self.assertEqual(pending["obligations"][0]["actionId"], scan["actionId"])
             self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
@@ -3739,7 +3757,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             self.assertEqual(recorded["requirements"], [])
             self.assertFalse(pending)
             self.assertEqual(payload["plan"]["nextStep"], "done")
-            self.assertEqual(payload["plan"]["task"]["status"], "completed")
+            self.assertEqual(payload["plan"]["task"]["status"], "unconfirmed")
             self.assertEqual(completed["status"], "completed")
 
     def test_retrying_one_failed_action_cannot_erase_another_unresolved_failure(self) -> None:
@@ -3747,18 +3765,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         gateway = self.gateway
         session_id = "multiple-failure-session"
         project = str(self._unity_project())
-        task = AgentTaskLoop("完成多项检查", session_id=session_id, project_root=project)
-        requirement = task.require_action(
-            kind="skill",
-            tool="vrcforge_scan_materials",
-            arguments={"avatarPath": "A"},
-        )
-        gateway.runtime_sessions.set_pending_obligations(
-            session_id,
-            task.pending_obligations(),
-            project_root=project,
-            task_id=task.task_id,
-        )
+        scan_args = {"avatarPath": "A"}
+        requirement = {"kind": "skill", "tool": "vrcforge_scan_materials", "arguments": scan_args}
         gateway.runtime_sessions.load_internal_tool_block(session_id, "appearance/materials_shaders")
         gateway.runtime_sessions.load_internal_tool_block(session_id, "diagnostics_build/compile_logs")
         llm_results = iter(
@@ -3808,7 +3816,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 },
             }
 
-        with patch(
+        with self._bind_first_requirement(requirement), patch(
             "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=lambda *_args, **_kwargs: next(llm_results),
         ):
@@ -3843,7 +3851,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         actions = persisted["plan"]["task"]["actions"]
         scan = next(item for item in actions if item["tool"] == "vrcforge_scan_materials")
         health = next(item for item in actions if item["tool"] == "vrcforge_health")
-        self.assertEqual(scan["actionId"], requirement["actionId"])
+        self.assertEqual(scan["actionId"], canonical_action_id("skill", "vrcforge_scan_materials", scan_args))
         self.assertEqual(scan["status"], "failed")
         self.assertEqual(health["status"], "completed")
 

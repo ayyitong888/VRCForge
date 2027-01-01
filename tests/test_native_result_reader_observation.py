@@ -60,7 +60,9 @@ def test_failed_optional_result_page_does_not_poison_later_evidence(tmp_path):
     assert "Outfit0" in json.dumps(readers[1]["result"])
     assert result["plan"]["reply"].startswith("Read the first page; more results remain.")
     assert result["plan"]["nextStep"] == "done"
-    assert result["plan"]["task"]["status"] == "completed"
+    assert result["plan"]["task"]["status"] == "unconfirmed"
+    assert result["turnStatus"]["status"] == "completed"
+    assert not result["task"]["requirements"] and not result["plan"].get("completionGate")
     assert len(model.requests) == 4
 
 

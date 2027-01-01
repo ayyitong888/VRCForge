@@ -673,7 +673,7 @@ class AgentRuntimeRunLedger:
                 return {}
 
     def read_events(
-        self, *, limit: int = 400, contains: str | None = None,
+        self, *, limit: int = 400, contains: str | tuple[str, ...] | None = None,
         start_times: dict[tuple[str, str], str] | None = None,
         predicate: Callable[[dict[str, Any]], bool] | None = None,
         session_id: str = "", client_turn_id: str = "",
@@ -705,7 +705,7 @@ class AgentRuntimeRunLedger:
                                 and started.get("sessionId") and started.get("turnId") and started.get("createdAt")):
                             key = (str(started["sessionId"]), str(started["turnId"]))
                             start_times[key] = str(started["createdAt"])
-                    if contains is not None and contains not in line:
+                    if contains and not any(key in line for key in ((contains,) if isinstance(contains, str) else contains)):
                         continue
                     if predicate is not None:
                         try:
@@ -1974,7 +1974,7 @@ class AgentRuntimeRunLedger:
             return "blocked"
         if approval_id and not statuses & {"applied", "executed", "completed", "success", "done", "rolled_back"}:
             return "blocked"
-        if plan_outcome == "failed":
+        if plan_outcome == "failed" and top_plan.get("nextStep") != "done":
             return "failed"
         if reported_preview or plan_label == "incomplete":
             return "completed"

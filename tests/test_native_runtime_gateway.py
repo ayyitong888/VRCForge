@@ -965,7 +965,9 @@ def test_native_control_recovery_does_not_clear_real_tool_failure(tmp_path):
                           "plan/preview", lambda args: invoked.append(args) or {"ok": False, "error": "fixture-read-failed"}, write=False)
     result = run(gateway, tmp_path)
     assert len(invoked) == 1
-    assert result["task"]["status"] == "failed"
+    assert result["task"]["status"] == "unconfirmed"
+    assert result["turnStatus"]["status"] == "completed"
+    assert not result["plan"].get("taskCompletion") and not result["plan"].get("completionGate")
     assert result["plan"].get("completionClaim", {}).get("satisfied") is not True
     failed_read = next(action for action in result["plan"]["task"]["actions"]
                        if action["tool"] == "vrcforge_read_text_file")
@@ -1006,7 +1008,9 @@ def test_native_gateway_failure_reaches_model_without_success_claim(tmp_path):
     assert "fixture-read-failed" in budgeted_request_history(model.requests[1])[-1]["content"]
     assert result["plan"]["reply"] == "Read failed"
     assert result["plan"]["nextStep"] == "done"
-    assert result["task"]["status"] == "failed"
+    assert result["task"]["status"] == "unconfirmed"
+    assert result["turnStatus"]["status"] == "completed"
+    assert not result["plan"].get("taskCompletion") and not result["plan"].get("completionGate")
     failed_read, = [action for action in result["task"]["actions"] if action["tool"] == "vrcforge_read_text_file"]
     assert failed_read["status"] == failed_read["outcome"]["status"] == "failed"
     assert result["plan"].get("completionClaim", {}).get("satisfied") is not True
@@ -1094,10 +1098,11 @@ def test_native_read_only_missing_result_closes_in_background(tmp_path):
     assert plan["nextStep"] == "done"
     assert "taskCompletion" not in plan
     assert plan["task"]["actions"][-1]["status"] == "failed"
-    assert classify_runtime_plan_outcome(plan) == ("failed", "incomplete")
+    assert classify_runtime_plan_outcome(plan) == ("reported", "unconfirmed")
+    assert turn["turnStatus"]["status"] == "completed"
     reported = settled_action_keys(plan)
-    assert reported == frozenset()
-    assert _runtime_failure_outcome(turn, settled=reported) == ("failed", "runtime_failed")
+    assert reported == {("skill", plan["task"]["actions"][-1]["actionId"])}
+    assert not _runtime_failure_outcome(turn, settled=reported)[0]
     assert _runtime_failure_outcome({**turn, "write": {"status": "failed"}}, settled=reported)[0] == "failed"
 
 
@@ -1213,7 +1218,18 @@ def test_native_plain_final_stops_without_reasking_completion_and_keeps_reply(tm
     assert plan["reply"] == reply
     assert plan["summary"] == reply
     assert plan["nextStep"] == "done"
-    assert plan["task"]["status"] == "completed"
+    assert plan["task"]["status"] == "unconfirmed"
+    assert plan["task"]["actions"][0]["status"] == "completed"
+    from agent_runtime_event_projection import project_runtime_turn_event
+    from background_goal_runtime import classify_runtime_plan_outcome
+    from background_goal_delivery import completed_goal_result
+    saved = gateway.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
+    event = project_runtime_turn_event({**result, "continuationSource": "foreground_completed"})
+    for view in (result, saved, event):
+        assert classify_runtime_plan_outcome(view["plan"]) == ("reported", "unconfirmed")
+        assert [v["text"] for v in view["plan"]["publicMessages"] if v["phase"] == "final_answer"] == [reply]
+    assert result["turnStatus"]["status"] == "completed"
+    assert completed_goal_result(saved)  # Recovery can deliver it without re-running the work.
     # Natural finals carry no claim and mint no verified completion receipt.
     assert plan["completionClaim"] == {}
     assert "taskCompletion" not in plan
@@ -1514,16 +1530,7 @@ def test_native_queued_call_rechecks_revoked_tool_before_dispatch(tmp_path):
     assert result["plan"]["nextStep"] == "done"
 
 
-class ModelCompletionCitationNotReconciled(AssertionError):
-    pass
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=ModelCompletionCitationNotReconciled,
-    reason="Use the task actions and read receipt for evidence when a reply cites an absent action ID.",
-)
-def test_native_gateway_completion_rejection_is_returned_to_same_call(tmp_path):
+def test_native_gateway_retains_answer_but_does_not_certify_an_absent_action(tmp_path):
     gateway, model, invoked = setup_gateway(tmp_path, [call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}),
         call("unbound", "vrcforge_runtime_action", {"action": "reply", "reply": "Incorrect success",
               "completion_claim": {"satisfied": True, "evidence_action_ids": ["not-executed"]}}), finish])
@@ -1532,14 +1539,49 @@ def test_native_gateway_completion_rejection_is_returned_to_same_call(tmp_path):
     read, = [action for action in result["task"]["actions"] if action["tool"] == "vrcforge_read_text_file"]
     assert read["status"] == "completed"
     assert read["outcome"]["status"] == "ok"
-    if len(model.requests) == 2 and result["plan"].get("completionClaim") == {
-        "satisfied": True, "evidence_action_ids": ["not-executed"],
-    }:
-        assert read["actionId"] != "not-executed"
-        raise ModelCompletionCitationNotReconciled("The model citation does not appear in the task ledger.")
-    assert budgeted_request_history(model.requests[2])[-1]["tool_call_id"] == "unbound"
-    assert "requiredEvidenceActionIds" in budgeted_request_history(model.requests[2])[-1]["content"]
-    assert result["plan"]["nextStep"] == "done"
+    assert len(model.requests) == 2
+    plan = result["plan"]
+    assert plan["reply"] == "Incorrect success" and plan["nextStep"] == "done"
+    assert plan["completionClaim"] == {"satisfied": True, "evidence_action_ids": ["not-executed"]}
+    assert read["actionId"] != "not-executed"
+    assert result["task"]["status"] == "unconfirmed"
+    assert result["task"]["unresolvedEvidenceActionIds"] == ["not-executed"]
+    assert not result["task"]["evidenceActionIds"]
+    assert result["turnStatus"]["status"] == "completed"
+    saved = gateway.runtime_runs.read_chat_turn("native-session", "native-turn", result["turnId"])
+    for view in (result, saved):
+        assert view["plan"]["task"]["status"] == "unconfirmed"
+        assert view["plan"]["task"]["unresolvedEvidenceActionIds"] == ["not-executed"]
+        assert [m["text"] for m in view["plan"]["publicMessages"]] == ["Incorrect success"]
+        notices = [e["payload"] for e in view["timeline"] if e.get("payload", {}).get("status") == "notice"]
+        assert len(notices) == 1 and notices[0]["authorRole"] == "runtime"
+    assert not gateway.runtime_sessions.pending_task("native-session", str(tmp_path))
+    assert not plan.get("completionGate") and not plan.get("taskCompletion")
+
+
+def test_native_gateway_resolves_prior_actions_in_their_own_session_and_project(tmp_path):
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}), finish,
+    ])
+    first = run(gateway, tmp_path)
+    action_id = first["task"]["actions"][0]["actionId"]
+    other = tmp_path / "other"
+    other.mkdir()
+    for turn, params, expected in (
+        ("same", {}, "completed"),
+        ("foreign", {"sessionId": "different-session"}, "unconfirmed"),
+        ("other-project", {"projectRoot": str(other)}, "unconfirmed"),
+    ):
+        model.replies = iter([call(turn, "vrcforge_runtime_action", {
+            "action": "reply", "reply": "The previous receipt.", "completion_claim": {
+                "satisfied": True, "evidence_action_ids": [action_id]},
+        })])
+        result = run(gateway, tmp_path, message="Report the previous read.", clientTurnId=turn, **params)
+        assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == "The previous receipt."
+        assert result["task"]["status"] == expected
+        assert result["task"].get("unresolvedEvidenceActionIds", []) == ([] if expected == "completed" else [action_id])
+        assert not result["task"]["actions"]
+    assert len(invoked) == 1 and len(model.requests) == 5
 
 
 def test_native_observation_passes_data_through_and_export_layer_scrubs(tmp_path):

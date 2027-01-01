@@ -101,6 +101,26 @@ def test_receipt_contains_the_cited_evidence_only() -> None:
     assert gated["task"]["status"] == "completed"
 
 
+def test_mixed_references_never_substitute_an_unrelated_success():
+    loop = AgentTaskLoop("Inspect the available inputs")
+    read = _record_read(loop)
+    probe = loop.record_action(kind="skill", tool="inspect", arguments={"path": "unknown"},
+                               raw_result={"ok": False}, outcome={"status": "failed"})["actionId"]
+    for refs, expected, resolved in (
+        ([read, "absent", read], "unconfirmed", [read]),
+        ([probe], "unconfirmed", []),
+        ([read, probe], "completed", [read]),
+    ):
+        claim = {"satisfied": True, "evidenceActionIds": refs}
+        final = loop.gate_terminal(_plan(claim))
+        assert final["nextStep"] == "done" and final["completionClaim"] == claim
+        assert "completionGate" not in final and "taskCompletion" not in final
+        assert final["task"]["status"] == expected
+        assert final["task"]["evidenceActionIds"] == resolved
+        assert final["task"].get("unresolvedEvidenceActionIds", []) == [v for v in refs if v == "absent"]
+        assert not loop.pending_obligations()
+
+
 def test_natural_final_after_reads_completes_without_receipt() -> None:
     """Prose mints no receipt: reads ran, the model replies with text only."""
     loop = AgentTaskLoop("inspect the project")

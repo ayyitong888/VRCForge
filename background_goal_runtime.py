@@ -181,11 +181,14 @@ def classify_runtime_plan_outcome(plan: Any) -> tuple[str, str]:
         if isinstance(gate, dict) and gate.get("reason") == "preview_rejection_reported":
             return "parked", "preview_rejection_reported"
         claim = plan.get("completionClaim") or plan.get("completion_claim")
-        task = plan.get("task")
-        if isinstance(task, dict) and task.get("status") == "failed":
+        task = plan.get("task") or plan.get("taskCompletion")
+        status = task.get("status") if isinstance(task, dict) else None
+        if status == "failed":
             return "failed", "incomplete"
-        if isinstance(claim, dict) and claim.get("satisfied") is False:
+        if status in {"incomplete", "blocked"} or (isinstance(claim, dict) and claim.get("satisfied") is False):
             return "parked", "incomplete"
+        if status == "unconfirmed":
+            return "reported", "unconfirmed"
         return "completed", "done"
     return "", ""
 

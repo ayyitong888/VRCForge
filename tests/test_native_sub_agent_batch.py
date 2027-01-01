@@ -274,7 +274,12 @@ def test_orchestrator_waits_for_both_supervised_workers(tmp_path, monkeypatch, d
             assert first["actionId"] != second["actionId"]
             assert "second finding" not in json.dumps(first)
             assert "first finding" not in json.dumps(second)
-            assert "taskCompletion" not in delivered[0]["plan"]
+            report = delivered[0]["plan"]
+            assert report["nextStep"] == "done" and report["completionClaim"]["satisfied"] is False
+            assert report["task"]["status"] == "incomplete"
+            assert report["taskCompletion"] == {"taskId": report["task"]["taskId"], "status": "incomplete"}
+            by_id = {a["actionId"]: a["status"] for a in report["task"]["actions"]}
+            assert by_id == {first["actionId"]: "failed", second["actionId"]: "completed"}
         plan = delivered[0]["plan"]
         if requires_handoff:
             assert plan["nextStep"] == "needs_user_action"
