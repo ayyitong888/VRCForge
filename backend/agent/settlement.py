@@ -643,6 +643,7 @@ class SettledTurn:
         )
         memory_evidence = []
         if (self.project_root and not child_read_only and run_status == "completed" and self.steps
+                and classify_runtime_plan_outcome(self.top_plan)[0] == "completed"
                 and memory_access.preferences()["crossSessionEnabled"]):
             memory_evidence = project_memory_evidence(self.steps)
         memory_candidates = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in memory_evidence[-5:]]

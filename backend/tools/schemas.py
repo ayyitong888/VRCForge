@@ -94,6 +94,33 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
 }
 
 
+def completion_claim_schema() -> dict[str, object]:
+    """Native runtime action fields for a delivery, partial result or explicit blocker."""
+    return {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "satisfied": {"type": "boolean"},
+            "blocker": {
+                "type": "object", "additionalProperties": False,
+                "description": ("With satisfied=false, report a real obstacle preventing further authorized work. "
+                                "Explain it in the reply as well."),
+                "required": ["reason", "remaining", "assistance"],
+                "properties": {
+                    "reason": {"type": "string", "minLength": 1, "description": "Observed obstacle."},
+                    "remaining": {"type": "string", "minLength": 1, "description": "Work or checks still outstanding."},
+                    "assistance": {"type": "string", "minLength": 1, "description": "What would let work resume."},
+                },
+            },
+            "evidence_action_ids": {
+                "type": "array", "items": {"type": "string"},
+                "description": ("Cite the completed actionIds that establish the requested outcomes. "
+                                "For reporting an expected read-only preview rejection, use satisfied=false and cite "
+                                "only its actionId. The host verifies outstanding requirements."),
+            },
+        },
+    }
+
+
 def planner_tool_input_contract(name: str) -> tuple[str, ...]:
     return _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS.get(str(name or "").strip(), ())
 

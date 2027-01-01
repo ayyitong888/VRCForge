@@ -28,6 +28,8 @@ def _outcome(payload):
         if row.get("kind") == "runtime_completion_feedback":
             # This is historical attribution. Never replay the host's old next-action instruction.
             guidance = ensure_dict(row.get("next"))
+            if guidance.get("replyPhase") == "commentary":
+                return {"status": "accepted_by_host", "phase": "commentary", "reason": row.get("why")}
             return {"status": "withheld", "reason": row.get("why"),
                     **{key: guidance[key] for key in ("outstandingChecks", "issues") if guidance.get(key)},
                     **({"stopReason": gate["reason"]} if gate.get("reason") else {})}

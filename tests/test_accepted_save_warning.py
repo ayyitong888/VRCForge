@@ -59,5 +59,5 @@ def test_completed_visual_review_does_not_discharge_a_partial_save(satisfied):
 def test_reported_warning_cannot_turn_an_incomplete_claim_into_a_completed_goal():
     plan = {"nextStep": "done", "task": {"status": "completed"}, "completionClaim": {"satisfied": False},
             "completionGate": {"status": "reported", "reason": "accepted_with_save_warning"}}
-    assert classify_runtime_plan_outcome(plan) == ("failed", "incomplete")
-    assert settlement.terminal_turn_status(plan)["status"] == "failed"
+    assert classify_runtime_plan_outcome(plan) == ("parked", "incomplete")
+    assert settlement.terminal_turn_status(plan)["status"] == "completed"

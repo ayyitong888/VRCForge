@@ -64,7 +64,18 @@ class ReplyDecision:
             )
         return poll_target
 
-    def publish(self, model_messages, publish_model_messages, turn_id, iterations):
+    def publish(self, model_messages, publish_model_messages, turn_id, iterations, *, continuing=False):
+        claim = ensure_dict(self.plan.get("completionClaim") or self.plan.get("completion_claim"))
+        progress = self.final_candidate and continuing and claim.get("satisfied") is not True
+        if progress:
+            # The work continues. Keep this message public, without treating it as a verified final.
+            updates = {}
+            runtime_events.remember_model_messages(
+                updates, self.plan, turn_id=turn_id, iteration=iterations, from_planner=True,
+            )
+            for message_id, item in updates.items():
+                model_messages[message_id] = {**item, "phase": "commentary"}
+            progress = bool(updates)
         failed_final = (
             (ensure_dict(self.plan.get("completionClaim")).get("satisfied") is False
              and self.completion_gate.get("status") == "failed")
@@ -85,6 +96,7 @@ class ReplyDecision:
                 (item for item in model_messages.values() if item.get("phase") == "commentary"),
                 final_status="progress",
             )
+        return progress
 
 
 def owned_poll_state(payload, poll_arguments, shell_poll, job_poll_state):

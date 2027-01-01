@@ -1455,8 +1455,9 @@ def run_turn_body(
                     continue
                 last_plan = assess_task_terminal(plan)
                 break
-            decision.publish(
+            progress_published = decision.publish(
                 model_messages, turn_progress.publish_model_messages, turn_id, iterations,
+                continuing=bool(incomplete_reply_reason) and not delegated_wait,
             )
 
             planning_selected_write = action_preparation.selects_write(
@@ -1494,7 +1495,7 @@ def run_turn_body(
                 exhausted_incomplete = native_incomplete_reply_continuations > native_incomplete_reply_limit
                 pause_plan = action_preparation.record_incomplete_reply(
                     plan, loop_state, incomplete_reply_reason, guidance,
-                    exhausted_incomplete, planner_observe, task_loop,
+                    exhausted_incomplete, planner_observe, task_loop, progress_published=progress_published,
                 )
                 if pause_plan:
                     last_plan = pause_plan

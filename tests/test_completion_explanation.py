@@ -9,15 +9,15 @@ def test_honest_incomplete_reply_survives_missing_requirements_and_is_not_human_
     reply = "衣柜尚未完成：缺少处理网格的工具，左肩穿模仍未验证。"
     plan = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": reply, "completionClaim": {"satisfied": False}})
     assert plan["reply"] == reply
-    assert plan["task"]["status"] == "failed"
+    assert plan["task"]["status"] == "incomplete"
     assert plan["completionClaim"]["satisfied"] is False
     assert plan["task"]["requirements"] == [requirement]
     assert plan["task"]["actions"] == []
-    assert classify_runtime_plan_outcome(plan)[0] == "failed"
+    assert classify_runtime_plan_outcome(plan) == ("parked", "incomplete")
     from backend.agent.settlement import terminal_turn_status
-    assert terminal_turn_status(plan)["status"] == "failed"
-    assert AgentRuntimeRunLedger.turn_run_status(top_plan=plan, shell_payload=None, skill_payload=None, write_payload=None, approval_id="") == "failed"
-    assert "taskCompletion" not in plan
+    assert terminal_turn_status(plan)["status"] == "completed"
+    assert AgentRuntimeRunLedger.turn_run_status(top_plan=plan, shell_payload=None, skill_payload=None, write_payload=None, approval_id="") == "completed"
+    assert plan["taskCompletion"] == {"status": "incomplete", "taskId": plan["task"]["taskId"]}
 
 
 def test_honest_incomplete_reply_survives_unbound_claim():
@@ -26,7 +26,7 @@ def test_honest_incomplete_reply_survives_unbound_claim():
     reply = "检查完成，但衣服仍未修好。"
     plan = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": reply, "completionClaim": {"satisfied": False}})
     assert plan["reply"] == reply
-    assert plan["task"]["status"] == "failed"
+    assert plan["task"]["status"] == "incomplete"
     assert plan["completionClaim"]["satisfied"] is False
 
 

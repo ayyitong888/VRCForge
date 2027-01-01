@@ -100,18 +100,22 @@ def action_kind(plan, command) -> str | None:
 
 def record_incomplete_reply(
     plan, loop_state, incomplete_reply_reason, guidance, exhausted_incomplete, planner_observe, task_loop,
+    *, progress_published=False,
 ) -> dict[str, Any] | None:
     # A budget boundary can settle this plan before another sample.
-    # Keep the rejected tool call paired in native history only.
+    # The public stream already owns any progress message. Never promote it or a rejected draft to a final.
+    if progress_published:
+        guidance = {**guidance, "replyPhase": "commentary"}
     plan.update(reply="", summary="", publicMessages=[], completionClaim={"satisfied": False})
     loop_state.append({
         "kind": "runtime_completion_feedback",
         "tool": "vrcforge_runtime_action",
-        "status": "incomplete" if exhausted_incomplete else "not_executed",
+        "status": "executed" if progress_published else "incomplete" if exhausted_incomplete else "not_executed",
         **({"nativeCallIds": list(plan.get("nativeCallIds") or [])} if plan.get("nativeCallIds") else {}),
         "outcome": {
             "status": "incomplete",
-            "summary": "The proposed final response did not resolve the recorded issues.",
+            "summary": ("The progress update was published. Work remains open." if progress_published
+                        else "The proposed final response did not resolve the recorded issues."),
             "why": incomplete_reply_reason,
             "next": guidance,
         },

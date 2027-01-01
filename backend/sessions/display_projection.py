@@ -124,6 +124,8 @@ def project_business_failure(source: Mapping[str, Any], displayed: dict[str, Any
 
 def history_business_status(notice: dict[str, Any]) -> dict[str, Any]:
     summary = pick(notice, "code message questionId blockerReason")
+    if notice.get("code") == "task_blocked" and isinstance(notice.get("detail"), str):
+        summary["detail"] = notice["detail"]
     project_business_failure(notice, summary)
     if isinstance(notice.get("userActionSummary"), dict):
         summary["userActionSummary"] = pick(notice["userActionSummary"], "completedWork userAction afterUserAction")

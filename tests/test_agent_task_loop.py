@@ -59,7 +59,10 @@ def test_unconfirmed_receipts_are_reported_without_verifying_or_replaying_them(c
     assert len(loop.pending_receipts()) == 2
     assert AgentRuntimeRunLedger.turn_run_status(
         top_plan=result, shell_payload=launch, skill_payload=None, write_payload=import_action, approval_id=""
-    ) == ("failed" if claim is False else "completed")
+    ) == "completed"
+    if claim is False:
+        assert result["taskCompletion"] == {"taskId": result["task"]["taskId"], "status": "incomplete"}
+        assert result["task"]["status"] == "incomplete"
 
 
 @pytest.mark.parametrize("status", ["rollback_failed", "partial"])
@@ -889,7 +892,7 @@ def test_llm_completion_binds_only_cited_actions_without_rewriting_model_claim(r
     assert result['completionClaim'] == claim
 
 
-def test_llm_completion_rejects_other_task_evidence_and_false_claim() -> None:
+def test_llm_completion_never_credits_other_task_evidence_or_a_partial_report() -> None:
     loops = [AgentTaskLoop('inspect', session_id=session) for session in ('current', 'other')]
     ids = [loop.record_action(kind='skill', tool='read', arguments={'path': str(n)},
         raw_result={'ok': True}, outcome=ok_outcome())['actionId'] for n, loop in enumerate(loops)]
@@ -897,7 +900,11 @@ def test_llm_completion_rejects_other_task_evidence_and_false_claim() -> None:
     for claim in ({'satisfied': True, 'evidenceActionIds': [ids[1]]}, {'satisfied': False}, {}):
         result = loops[0].gate_terminal({'planner': 'llm', 'nextStep': 'done', 'completionClaim': claim})
         assert result['nextStep'] == 'done'
-        assert 'taskCompletion' not in result
+        if claim.get('satisfied') is False:
+            assert result['taskCompletion'] == {'taskId': result['task']['taskId'], 'status': 'incomplete'}
+            assert result['task']['status'] == 'incomplete'
+        else:
+            assert 'taskCompletion' not in result
 
 
 @pytest.mark.parametrize('state', ['running', 'unverified'])

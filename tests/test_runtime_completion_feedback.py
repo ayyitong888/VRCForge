@@ -49,7 +49,8 @@ def test_ordinary_finals_follow_the_current_checklist_across_a_pause(tmp_path):
     first = run(gateway, tmp_path, message="Compare two files.", maxAgenticTurns=10)
     assert first["plan"]["nextStep"] == "paused"
     assert first["plan"]["businessStatus"]["blockerReason"] == "unfinished_task_todos"
-    assert "A progress report." not in str(first["plan"].get("publicMessages"))
+    messages = first["plan"]["publicMessages"]
+    assert messages and all(m["phase"] == "commentary" and m["text"] == early["content"] for m in messages)
     pending, = gateway.progress.model_context("native-session", str(tmp_path))["activeTodo"]
     model.replies = iter([
         call("look", READER, {"path": "second.txt"}), early, finish,
@@ -65,7 +66,9 @@ def test_ordinary_finals_follow_the_current_checklist_across_a_pause(tmp_path):
     assert second["plan"]["reply"] == "Compared."
     assert second["plan"]["nextStep"] == "done"
     assert "Compare both files" in str(_feedback(model.requests[7]))
-    assert "A progress report." not in str(second["plan"].get("publicMessages"))
+    assert [(m["phase"], m["text"]) for m in second["plan"]["publicMessages"]] == [
+        ("commentary", early["content"]), ("final_answer", "Compared."),
+    ]
 
 
 def test_user_can_resume_a_paused_comparison_after_an_independent_question(tmp_path):
@@ -250,7 +253,7 @@ def test_delivery_after_selected_scope_cancellation_does_not_verify_unperformed_
             "completionClaim": {} if satisfied is None else {"satisfied": satisfied}}
     assessed = task.gate_terminal(plan)
     assert assessed["nextStep"] == "done"
-    assert assessed["task"]["status"] == ("failed" if satisfied is False else "completed")
+    assert assessed["task"]["status"] == ("incomplete" if satisfied is False else "completed")
     common = dict(active_todo=[todo], native_binding=True, child_read_only=False, task_loop=task, visual_feedback=reviews)
     assert not native_incomplete_reply_reason(plan, assessed, **common)
     if satisfied is True:

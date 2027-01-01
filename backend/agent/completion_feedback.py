@@ -153,6 +153,20 @@ def unresolved_observation(action, requirements, matched):
     return False
 
 
+def record_partial_result(plan, claim, task):
+    """The turn can deliver an honest partial result without completing the assignment."""
+    blocker = ensure_dict(claim.get("blocker"))
+    if blocker:
+        reason, remaining, assistance = (_text(blocker.get(key)) for key in ("reason", "remaining", "assistance"))
+        if reason and remaining and assistance:
+            task["status"] = "blocked"
+            plan.update(nextStep="paused", continueLoop=False, businessStatus={
+                "code": "task_blocked", "message": reason, "detail": remaining, "next": assistance,
+            })
+    plan["task"] = task
+    plan["taskCompletion"] = {"taskId": task["taskId"], "status": task["status"]}
+
+
 def running_plan(gated, running, child_pending, snapshot):
     """Only foreground operations own a blocking wait."""
     if all(action.get("runtimeStatus") == "polling" for action in running):
@@ -213,9 +227,9 @@ def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_w
         )
     elif reason == "unfinished_task_todos":
         guidance["instruction"] += (
-            " Reconcile these TODOs with receipts and the user's latest scope. Continue authorized work, "
-            "not another progress report. Do not resume unrelated work. Ask only for needed input. "
-            "If blocked, report what remains unverified with satisfied=false. Cite the available evidence."
+            " Reconcile these TODOs with existing receipts and the user's latest scope. Update only the matching "
+            "items. Continue outstanding authorized work. Do not repeat verified checks to update the list. "
+            "If blocked, use satisfied=false with blocker.reason, blocker.remaining and blocker.assistance."
         )
         guidance["progressIds"] = [item["progressId"] for item in unfinished_todos]
         issues = unfinished_todos
@@ -232,7 +246,8 @@ def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_w
                     "Resolve only the outstanding checks below. Compare recorded results first, then obtain the "
                     "missing readback or finish the remaining authorized work and give the final answer. "
                     "Do not repeat completed or uncertain writes. These checks grant no permission. "
-                    "If blocked, state in one plain sentence what was completed and what remains unconfirmed."
+                    "If blocked, explain the gap and use satisfied=false with blocker.reason, blocker.remaining "
+                    "and blocker.assistance."
                 )
             guidance["outstandingChecks"] = project_checks(checks)
             issues.extend({**check, "status": "missing"} for check in checks

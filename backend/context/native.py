@@ -243,12 +243,7 @@ def build_native_plan_request(
             }),
             "tool": {"type": "string"}, "arguments": {"type": "object", "additionalProperties": True},
             "correction_for_action_id": {"type": "string"},
-            "completion_claim": {
-                "type": "object", "additionalProperties": False,
-                "properties": {"satisfied": {"type": "boolean"},
-                               "evidence_action_ids": {"type": "array", "items": {"type": "string"},
-                                   "description": "Cite the completed actionIds that establish the requested outcomes. For reporting an expected read-only preview rejection, use satisfied=false and cite only its actionId. The host verifies outstanding requirements."}},
-            },
+            "completion_claim": planner_schemas.completion_claim_schema(),
         },
     }
     control = tool_contracts.PlannerTool(

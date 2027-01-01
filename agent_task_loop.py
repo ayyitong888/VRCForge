@@ -3049,12 +3049,13 @@ class AgentTaskLoop:
                     "reply": "", "summary": "", "publicMessages": [], "completionClaim": {"satisfied": False},
                     "completionGate": {"status": "pending", "reason": "child_result_missing", "child": missing}}
         gated["nextStep"] = "done"
-        reports_failure = isinstance(claim, Mapping) and claim.get("satisfied") is False
         only_failed_evidence = (
             any(action.get("status") == "failed" for action in actions)
             and not self.completed_action_ids()
         )
-        if reports_failure or only_failed_evidence or self.has_unmet_requirements():
+        if not only_failed_evidence and isinstance(claim, Mapping) and claim.get("satisfied") is False:
+            completion_feedback.record_partial_result(gated, claim, self.snapshot("incomplete"))
+        elif only_failed_evidence or self.has_unmet_requirements():
             gated["task"] = self.snapshot("failed")
         else:
             gated["task"] = self.snapshot("completed" if self._actions else "")

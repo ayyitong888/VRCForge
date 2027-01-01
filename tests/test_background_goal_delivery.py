@@ -325,9 +325,9 @@ class BackgroundGoalDeliveryCoordinatorTests(unittest.TestCase):
             "nextStep": "done", "completionClaim": {"satisfied": False}, "reply": "Unable to finish."}})
         coordinator, _, _ = self.coordinator(gateway)
         execute(coordinator)
-        failure = next(call for call in gateway.calls if call[0] == "fail")
-        self.assertEqual(failure[3]["failure_label"], "incomplete")
-        self.assertFalse(any(call[0] == "complete" for call in gateway.calls))
+        parked = next(call for call in gateway.calls if call[0] == "park")
+        self.assertEqual(parked[2]["reason"], "incomplete")
+        self.assertFalse(any(call[0] in {"complete", "fail"} for call in gateway.calls))
 
     def test_approval_and_question_responses_block_instead_of_complete(self):
         for result, kind, reference in (

@@ -392,9 +392,12 @@ def native_incomplete_reply_reason(
     if reason == "tool_failed" or status == "failed" or task_status in {"needs_user_action", "running"}:
         return ""
     if explicit_incomplete:
-        if not visual_feedback:
+        if task_status in {"blocked", "failed"} or gate:
             return ""
-        return "missing_acceptance_receipt" if missing_check else "visual_review_pending"
+        if not unfinished_todos:
+            if not visual_feedback:
+                return ""
+            return "missing_acceptance_receipt" if missing_check else "visual_review_pending"
     if missing_check or task_loop.has_unmet_requirements():
         return "missing_acceptance_receipt"
     if unfinished_todos and not gate and assessment.get("nextStep") == "done":
