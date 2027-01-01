@@ -245,7 +245,6 @@ ROOT_IMPORTS = {
     },
     "backend.context.directory": {
         "internal_tool_blocks", "tool_effect", "tool_usage_contract",
-        "unity_tool_schema_projection",
     },
     "backend.context.engram": {"agent_runtime_session_state"},
     "backend.context.handoff": {"agent_handoff_guidance", "agent_runtime_session_state"},

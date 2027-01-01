@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from collections import defaultdict
 
 from backend.tools import QUERY_GUIDANCE
+from backend.tools.approval_fields import same_action_input_schema
 from backend.tools.search_terms import bounded_query, term_feedback, term_sequence
 
 
@@ -213,20 +214,6 @@ def _composed_action_matches(records, tokens, relevance):
     return selected if len(subjects - remaining) >= 2 else []
 
 
-def _same_action_input_schema(preview, write):
-    if preview == write:
-        return True
-    # The shared descriptor adds this optional approval control only to
-    # writers. It is not part of the arguments describing the change itself.
-    properties = write.get("properties")
-    if (not isinstance(properties, Mapping) or "checkpointChoice" not in properties
-            or "checkpointChoice" in (write.get("required") or ())):
-        return False
-    return preview == {**write, "properties": {
-        name: spec for name, spec in properties.items() if name != "checkpointChoice"
-    }}
-
-
 def _source(tool):
     return "mcp:" + tool.server_id if getattr(tool, "server_id", "") else "native"
 
@@ -300,7 +287,7 @@ def _search_page(query, records, selections, available_tool_names, source, curso
                 if (tool.block == selected_block and tool.runtime_name.startswith("vrcforge_preview_")
                         and not tool.write
                         and "vrcforge_" + tool.runtime_name[len("vrcforge_preview_"):] == selected.runtime_name
-                        and _same_action_input_schema(tool.input_schema, selected.input_schema)):
+                        and same_action_input_schema(tool.input_schema, selected.input_schema)):
                     pair_names.add(tool.name)
             matched = [
                 tool for tool in records
@@ -372,7 +359,7 @@ def _search_page(query, records, selections, available_tool_names, source, curso
                 continue
             write = local.get("vrcforge_" + preview.runtime_name[len(prefix):])
             if (write is not None and write.write
-                    and _same_action_input_schema(preview.input_schema, write.input_schema)
+                    and same_action_input_schema(preview.input_schema, write.input_schema)
                     and matched_names & {preview.name, write.name}):
                 required_names.update((preview.name, write.name))
         required = sorted(required_names)

@@ -8,6 +8,8 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 from jsonpointer import JsonPointer, JsonPointerException
 
+from backend.tools.approval_fields import confirmation_schema
+
 RESULT_MODE_META_KEY = "io.vrcforge/resultMode"
 TOOL_NAMES_META_KEY = "io.vrcforge/toolNames"
 TOOL_SELECTION = {
@@ -524,19 +526,7 @@ def project_tool(tool: Mapping[str, Any], *, mode: str) -> dict[str, Any]:
         if isinstance(input_schema, Mapping):
             input_schema = dict(input_schema)
             properties = dict(input_schema.get("properties") or {})
-            properties["confirmation"] = {
-                "type": "object",
-                "description": (
-                    "The confirmation object returned by the first write call. After the user reviews "
-                    "the request in VRCForge, resend it to execute the stored prepared call."
-                ),
-                "properties": {
-                    "schema": {"type": "string"},
-                    "operationId": {"type": "string"},
-                    "targetTool": {"type": "string"},
-                    "decisionSurface": {"type": "string"},
-                },
-            }
+            properties["confirmation"] = confirmation_schema()
             input_schema["properties"] = properties
             result["inputSchema"] = input_schema
     if mode != "full":

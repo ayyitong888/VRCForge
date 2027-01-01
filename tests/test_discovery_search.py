@@ -2,9 +2,11 @@ from copy import deepcopy
 
 import pytest
 
+from agent_mcp_2026 import _normalise_tool
 from backend.host import composition
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from backend.agent.planner import RuntimePlannerService
+from external_mcp_result_projection import project_tool
 from external_mcp_stdio_catalog import search_external_tools
 from tool_discovery_search import search_tool_leaves
 from tests.test_runtime_planner_service import FakeCatalog
@@ -213,6 +215,30 @@ def test_real_task_query_prefers_fx_manage_bundle_over_ensure_state():
         "unity_manage_fx_animator",
         "unity_preview_manage_fx_animator",
     ]
+
+
+def test_external_full_catalog_keeps_preview_in_the_action_bundle():
+    tools = composition.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])
+    catalog = [project_tool(_normalise_tool(tool), mode="full") for tool in tools]
+    writer = "vrcforge_manage_fx_animator"
+    preview = "vrcforge_preview_manage_fx_animator"
+    match = search_external_tools(
+        "project identity animator state speed preview controller", catalog, {BLOCK: [writer]},
+    )["matches"][0]
+    assert match["requiredTools"] == [writer, preview]
+    assert preview in match["toolNames"]
+    assert preview in match["loadCall"]["arguments"]["toolNames"]
+
+
+@pytest.mark.parametrize("field", ["checkpointChoice", "confirmation"])
+def test_same_named_business_fields_still_prevent_pairing(field):
+    preview = _tool("preview_change", "vrcforge_preview_change",
+                    input_schema={"type": "object", "properties": {}})
+    writer = _tool("change", "vrcforge_change", write=True,
+                   input_schema={"type": "object", "properties": {field: {"type": "string"}}})
+    match = search_tool_leaves(writer.name, [preview, writer], {})["matches"][0]
+    assert match["requiredTools"] == []
+    assert match["loadCall"]["tools"] == [writer.name]
 
 
 def test_non_modification_query_does_not_implicitly_add_write_bundle():

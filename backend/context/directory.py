@@ -5,12 +5,12 @@ import json
 from copy import deepcopy
 
 from backend.tasks.question_guidance import QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION
+from backend.tools.approval_fields import checkpoint_choice_schema
 from backend.tools.contracts import resolve_catalog_tool
 from backend.tools.modes import mode_schema
 from internal_tool_blocks import CANONICAL_TOOL_BLOCKS
 from tool_effect import ToolEffect
 from tool_usage_contract import CHECKPOINT_GUIDANCE, tool_usage_description
-from unity_tool_schema_projection import checkpoint_choice_schema
 
 
 class SessionDirectory:
