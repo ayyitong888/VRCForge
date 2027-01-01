@@ -1,9 +1,11 @@
 """Preview-bound wardrobe creation calls and their exact asset rollback footprint."""
+from copy import deepcopy
 from pathlib import Path, PurePosixPath
 from execution_target import same_lexical_path
 
 from backend.unity.footprint import validate_asset_footprint
-from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls, prepared_evidence
+from backend.unity.staged_writes import binding_plan
+from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, build_prepared_execution_plan, install_prepared_calls, prepared_evidence
 from wardrobe_outfit_workflow_service import build_create_wardrobe_core_calls, build_add_wardrobe_outfit_request
 
 def _base_calls(arguments, operation):
@@ -41,6 +43,16 @@ def _plans(arguments, calls, preview):
             raise ValueError("The loaded Core has no complete wardrobe checkpoint paths; load the current Core.")
         plans.append(plan)
     return plans
+
+
+def binding_effects(member):
+    """Keep the approved request, sealed calls and all semantic evidence intact."""
+    result = deepcopy(member)
+    prepared = result.get("arguments", {}).get(PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, {})
+    for envelope in (result["preview"], prepared.get("evidence", {})):
+        if isinstance(envelope.get("plans"), list):
+            envelope["plans"] = [binding_plan(item) if isinstance(item, dict) else item for item in envelope["plans"]]
+    return result
 
 
 def prepare_wardrobe_request(arguments, caller_preview, *, preview, operation="create_wardrobe"):

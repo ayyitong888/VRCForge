@@ -1,7 +1,8 @@
 """Composition facts supplied by the same registered Unity writers and previews."""
+from copy import deepcopy
 from pathlib import Path
 
-from backend.unity import asset_previews, scene, scene_save_checkpoint
+from backend.unity import asset_previews, scene, scene_save_checkpoint, staged_writes
 
 
 def _scene_edit(args, preview, scene_path, targets, outputs, reads=()):
@@ -89,8 +90,9 @@ def delete_object(handler, arguments, prepare, staged):
         if owner.get("ok") is not True or owner.get("globalObjectId") != identity:
             raise ValueError("The deletion target could not be resolved in its scene.")
         scene_path = args["scenePath"] = owner.get("scenePath")
-    return _scene_edit(args, preview, scene_path, [path],
-                       {"gameObjectPath": path, "globalObjectId": identity})
+    member = _scene_edit(args, preview, scene_path, [path], {"gameObjectPath": path, "globalObjectId": identity})
+    member["removedObjects"] = [{"globalObjectId": identity, "path": path, "scene": scene_path}]
+    return member
 
 
 def verify_delete(member, result):
@@ -124,15 +126,63 @@ def verify_unpack(member, result):
 
 
 def curves(handler, arguments, prepare, staged):
-    args, preview = prepare(handler, arguments, None)
+    # The create-new destination has no GUID yet. Preview its exact source bindings,
+    # keeping the approved destination in the request and the shared checkpoint.
+    probe = deepcopy(arguments)
+    origins = {}
+    paths = []
+    rows = probe.get("clips")
+    for row in rows if isinstance(rows, list) else [probe]:
+        path = (row.get("clipPath") or row.get("clip_path")) if isinstance(row, dict) else None
+        if not isinstance(path, str):
+            continue  # The registered preparer validates malformed requests.
+        path = path.strip().replace("\\", "/")
+        paths.append(path)
+        for effect in staged_writes.asset_effects(staged, path):
+            if (effect.get("target") or {}).get("assetPath") == path:
+                source = effect["source"]
+                origins[path] = source
+                row["clipPath"] = source["assetPath"]
+                row.pop("clip_path", None)
+    args, preview = prepare(handler, probe, None)
     if preview.get("checkpointBlockedByPlayMode") or preview.get("isPlayMode"):
         raise ValueError("Leave Play Mode separately before applying a persistent curve group.")
     files = args["previewClips"]
-    paths = [item["clipPath"] for item in files]
     if not paths or any(not item.get("exists") or not item.get("assetGuid") for item in files):
         raise ValueError("Only existing, individually identified clips have a common recovery baseline.")
-    return {"arguments": args, "preview": preview, "scene": "", "reads": paths, "writes": paths,
-            "directories": [], "outputs": {"clipPaths": paths, "clipGuids": [item["assetGuid"] for item in files]}}
+    identities, pending = [], {}
+    for path, item in zip(paths, files, strict=True):
+        if path in origins:
+            if item["assetGuid"] != origins[path]["guid"] or item["clipPath"] != origins[path]["assetPath"]:
+                raise ValueError("The source clip changed after the copy preview.")
+            pending[path] = item
+        identities.append(None if path in origins else item["assetGuid"])
+    member = {"arguments": arguments if pending else args, "preview": preview, "scene": "",
+              "reads": paths, "writes": paths, "directories": [],
+              "outputs": {"clipPaths": paths, "clipGuids": identities}}
+    if pending:
+        member.update(copySources=pending, deferred=True, preview={**preview, "copyDestinations": paths})
+    return member
+
+
+def rebind_curves(member, handler, prepare, receipts, staged):
+    sources = member.get("copySources", {})
+    expected = deepcopy(member) if sources else member
+    for index, path in enumerate(member["writes"]):
+        if path not in sources:
+            continue
+        owner = member["sharedAssets"][path]
+        receipt = next(row for row in receipts if row["id"] == owner)
+        guid = receipt["readback"].get("assetGuids", {}).get(path)
+        if not guid:
+            raise ValueError(f"{owner}: no verified asset identity for {path}.")
+        expected["outputs"]["clipGuids"][index] = guid
+    current = staged_writes.rebind_assets(expected, handler, prepare, receipts, staged)
+    for item in current["arguments"]["previewClips"]:
+        path = item["clipPath"]
+        if path in sources and item.get("previewCurves") != sources[path].get("previewCurves"):
+            raise ValueError(f"{path}: the copy differs from the reviewed source bindings.")
+    return current
 
 
 def verify_curves(member, result):
@@ -148,7 +198,8 @@ def verify_curves(member, result):
                 or not row.get("fileDigest") or not row.get("curves")):
             raise ValueError("The persisted clip path, identity, curves or file version is missing or different.")
         persisted[planned["clipPath"]] = row["fileDigest"]
-    return {"persisted": True, "persistedFiles": persisted, "clips": rows}
+    return {"persisted": True, "persistedFiles": persisted, "clips": rows,
+            "assetGuids": {row["clipPath"]: row["assetGuid"] for row in rows}}
 
 
 def save_scene(handler, arguments, prepare, staged):

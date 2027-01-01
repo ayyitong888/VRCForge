@@ -133,6 +133,7 @@ def _copy_member(handler: Any, request: dict[str, Any], prepared: dict[str, Any]
         "scene": "",
         "targets": list(dict.fromkeys(writes)),
         "outputs": {"assetCopy": facts},
+        "assetEffects": {path: "assetCopy" for path in writes},
         "deferred": depends,
         "dependsOn": [m["id"] for m in staged_members if m.get("id") and
                       any(row["target"]["parentFolderPath"] in m["directories"] for row in facts)],
@@ -193,7 +194,7 @@ def asset_effects(staged_members, path):
 def _binding_effects(plan, arguments, staged_members):
     """Describe the missing activation curves after previously declared clip additions."""
     additions = [change for change in asset_effects(staged_members, plan.get("fxControllerPath"))
-                 if (change["fxLayerName"], change["parameterName"]) == (plan["fxLayerName"], plan["parameterName"])]
+                 if (change.get("fxLayerName"), change.get("parameterName")) == (plan["fxLayerName"], plan["parameterName"])]
     if not additions:
         return plan
     effects = deepcopy(plan)
@@ -220,6 +221,14 @@ def _binding_effects(plan, arguments, staged_members):
     effects["existingClipChanges"] = patches
     effects["checkpointAssetPaths"] = sorted(paths)
     return effects
+
+
+def binding_plan(plan):
+    # The exact asset path and the overflow destination determine the write.
+    # The breadcrumb belongs to the human preview only.
+    facts = dict(plan)
+    facts.pop("menuPathDisplay", None)
+    return facts
 
 
 def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
@@ -269,12 +278,13 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
         checkpoint_files.extend(protected_paths)
         targets.extend(item for item in plan.get("objectGlobalObjectIds", [])
                        if isinstance(item, str) and item)
-        plan_facts.append({**plan, "writes": sorted(set(actual_writes))})
+        plan_facts.append({**binding_plan(plan), "writes": sorted(set(actual_writes))})
     if len(scene_paths) > 1:
         raise ValueError("Wardrobe preview spans multiple scenes. Submit it separately.")
     scene = next(iter(scene_paths), "")
     if scene and (not targets or any(not value.startswith("GlobalObjectId_V1-") for value in targets)):
         raise ValueError("Wardrobe scene writes lack stable object identities. Submit it separately.")
+    selected_scene = None
     execution_target = arguments.get("executionTarget")
     if isinstance(execution_target, dict) and isinstance(execution_target.get("scene"), dict):
         selected_scene = execution_target["scene"].get("assetPath")
@@ -282,6 +292,17 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
             raise ValueError("Wardrobe preview and selected scene identities differ.")
     if scene:
         writes.append(scene)
+    references = []
+    reference_scene = scene or selected_scene
+    for effect in plan_facts:
+        paths = effect.get("onObjects") or []
+        owner = effect.get("avatarPath")
+        for index, identity in enumerate(effect.get("objectGlobalObjectIds") or []):
+            path = f"{owner}/{paths[index]}" if owner and index < len(paths) else ""
+            references.append({"globalObjectId": identity, "path": path, "scene": reference_scene})
+        if owner and reference_scene:
+            references.extend({"globalObjectId": None, "path": f"{owner}/{path}", "scene": reference_scene}
+                              for path in effect.get("offObjects") or [])
     if set(writes) & prior_directories:
         raise ValueError("Wardrobe output collides with an earlier created directory.")
     writes = list(dict.fromkeys(writes))
@@ -306,6 +327,7 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
         "directories": sorted(directories - prior_directories),
         "scene": scene,
         "targets": list(dict.fromkeys(targets)),
+        "retainedObjects": references,
         "outputs": {"wardrobe": plan_facts},
         "assetEffects": {p["fxControllerPath"]: "wardrobe" for p in plan_facts if p.get("fxControllerPath")},
         "persistence": "memory" if scene else "disk",
@@ -361,7 +383,8 @@ def verify_asset_copies(member: dict[str, Any], result: dict[str, Any]) -> dict[
         if not all(folder_meta.values()):
             raise ValueError("A newly created folder .meta file lacks a persisted readback digest.")
         files.update(folder_meta)
-    return {"verified": True, "persistedFiles": files, "outputs": {"copies": verified}}
+    return {"verified": True, "persistedFiles": files, "outputs": {"copies": verified},
+            "assetGuids": {row["assetPath"]: row["guid"] for row in verified}}
 
 
 def _copy_result_payload(result: dict[str, Any]) -> dict[str, Any]:

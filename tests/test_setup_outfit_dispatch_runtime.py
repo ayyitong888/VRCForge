@@ -55,6 +55,7 @@ static class VRCForgeMcpCoreServer {{
     public static void SetContext(SynchronizationContext value) => editorSynchronizationContext = value;
     {post}
 }}
+static class SceneMutationJournal {{ public const string EffectiveInstanceId = "editor"; }}
 static class SetupOutfitTool {{
     {job}
     private static readonly object JobLock = new object();
@@ -64,7 +65,12 @@ static class SetupOutfitTool {{
     private static void PersistJob(SetupOutfitJob job) {{ }}
     private static JObject ExecuteConfirmedSetup(SetupOutfitJob job) {{
         if (job.outfitGlobalObjectId != ActualObjectIds[job.jobId]) throw new InvalidOperationException("Setup Outfit target identity drifted after approval.");
-        RunCount++; job.mutationStarted = true; return new JObject();
+        RunCount++; job.mutationStarted = true;
+        if (job.jobId == "partial") {{
+            job.scenePath = "Assets/Part.unity"; job.sceneMutationJournalId = "snapshot";
+            throw new InvalidOperationException("Failed after starting the edit.");
+        }}
+        return new JObject();
     }}
     private static void CompleteJob(string jobId, string status, JObject payload) {{ Jobs[jobId].status = status; Jobs[jobId].result = payload; }}
     {schedule}
@@ -74,6 +80,7 @@ static class SetupOutfitTool {{
     public static void Schedule(string id) {{ ScheduleSetupJob(id); }}
     public static string Status(string id) => Jobs[id].status;
     public static bool Mutated(string id) => Jobs[id].mutationStarted;
+    public static JObject Receipt(string id) => Jobs[id].result;
     public static int Runs => RunCount;
 }}
 
@@ -91,6 +98,11 @@ static class Probe {{
         VRCForgeMcpCoreServer.SetContext(context);
         SetupOutfitTool.AddPending("identity", "object-1", "object-2"); SetupOutfitTool.Schedule("identity"); context.Drain();
         Require(SetupOutfitTool.Status("identity") == "error" && !SetupOutfitTool.Mutated("identity") && SetupOutfitTool.Runs == 2, "identity failure mutated");
+        SetupOutfitTool.AddPending("partial", "object-1", "object-1"); SetupOutfitTool.Schedule("partial"); context.Drain();
+        var partial = SetupOutfitTool.Receipt("partial");
+        Require((bool)partial["mutationStarted"] && (bool)partial["checkpointRecoveryRequired"]
+            && (string)partial["sceneMutationJournalId"] == "snapshot" && (string)partial["coreInstanceId"] == "editor"
+            && (string)partial["scenePath"] == "Assets/Part.unity" && !(bool)partial["sceneSaved"], "missing failed job journal");
         Console.WriteLine("PASS production extracted SetupOutfit dispatch"); return 0;
     }}
 }}
