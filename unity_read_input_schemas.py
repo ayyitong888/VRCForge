@@ -263,6 +263,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "jobId": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$", "description": "Exact existing Setup Outfit job id; read-only status polling only."},
+            "setupOutfitPollRequestTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 60},
             "executionTarget": {"type": "object", "description": "Current project-scoped execution target used to validate the active Unity Core identity.", "required": ["schema", "namespace", "scope", "project", "editor"], "additionalProperties": True},
         },
     },

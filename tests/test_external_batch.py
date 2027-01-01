@@ -156,14 +156,15 @@ def test_external_wait_uses_registered_job_and_releases_project_before_read(grou
     def start(values):
         assert "waitForResult" not in values
         calls.append("start")
-        return receipt(**identity, nextAction=target(project, jobs[0]))
+        return receipt(**identity, persistent=False, nextAction=target(project, jobs[0]))
 
     def status(values):
         assert not any(lock.locked() for lock in owner._project_write_locks.values())
         job = values["jobId"]
         calls.append(job)
         result = receipt("completed", **identity, jobId=job, taskIndex=jobs.index(job), runStatus="completed",
-                         readback={"jobId": job}, coverageComplete=True)
+                         readback={"jobId": job}, coverageComplete=True, persistent=False, committed=True,
+                         commitState="runtime_observed")
         if job == jobs[0]:
             result.update(nextTaskRequest=target(project, jobs[1]), coverageScope="current_task_only")
         return result
@@ -181,6 +182,205 @@ def test_external_wait_uses_registered_job_and_releases_project_before_read(grou
         result = call(gateway, batchId=result["batchId"])
     assert calls == ["start", *jobs], (result["status"], str(result.get("reason"))[:250])
     assert result["status"] == "done"
+    assert result["committed"] is True and result["persistenceState"] == "not_applicable"
+    assert result["cleanupState"] == "not_applicable"
+    start_row = result["observations"][0]
+    assert start_row["status"] == "done" and start_row["jobStatus"] == "completed"
+    assert start_row["jobId"] == jobs[0] and start_row["result"]["status"] == "pending"
     assert [o.get("waitStatus") for o in result["observations"][1:]] == ["reading", "completed"]
     assert call(gateway, batchId=result["batchId"]) == result
     assert calls == ["start", *jobs]
+
+
+@pytest.mark.parametrize("missing_page", [False, True])
+def test_direct_wait_reports_verified_job_separately_from_detail_coverage(group, missing_page):
+    from operation_context import public_tool_receipt
+    from tests.test_runtime_observation_wait import READ as STATUS, START, receipt, target
+
+    gateway = connect(group, "roslyn_full_auto")
+    project, job = group["project"], "a" * 32
+    def start(_):
+        return receipt(persistent=False, committed=False, nextAction=target(project, job))
+
+    def read(args):
+        if args.get("detailPage"):
+            return {"ok": False, "error": "Detail no longer available"}
+        return receipt("completed", persistent=False, committed=True, commitState="runtime_observed",
+                       restoration=[{"restored": True}], hasMore=missing_page, nextRequest=target(project, job, 1))
+
+    gateway.approval_transactions.register_write_handler(
+        START, "Start observation.", "medium", start, pre_write_checkpoint_required=False,
+        batch_independent=True, await_observation=composition.AGENT_GATEWAY._write_handlers[START].await_observation)
+    gateway.register_tool(STATUS, "Read observation.", "runtime/observation", read, polling=True, write=False)
+    args = {"avatarPath": "Avatar", "waitForResult": True, "projectPath": str(project),
+            "stateBatch": {"states": [{"parameterName": "Selector", "value": 1}]}}
+    with gateway.resources.resource_context("external:review"):
+        receipt_row = gateway.external_tools.call_external_mcp_tool(START, args)
+    result = public_tool_receipt(receipt_row, write=True, tool=START)
+    expected = "partial" if missing_page else "done"
+    assert result["status"] == result["outcome"]["status"] == expected
+    assert result["jobStatus"] == "completed" and result["completionKnown"] is True
+    assert result["committed"] is True and result["persistenceState"] == "not_applicable"
+    assert result["waitStatus"] == ("unavailable" if missing_page else "completed")
+    assert not result.get("nextAction") and "poll" not in result["outcome"]["summary"].lower()
+    assert result["result"]["status"] == "pending"
+    assert result["observations"][0]["result"]["restoration"] == [{"restored": True}]
+
+
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+def test_bound_status_reader_inherits_writer_block_and_consumes_approval_once(group, mode):
+    gateway = connect(group, mode)
+    project = str(group["project"])
+    writer = composition.AGENT_GATEWAY._write_handlers["vrcforge_setup_outfit"]
+    reader = writer.handler.status_reader
+    calls, job = [], "d" * 32
+
+    def read(args):
+        calls.append("poll")
+        assert args["jobId"] == job and args["setupOutfitPollRequestTimeoutSeconds"] == 8
+        return {"ok": True, "jobId": job, "status": "completed", "outfitGlobalObjectId": "object",
+                "committed": True, "commitState": "complete", "checkpointRecoveryRequired": False,
+                "inMemoryReadback": True, "readbackVerified": True}
+
+    def start(args):
+        calls.append("apply")
+        return {"ok": True, "status": "pending", "mutationStarted": True, "jobId": job,
+                "pending": True, "pollTimeoutSeconds": 2, "pollIntervalSeconds": 0,
+                "nextAction": {"tool": reader.name, "arguments": {"jobId": job, "projectPath": project,
+                                                                  "setupOutfitPollRequestTimeoutSeconds": 8}}}
+
+    gateway.register_tool(reader.name, reader.description, reader.category, read, polling=True, write=False)
+    registered = gateway._tools[reader.name]
+    gateway.approval_transactions.register_write_handler(
+        writer.name, writer.description, writer.risk_level, replace(writer.handler, execute=start, status_reader=registered),
+        await_observation=writer.await_observation, batch_independent=True, pre_write_checkpoint_required=False)
+    gateway._tools[READ] = replace(composition.AGENT_GATEWAY._tools[READ], handler=lambda _: {"ok": True})
+    steps = [{"id": "before", "tool": READ, "arguments": {}},
+             {"id": "edit", "tool": writer.name, "arguments": {"projectPath": project, "avatarPath": "Avatar",
+                                                                 "outfitPath": "Avatar/Part"}},
+             {"id": "after", "tool": READ, "arguments": {}}]
+    result = call(gateway, steps=steps, projectPath=project)
+    if mode == "approval":
+        assert result["status"] == "awaiting_approval" and not calls, str(result)[:380]
+        gateway.decide_external_mcp_confirmation(result["operationId"], "approve",
+                                                  expected_project_root=project, global_only=False)
+        result = call(gateway, batchId=result["batchId"])
+    assert result["status"] == "done", (result["status"], result.get("reason"), str(result.get("batch"))[:330])
+    assert result["batch"]["committedStepIds"] == ["edit"] and not result["batch"]["notExecuted"]
+    assert result["committed"] is True and result["persistenceState"] == "in_memory"
+    assert [row["tool"] for row in result["observations"]] == [READ, writer.name, reader.name, READ]
+    assert call(gateway, batchId=result["batchId"]) == result
+    assert calls == ["apply", "poll"]
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_observed_import_subjob_never_confirms_whole_package(group, refresh):
+    from backend.application.external_batch import observe
+
+    gateway = connect(group, "roslyn_full_auto")
+    writer = composition.AGENT_GATEWAY._write_handlers["vrcforge_import_outfit_package"]
+    project, job = str(group["project"]), "c" * 32
+    reader = "vrcforge_get_refresh_asset_database_status" if refresh else "vrcforge_get_unitypackage_import_status"
+    route = {"tool": reader, "arguments": {"projectPath": project, "jobId": job}}
+    initial = {"nextAction": route, "mutationStarted": True, "checkpointRecoveryRequired": True,
+               "commitState": "unknown", "status": "timeout"}
+    terminal = {"ok": True, "projectPath": project, "status": "completed", "committed": True,
+                "commitState": "complete"}
+    if refresh:
+        initial["assetDatabaseRefresh"] = {"job_id": job}
+        terminal.update(job_id=job, tool="vrc_refresh_asset_database")
+    else:
+        initial["jobId"] = terminal["jobId"] = job
+    gateway.register_tool(reader, "Read submitted job.", "read/debug", lambda _: terminal, polling=True, write=False)
+    with gateway.resources.resource_context("external:review"):
+        result = observe(gateway.external_tools, writer, {"result": initial, "status": "unknown",
+                         "operationId": "import", "checkpointId": "prior"}, project, "example")
+    assert result["jobStatus"] == "completed" and result["status"] == result["waitStatus"] == "partial"
+    assert result["checkpointId"] == "prior" and result["checkpointRecoveryRequired"] is True
+    assert result.get("committed") is not True
+
+@pytest.mark.parametrize("resume", ["ready", "other_scope", "hidden", "cancelled", "reader_replaced"])
+def test_resumed_wait_keeps_original_dispatch_without_reapproval_or_repetition(group, monkeypatch, resume):
+    from threading import Event
+    import agent_tool_wait
+    from backend.tools.contracts import AgentGatewayError
+    from tests.test_runtime_observation_wait import READ as STATUS, START, receipt, target
+
+    gateway = connect(group, "roslyn_full_auto")
+    owner, project, job = gateway.approval_transactions, group["project"], "a" * 32
+    calls = []
+
+    def start(_):
+        calls.append("start")
+        return receipt(nextAction=target(project, job), persistent=False, committed=False)
+
+    def read(_):
+        calls.append("read")
+        if len(calls) == 2:
+            return receipt(persistent=False, committed=False)
+        return receipt("completed", persistent=False, committed=True)
+
+    owner.register_write_handler(START, "Start observation.", "medium", start, pre_write_checkpoint_required=False,
+        batch_independent=True, await_observation=composition.AGENT_GATEWAY._write_handlers[START].await_observation)
+    gateway.register_tool(STATUS, "Read job.", "runtime/observation", read, polling=True, write=False)
+    args = {"avatarPath": "Avatar", "waitForResult": True, "projectPath": str(project),
+            "stateBatch": {"states": [{"parameterName": "Selector", "value": 1}]}}
+    with monkeypatch.context() as m:
+        m.setattr(agent_tool_wait, "await_tool_observation", lambda read, *a, **kw: (read(), True))
+        first = call(gateway, steps=[{"id": "sample", "tool": START, "arguments": args}])
+    assert first["status"] == "pending" and calls == ["start", "read"]
+    batch_id = first["batchId"]
+    stop = Event()
+    if resume == "other_scope":
+        with pytest.raises(AgentGatewayError):
+            call(gateway, batchId=batch_id, projectPath=str(project.parent))
+        assert call(gateway, batchId=batch_id, owner="external:other")["status"] == "not_executed"
+    elif resume == "hidden":
+        gateway._write_handlers.pop(START)
+    elif resume == "cancelled":
+        stop.set()
+    elif resume == "reader_replaced":
+        gateway._tools[STATUS] = replace(gateway._tools[STATUS], requires_user_activation=True)
+    with owner.external_call_cancellation(stop):
+        result = call(gateway, batchId=batch_id)
+    assert result["observations"][0]["operationId"] == first["operationId"]
+    assert result["batch"]["notExecuted"] == []
+    if resume == "reader_replaced":
+        assert result["status"] == "unavailable" and calls == ["start", "read"]
+    elif resume in {"hidden", "cancelled"}:
+        assert result["status"] == ("partial" if resume == "hidden" else "cancelled")
+        assert result["batch"]["pendingStepIds"] == ["sample"]
+        assert calls == ["start", "read"]
+    else:
+        assert result["status"] == "done"
+        assert [r["waitStatus"] for r in result["observations"][1:]] == ["pending", "completed"]
+        assert calls == ["start", "read", "read"]
+    assert call(gateway, batchId=batch_id) == result
+
+
+def test_finished_inspection_cannot_settle_pending_invocation(group):
+    import json
+
+    from backend.agent.call_batch import CallBatch
+    from backend.application.external_batch import _Request, _tools
+    from tests.test_editor_menu_dispatch_lifecycle import MENU, _invoked_menu
+
+    gateway = connect(group, "roslyn_full_auto")
+    writer = composition.AGENT_GATEWAY._write_handlers[MENU]
+    gateway._write_handlers[MENU] = replace(writer, batch_independent=True)
+    gateway._tools[READ] = composition.AGENT_GATEWAY._tools[READ]
+    steps = [{"id": "invoke", "tool": MENU, "arguments": {"menuItemPath": "GameObject/Plugin/Setup",
+                                                          "selectionGlobalObjectIds": []}},
+             {"id": "inspect", "tool": READ, "arguments": {}}]
+    batch = CallBatch("request", json.dumps({"steps": steps}), _tools(gateway.external_tools, steps),
+                      None, project_root=str(group["project"]))
+    # The shared dispatcher permits a pure inspection after this invoked command.
+    batch.index = len(steps)
+    batch.pending_step_ids = ["invoke"]
+    request = _Request(batch, steps, 0, observations=[
+        {"tool": MENU, "status": "pending", "result": _invoked_menu(), "stepIds": ["invoke"]},
+        {"tool": READ, "status": "ok", "result": {"ok": True}, "stepId": "inspect"}])
+    request.last = request.receipt()
+    result = request.public_receipt()
+    assert result["batch"]["pendingStepIds"] == ["invoke"] and "stopped" not in result["batch"]
+    assert result["status"] == result["outcome"]["status"] == "pending" and not result.get("committed")
