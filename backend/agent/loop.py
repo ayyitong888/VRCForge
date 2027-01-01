@@ -1989,8 +1989,9 @@ def run_turn_body(
 
             visual_id = visual_receipt_id(step_payload.get("result"), turn_id, native_turn.active_call_id or str(steps[-1]["index"]))
             # The mode envelope is removed before dispatch. A registered preview is still a preview.
+            receipt_id = visual_id or (task_action["actionId"] if native_binding else f"{turn_id}:{steps[-1]['index']}")
             receipt = None if planned_definition and planned_definition.preview_for else accepted_receipt(
-                step_tool, action_kind, visual_id or (task_action["actionId"] if native_binding else f"{turn_id}:{steps[-1]['index']}"),
+                step_tool, action_kind, receipt_id,
                 action_arguments,
                 step_payload.get("result"), step_timeline_outcome, status=str(step_payload.get("status") or ""),
             )
@@ -2005,6 +2006,11 @@ def run_turn_body(
                     PROJECT_MEMORY_TOOLS, self.goal, acceptance_goal_id, acceptance_scope,
                 )
                 todo_receipt = todo_gate_hooks.project_completion_receipt(receipt, plan, partial(completion_catalog, runtime_exposure_layer))
+            else:
+                todo_receipt = todo_gate_hooks.preview_todo_receipt(
+                    steps[-1], planned_definition, action_arguments, receipt_id, plan.get("skillDisplayTool"),
+                ) if todo_tools and not native_turn.cancelled() else None
+            if todo_receipt:
                 todo_receipts.append(todo_receipt)
                 if todo_tools.intersection(todo_receipt["completionTools"]):
                     self.progress.advance(session_id, project_root, [todo_receipt])

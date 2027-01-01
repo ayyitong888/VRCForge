@@ -238,6 +238,10 @@ def test_planned_cleanup_uses_original_entry_and_waits_for_complete_evidence(tmp
     assert len(model.requests) == 2
     if missing_page:
         assert wire["batch"]["stopped"] == "incomplete" and wire["batch"]["notExecuted"] == ["exit"]
+        assert wire["batch"]["committedStepIds"] == ["entry"]
+        assert wire["batch"]["incompleteStepIds"] == ["sample"]
+        assert wire["batch"]["observationComplete"] is False
+        assert wire["batch"]["failureKind"] == "observation" and not wire["batch"].get("failedStepIds")
     else:
         assert wire["batch"]["committedStepIds"] == ["entry", "sample", "exit"]
 
@@ -375,3 +379,18 @@ def test_incomplete_task_keeps_other_returned_cursors_without_claiming_complete(
         expected.append(other_detail)
     assert calls == expected
     assert results[-1][-1] == "incomplete"
+
+
+@pytest.mark.parametrize("status", ["unavailable", "incomplete"])
+def test_missing_detail_on_manual_resume_is_an_observation_gap(status):
+    from backend.approval.transaction_steps import native_write_receipt
+
+    context = {"_batchWrites": [{"id": "sample", "tool": START}],
+               "_batchReadReceipts": [{"stepId": "page", "outcome": {"status": "truncated"}}]}
+    raw = [{"result": {"status": "pending", "jobId": "first"}},
+           {"waitForActionId": "job", "waitStatus": status, "result": {"ok": False}}]
+    summary = native_write_receipt(context, [{"status": "pending"}, {"status": "failed"}],
+                                   raw_observations=raw)["batch"]
+    assert summary["incompleteStepIds"] == ["page", "sample"]
+    assert summary["observationComplete"] is False and summary["failureKind"] == "observation"
+    assert not summary.get("failedStepIds") and not summary.get("committedStepIds")

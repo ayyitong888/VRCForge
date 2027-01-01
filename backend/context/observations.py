@@ -875,6 +875,8 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
     package = outcome.get("unityPackage") or package_state((result, result.get("result")))
     if package:
         observation["unityPackage"] = redaction.copy_planner_value(package)
+    if outcome.get("status") == "truncated" and (coverage := model_source_completeness(step)):
+        observation["sourceCompleteness"] = coverage
     if receipt := tool_diagnostic_receipt(result):
         observation["toolReceipt"] = receipt
     observation.update(redaction.copy_planner_value(native_success_receipt(step)))

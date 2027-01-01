@@ -5,6 +5,7 @@ import json
 
 from agent_tool_result_contract import normalize_agent_tool_result
 from backend.common.values import ensure_dict, summarize_text
+from backend.context.page_progress import published_coordinates
 
 
 SUB_AGENT_TASK_TOOLS = frozenset({"vrcforge_delegate_subagent", "vrcforge_resume_subagent"})
@@ -32,6 +33,23 @@ def query_receipt(task):
         return task
     details = dict(task)
     return {"ok": details.pop("ok"), "taskId": details.pop("taskId"), "verified": False, "task": details}
+
+
+def reference_facts(receipt, *, for_write):
+    """A lookup confirms the task and its progress even when its report is only a lead."""
+    if not isinstance(receipt, dict) or receipt.get("verified") is not False or not isinstance(receipt.get("task"), dict):
+        return receipt
+    task = receipt["task"]
+    facts = {}
+    if isinstance(receipt.get("taskId"), str):
+        facts["taskId"] = receipt["taskId"]
+    if not for_write:
+        progress = {}
+        if isinstance(task.get("status"), str):
+            progress["status"] = task["status"]
+        progress.update(published_coordinates(task))
+        facts["task"] = progress
+    return facts
 
 
 def observe(actions, record, payload, arguments):

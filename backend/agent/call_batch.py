@@ -6,7 +6,9 @@ from itertools import takewhile
 
 from backend.agent.batch_arguments import BatchError, is_compiled_group, parse_batch, write_group
 from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
-from backend.approval.transaction_steps import batch_write_failure, batch_write_step_ids, inspect_invocation, pending_write
+from backend.approval.transaction_steps import (
+    batch_write_failure, batch_write_step_ids, incomplete_observation, inspect_invocation, pending_write,
+)
 from backend.common.paths import matches_saved_path
 from backend.common.values import ensure_dict
 from backend.context.selection import model_operation
@@ -162,6 +164,7 @@ class CallBatch:
         batch.pending_step_ids = ensure_dict(resume["receipt"].get("batch")).get("pendingStepIds", [])
         batch.committed = list(plan["committedStepIds"])
         batch.committed.extend(step for step in plan["currentGroupStepIds"] if step not in batch.pending_step_ids)
+        batch.incomplete = list(plan.get("incompleteStepIds") or ())
         batch.index = plan["nextIndex"]
         batch.prior_observations = resume["receipt"]["observations"]
         return batch
@@ -208,8 +211,12 @@ class CallBatch:
             self.resolved_arguments[step.id] = payload["skill_params"]
             if self.active_id not in self.started:
                 self._plan_reads(tools, catalog, classify)
-        if self.delta and not self.incomplete and not self.blocked_steps and self.index + (len(self.group) or 1) == len(self.steps):
-            payload["progressDelta"] = self.delta
+        if self.delta:
+            evidence = self.delta.get("stepId")
+            whole = not self.incomplete and not self.blocked_steps and self.index + (len(self.group) or 1) == len(self.steps)
+            selected = evidence == step.id or evidence in batch_write_step_ids(self.group)
+            if selected or (not evidence and whole):
+                payload["progressDelta"] = self.delta
         return payload
 
     def validate_group(self, tool, arguments):
@@ -309,6 +316,9 @@ class CallBatch:
                 self.stop_kind = "write" if was_write_group else "observation" if self.committed else "step"
                 if was_write_group and pending_write(status, rows[-1]):
                     self.pending_step_ids = current_group_ids
+                elif was_write_group and not self.write_failure and incomplete_observation(rows[-1]):
+                    self.stop_kind = "observation"
+                    self.incomplete.extend(current_group_ids)
                 elif not self.write_failure:
                     self.failed_step_ids = current_group_ids
                 self.blocked_inputs = [field for later in self.steps[self.index:]
@@ -318,10 +328,12 @@ class CallBatch:
             else:
                 if partial_read:
                     self.incomplete.append(step.id)
-                if self.delta and not progress_result_confirmed(ensure_dict(result)):
-                    # Reading a pending job succeeded. Later independent reads cannot confirm that job.
+                if self.delta and not self.delta.get("stepId") and (
+                        step.target.preview_for or self.resolved_arguments[step.id].get("preview") is True
+                        or ensure_dict(result).get("preview") is True or not progress_result_confirmed(ensure_dict(result))):
+                    # A later read cannot turn a preview or pending job into a confirmed whole-call result.
                     self.delta = None
-                    row["progressDelta"] = {"applied": False, "reason": "unconfirmed"}
+                    row.setdefault("progressDelta", {"applied": False, "reason": "unconfirmed"})
                 if any(step.id in s.dependencies for s in self.steps[self.index:]):
                     self.sources[step.id] = result
             if not self.stop_reason and terminal is None:
@@ -359,6 +371,8 @@ class CallBatch:
             result["committedStepIds"] = self.committed
             if self.stop_kind == "observation" or self.blocked_steps:
                 result.update(observationComplete=False, summary="写已提交、观察未完成")
+        if self.stop_kind == "observation" and self.incomplete:
+            result.update(observationComplete=False, failureKind="observation")
         if self.pending_step_ids:
             result["pendingStepIds"] = self.pending_step_ids
         if self.failed_step_ids:

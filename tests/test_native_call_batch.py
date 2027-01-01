@@ -207,7 +207,7 @@ def test_rejected_resume_keeps_prior_group_state_and_lists_remaining_steps(pendi
     resume = {
         "callId": "group", "nextIndex": 2, "progressDelta": None,
         "steps": [{"id": "read"}, {"id": "write"}, {"id": "verify"}, {"id": "save"}],
-        "currentGroupStepIds": ["write"], "committedStepIds": ["prior-write"],
+        "currentGroupStepIds": ["write"], "committedStepIds": ["prior-write"], "incompleteStepIds": ["read"],
         "receipt": {"observations": [{"stepId": "read"}, {"stepIds": ["write"]}]},
     }
     receipt = resume.pop("receipt")
@@ -219,5 +219,58 @@ def test_rejected_resume_keeps_prior_group_state_and_lists_remaining_steps(pendi
     projected = batch.project(observations)
     assert projected["committedStepIds"] == (["prior-write"] if pending else ["prior-write", "write"])
     assert projected.get("pendingStepIds", []) == (["write"] if pending else [])
+    assert projected["incompleteStepIds"] == ["read"]
     assert projected["notExecuted"] == ["verify", "save"]
     assert projected["failedStepIds"] == ["verify"]
+
+
+@pytest.mark.parametrize("status, coverage", [
+    ("failed", {}), ("running", {}), ("completed", {"sourceIncomplete": True}),
+    ("completed", {"taskStatus": "report_only"}),
+])
+def test_inconclusive_child_summary_is_visible_but_cannot_supply_a_target(tmp_path, status, coverage):
+    from backend.agent.batch_arguments import BatchError, _field
+    from backend.agent.child_results import query_receipt
+    receipt = query_receipt({"taskId": "child", "ok": True, "status": status, "summary": "candidate.txt",
+                             "plannerEvidence": {"evidenceCoverage": coverage}})
+    gateway, model, invoked = setup_gateway(tmp_path, [batch(
+        read("source", "child", "report_lookup"), read({"$from": "child", "pointer": "/task/summary"}, "use"),
+        read({"$from": "child", "pointer": "/task/status"}, "state"), read("independent", "other")), finish])
+    gateway.register_tool("report_lookup", "Inspect a report.", "read/debug", lambda _: receipt, write=False)
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert [params["path"] for params in invoked] == [status, "independent"]
+    assert batch_result(model)["batch"]["notExecuted"] == ["use"]
+    assert receipt["task"]["summary"] == "candidate.txt"
+    assert _field(receipt, "/taskId", "child", for_write=False) == "child"
+    for pointer in ("/summary", "/task/summary", "/task"):
+        with pytest.raises(BatchError):
+            _field(receipt, pointer, "child", for_write=True)
+    receipt["task"].update(hasMore=True, nextOffset=4, nextRequest={"arguments": {"offset": 4}})
+    assert _field(receipt, "/task/hasMore", "child", for_write=False) is True
+    assert _field(receipt, "/task/nextOffset", "child", for_write=False) == 4
+    with pytest.raises(BatchError):
+        _field(receipt, "/task/nextOffset", "child", for_write=True)
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_paging_a_child_report_preserves_the_original_evidence(tmp_path, verified):
+    from backend.agent.child_results import query_receipt
+    from tests.test_native_runtime_gateway import call
+
+    gateway, model, invoked = setup_gateway(tmp_path, [])
+    report = query_receipt({"ok": True, "taskId": "child", "status": "completed", "summary": "candidate.txt",
+                            "details": "long report " * 2000,
+                            "plannerEvidence": {"evidenceCoverage": {"sourceIncomplete": not verified}}})
+    gateway.register_tool("vrcforge_read_subagent", "Read report.", "read/debug", lambda _: report, write=False)
+    def inspect(request):
+        lookup = next(m for m in request["messages"] if m.get("tool_call_id") == "lookup")
+        ref = json.loads(lookup["content"])["observations"][0]["handoffReceipt"]["resultRef"]
+        return batch({"id": "page", "tool": "vrcforge_read_tool_result", "arguments": {
+            "resultRef": ref, "jsonPointer": "/summary" if verified else "/task/summary"}},
+            read({"$from": "page", "pointer": "/items/0/value"}, "use"), read("independent", "other"))
+    model.replies = iter([call("lookup", "vrcforge_read_subagent", {"taskId": "child"}), inspect, finish])
+    result = run(gateway, tmp_path, maxAgenticTurns=3)
+    page = result["steps"][1]["result"]
+    assert page["items"][0]["value"] == "candidate.txt"
+    assert [row["path"] for row in invoked] == (["candidate.txt"] if verified else []) + ["independent"]
+    assert batch_result(model)["batch"]["notExecuted"] == ([] if verified else ["use"])

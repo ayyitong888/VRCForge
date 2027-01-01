@@ -44,6 +44,13 @@ def source_page_extent(progress):
             if key not in {"nextRequest", "nextCursor"} and type(value) is int and value >= 0}
 
 
+def published_coordinates(page):
+    """Use only public navigation facts, never the contents of a continuation request."""
+    if page.get("ambiguous") or type(page.get("hasMore")) is not bool:
+        return {}
+    return {"hasMore": page["hasMore"], **source_page_extent(page_progress(page))}
+
+
 def source_completeness(result: Mapping) -> list[dict[str, object]]:
     """Carry only declared coverage facts, separately from the page being read."""
     scopes = [("", result)] + [

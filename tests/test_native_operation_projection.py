@@ -263,3 +263,51 @@ def test_invalid_directory_arguments_return_only_current_schema_then_recover(tmp
                           lambda p: seen.append(p["gameObjectPath"]) or {"ok": True}, effect=tool.effect)
     run(gateway, tmp_path)
     assert seen == ["Avatar"] and len(model.requests) == 3
+
+
+@pytest.mark.parametrize("preview_flag", [False, True])
+@pytest.mark.parametrize("preview_first", [True, False])
+@pytest.mark.parametrize("purpose", ["create", "preview", "read"])
+def test_preview_and_read_only_advance_their_own_todo(tmp_path, monkeypatch, preview_flag, preview_first, purpose):
+    from dataclasses import replace
+    from backend.agent.planner import RuntimePlannerService
+    from backend.unity.transaction_contract import PREVIEW
+    from tests.test_dashboard_server import _TestRuntimePlannerDesktop
+    from tests.test_native_call_batch import batch, batch_result, read
+    from backend.host.gateway import AgentGateway
+    from tests.test_native_runtime_gateway import NativeModel, NativeTurn
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    status = create_todo(gateway, tmp_path)
+    item = {"id": "inspect", "title": "Create the object New in the scene", "status": "pending"}
+    args = {"projectPath": str(tmp_path), "steps": [{"id": "p", "op": "create", "args": {"name": "New"}}]}
+    delta = dict(DELTA)
+    if purpose == "preview":
+        item.update(title="Preview the proposed change", completionChecks=[{"tool": PREVIEW, "arguments": args}])
+    if purpose == "read":
+        item.update(title="Inspect file")
+        delta["stepId"] = "read"
+    gateway.progress_writes.replace({"sessionId": "native-session", "projectRoot": str(tmp_path), "items": [item]})
+    seen = []
+    def preview(params):
+        seen.append("preview")
+        return {"ok": True, "diff": [1], **({"preview": True} if preview_flag else {})}
+    gateway._tools[PREVIEW] = replace(composition.AGENT_GATEWAY._tools[PREVIEW], handler=preview)
+    gateway.register_tool("vrcforge_read_text_file", "Read fixture.", "read/debug", lambda _: seen.append("read") or {
+        "ok": True, "text": "A file unrelated to the scene."}, write=False)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    _set_mode(gateway, "roslyn_full_auto")
+    steps = [{"id": "preview", "tool": "unity_execute_transaction", "arguments": {"mode": "preview", **args}},
+             read("doc.txt", "read")]
+    if not preview_first:
+        steps.reverse()
+    model = NativeModel([batch(*steps, progressDelta=delta), finish])
+    gateway.bind_runtime_planner(RuntimePlannerService(catalog=composition.create_runtime_planner_catalog(),
+        desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn()))
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert seen == [s["id"] for s in steps], batch_result(model)
+    assert status() == ("pending" if purpose == "create" else "completed")
+    receipt = batch_result(model)
+    assert not receipt["batch"].get("committedStepIds")
+    if purpose == "read":
+        assert [row["stepId"] for row in receipt["observations"] if row.get("progressDelta", {}).get("applied")] == ["read"]

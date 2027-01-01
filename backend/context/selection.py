@@ -59,6 +59,11 @@ def batch_dispatcher(single, tools, *, preview_refs=True):
     if independent:
         availability += f"Independent writers: {independent}. Isolate each for its own approval and recovery. "
     key = {"type": "string", "minLength": 1}
+    progress = fields.get("progressDelta")
+    if progress:
+        progress = {**progress, "description": progress["description"] +
+                    " Optionally use stepId for one independent TODO, settled on just that step's confirmed receipt.",
+                    "properties": {**progress["properties"], "stepId": key}}
     step = {"type": "object", "additionalProperties": False,
             "properties": {"id": key, "atomicityGroup": key, "planRef": key,
                            "tool": fields["tool"], "arguments": fields["arguments"]},
@@ -83,7 +88,7 @@ def batch_dispatcher(single, tools, *, preview_refs=True):
         "runtime/dispatch", effect=ToolEffect.SESSION,
         input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
                       "properties": {"steps": {"type": "array", "minItems": 1, "items": step},
-                                     **({"progressDelta": fields["progressDelta"]} if "progressDelta" in fields else {})}},
+                                     **({"progressDelta": progress} if progress else {})}},
     )
 
 
