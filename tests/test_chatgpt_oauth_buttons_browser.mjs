@@ -1,17 +1,10 @@
-// Real React/browser regression for ChatGPT OAuth account-button payloads.
-// The before mode recreates the pre-fix handler in the in-memory bundle only;
-// it never edits the product source and never contacts the OAuth provider.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { build } from "esbuild";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
-const beforeFix = process.env.VRCFORGE_OAUTH_TEST_BEFORE === "1";
-const sourcePath = resolve("src/features/chatgpt-oauth/settings.tsx");
 const fixtureSource = `
   import React from "react";
   import { createRoot } from "react-dom/client";
@@ -34,37 +27,18 @@ const fixtureSource = `
       onProviderConfigChanged={() => {}}
     />;
   }
-  createRoot(document.getElementById("root")).render(<Fixture />);
+  // Observe the committed account list before the passive effect reconciles the selection.
+  function onCommit() {
+    const panel = document.querySelector("[data-chatgpt-oauth-panel]");
+    const selected = panel?.querySelector('[role="combobox"]');
+    if (!selected || selected.value !== window.clickOnSelection) return;
+    delete window.clickOnSelection;
+    const login = [...panel.querySelectorAll("button")].find(b => b.textContent.includes(en.chatgptOAuth.continue));
+    login.click();
+  }
+  createRoot(document.getElementById("root")).render(<React.Profiler id="accounts" onRender={onCommit}><Fixture /></React.Profiler>);
 `;
 
-const plugins = [{
-  name: "oauth-pre-fix-source",
-  setup(buildApi) {
-    buildApi.onLoad({ filter: /settings\.tsx$/ }, async (args) => {
-      if (resolve(args.path) !== sourcePath) return undefined;
-      let source = readFileSync(args.path, "utf8").replace(/\r\n/g, "\n");
-      const selectionEffect = `useEffect(() => {
-    if (!status)`;
-      const guardedSelectionEffect = `useEffect(() => {
-    if ((window as any).__oauthDeferSelectionEffect) return;
-    if (!status)`;
-      assert.ok(source.includes(selectionEffect), "fixture could not locate the account-selection effect");
-      source = source.replace(selectionEffect, guardedSelectionEffect);
-      const fixed = `() => beginChatGptOAuthLogin(
-                endpoint,
-                status?.accounts.some((account) => account.id === selectedAccountId)
-                  ? selectedAccountId
-                  : "",
-              ),`;
-      const legacy = `() => beginChatGptOAuthLogin(endpoint, selectedAccountId),`;
-      if (beforeFix) {
-        assert.ok(source.includes(fixed), "pre-fix fixture could not locate the current guarded handler");
-        source = source.replace(fixed, legacy);
-      }
-      return { contents: source, loader: "tsx", resolveDir: resolve(args.path, "..") };
-    });
-  },
-}];
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: fixtureSource },
   bundle: true,
@@ -72,32 +46,30 @@ const bundle = await build({
   format: "iife",
   jsx: "automatic",
   define: { "process.env.NODE_ENV": '"test"' },
-  plugins,
 });
 
 const requests = [];
-let returnEmptyOnNextStatus = false;
+const pending = [];
+let holdLogin = false;
+let account = "current-account";
 const server = createServer((req, res) => {
   if (req.url === "/api/chatgpt/status" && req.method === "GET") {
-    const accounts = returnEmptyOnNextStatus ? [] : [{ id: "current-account", label: "Synthetic account", email: "", connected: false }];
-    returnEmptyOnNextStatus = false;
+    const accounts = account ? [{ id: account, label: account, email: "", connected: false }] : [];
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ accounts, pending: false, error: "", activeAccountId: "", activeModel: "" }));
+    return res.end(JSON.stringify({ accounts, pending: false, error: "", activeAccountId: "", activeModel: "" }));
   }
   if (req.url === "/api/chatgpt/login" && req.method === "POST") {
     let body = "";
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
       requests.push(JSON.parse(body));
+      if (holdLogin) {
+        pending.push(res);
+        return;
+      }
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ authorizationUrl: "https://auth.openai.com/api/accounts/authorize?synthetic=1" }));
     });
-    return;
-  }
-  if (req.url === "/fixture/empty" && req.method === "POST") {
-    returnEmptyOnNextStatus = true;
-    res.statusCode = 204;
-    res.end();
     return;
   }
   if (req.url === "/fixture.js") {
@@ -119,6 +91,7 @@ let browser;
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage();
+  page.setDefaultTimeout(4500);
   const wait = async (predicate, label) => {
     for (let i = 0; i < 300; i += 1) {
       if (await predicate()) return;
@@ -132,40 +105,50 @@ try {
   await page.getByRole("button", { name: "Sign in to ChatGPT" }).click();
   await wait(() => requests.length === 1, "ordinary login request");
   assert.equal(requests[0].account_id, "current-account", "ordinary login uses the selected existing account");
-  await page.waitForTimeout(30);
-
   await page.getByRole("button", { name: "Add another account" }).click();
   await wait(() => requests.length === 2, "add-account request");
   assert.equal(requests[1].account_id, "", "add-account always uses dynamic registration");
-  await page.waitForTimeout(30);
+  const refresh = page.getByRole("button", { name: "Refresh model list" });
+  const login = page.getByRole("button", { name: "Sign in to ChatGPT" });
+  await refresh.click({ trial: true });
+  holdLogin = true;
+  account = "replacement-account";
+  await page.evaluate((value) => { window.clickOnSelection = value; }, account);
+  await refresh.click();
+  await wait(() => pending.length === 1, "stale selection at account replacement");
+  assert.equal(requests[2].account_id, "", "a stale ID must not be sent or silently replaced with another ID");
 
-  // Keep the selected ID stale after the refreshed status becomes empty so the
-  // real rendered button handler is exercised before its selection effect runs.
-  await page.evaluate(() => { window.__oauthDeferSelectionEffect = true; });
-  await page.evaluate(() => fetch("/fixture/empty", { method: "POST" }));
-  await page.evaluate(() => {
-    window.__staleClick = new Promise((resolveClick) => {
-      const panel = document.querySelector("[data-chatgpt-oauth-panel]");
-      const clickBeforeSelectionEffect = () => {
-        const select = panel?.querySelector('[role="combobox"]:not([data-chatgpt-model-select])');
-        if (!select || select.value !== "") return;
-        const button = Array.from(panel.querySelectorAll("button")).find((item) => item.textContent?.includes("Sign in to ChatGPT"));
-        if (!button) return;
-        observer.disconnect();
-        button.click();
-        resolveClick();
-      };
-      const observer = new MutationObserver(clickBeforeSelectionEffect);
-      observer.observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ["value"] });
-    });
-  });
-  await page.getByRole("button", { name: "Refresh model list" }).click();
-  await page.evaluate(() => window.__staleClick);
-  await wait(() => requests.length === 3, "stale-selection ordinary login request");
-  assert.equal(requests[2].account_id, "", "a selected ID absent from refreshed status becomes dynamic registration");
+  // The change of account invalidated the first action. A new login must be
+  // available even while the old request is outstanding.
+  await login.click();
+  await wait(() => pending.length === 2, "login with the replacement account");
+  assert.equal(requests[3].account_id, account);
+  const stale = page.waitForResponse(response => response.status() === 409);
+  pending.shift().writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ error: "previous account" }));
+  await (await stale).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await login.isDisabled(), true, "old completion must not release the new login");
+  assert.equal(await page.getByRole("alert").count(), 0, "old error must not surface for the new account");
+  pending.shift().writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ authorizationUrl: "https://example.invalid/authorize" }));
+  holdLogin = false;
+  await refresh.click({ trial: true });
+  account = "";
+  await page.evaluate(() => { window.clickOnSelection = ""; });
+  await refresh.click();
+  await wait(() => requests.length === 5, "stale selection with empty account list");
+  assert.equal(requests[4].account_id, "");
+  await login.click();
+  await wait(() => requests.length === 6, "empty account list login");
+  assert.equal(requests[5].account_id, "");
+  await page.route("**/api/chatgpt/status", (route) => route.fulfill({ status: 503, json: { error: "no status" } }));
+  await page.reload();
+  await page.getByRole("button", { name: "Sign in to ChatGPT" }).click();
+  await wait(() => requests.length === 7, "login with unavailable status");
+  assert.equal(requests.at(-1).account_id, "");
 
-  console.log(`${beforeFix ? "pre-fix expected failure fixture" : "current source"}: rendered OAuth button payload contract passed`);
+  console.log("Rendered OAuth login and add-account buttons sent current, replaced and empty account payloads");
 } finally {
+  for (const response of pending) response.end();
   if (browser) await browser.close();
   await new Promise((resolveServer) => server.close(resolveServer));
 }
