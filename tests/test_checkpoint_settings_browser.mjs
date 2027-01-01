@@ -140,6 +140,8 @@ try {
   const automatic = page.getByRole("checkbox", { name: "Automatic checkpoints" });
   assert.equal(await automatic.isChecked(), true);
   const boxes = page.getByRole("listitem").getByRole("checkbox");
+  assert.equal(await page.getByText("Latest retained", { exact: true }).count(), 2);
+  assert.equal(await page.getByText("Retained for recovery", { exact: true }).count(), 1);
   assert.equal(await boxes.count(), 3);
   assert.equal(await boxes.nth(0).isEnabled(), true);
   assert.equal(await boxes.nth(1).isEnabled(), true);
@@ -167,6 +169,14 @@ try {
   assert.deepEqual(await page.evaluate(() => window.deleted), []);
   await page.getByRole("button", { name: "Delete selected", exact: true }).click();
   const confirm = page.getByRole("button", { name: /Delete 1 selected archive/ });
+  // Adding another target must first update the confirmation, even though the original remains selected.
+  await interrupted.check();
+  await confirm.click();
+  assert.deepEqual(await page.evaluate(() => window.deleted), []);
+  await page.getByRole("button", { name: /Delete 2 selected archive/ }).waitFor();
+  await interrupted.uncheck();
+  await warning.waitFor({ state: "detached", timeout: 3000 });
+  await page.getByRole("button", { name: "Delete selected", exact: true }).click();
   await confirm.evaluate(button => button.click());
   assert.deepEqual(await page.evaluate(() => window.deleted), [], "synthetic click cannot confirm a deletion");
   await confirm.click();
