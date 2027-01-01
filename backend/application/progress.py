@@ -15,7 +15,8 @@ from agent_receipt_facts import extract_receipt_facts
 from agent_question_service import AgentQuestionServiceError
 from backend.common.values import ensure_dict
 from backend.providers.configuration_service import ProviderApiConfig
-from backend.tasks.progress import AgentProgressDomain, ProgressEvidence, _step_refs, cited_progress_refs, progress_investigation_uses
+from backend.tasks.progress import (AgentProgressDomain, ProgressEvidence, _step_refs, cited_progress_refs,
+                                    progress_investigation_uses, progress_result_confirmed)
 from backend.tasks import todo_milestones
 from backend.tasks.todo_gates import UNCHECKED_TODO_STATUSES
 from backend.tools.contracts import AgentGatewayError
@@ -167,9 +168,7 @@ class ProgressWrites:
         """Apply a monotonic change under the same lock and evidence rules as progress_update."""
         outcome = receipt["outcome"]
         result = receipt["result"]
-        if (outcome.get("status") not in {"ok", "done"} or result.get("ok") is False
-                or result.get("status") in {"partial", "cancelled", "queued", "pending", "error"}
-                or result.get("verified") is False):
+        if outcome.get("status") not in {"ok", "done"} or not progress_result_confirmed(result):
             return {"applied": False, "reason": "unconfirmed"}
         identity = delta["progressId"]
         params = {"sessionId": session_id, "projectRoot": project_root, "status": delta["status"]}

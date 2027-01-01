@@ -59,6 +59,21 @@ def test_batch_is_a_fixed_native_dispatcher_with_a_flat_step_contract():
 
 
 @pytest.mark.parametrize("queued", [False, True])
+def test_delta_is_discoverable_only_with_current_progress_authority(queued):
+    progress = replace(CONTROL, name="update_item", runtime_name="vrcforge_progress_update")
+    live = replace(LIVE, visible_tools=(*LIVE.visible_tools, progress))
+    for scope in ({}, {"skillPolicy": {"disallowedTools": [progress.runtime_name]}}, {"childReadOnly": True}):
+        _, tools = project(live, queued=queued, **scope)
+        for name in ("call_batch", "call_tool"):
+            dispatcher = next(tool for tool in tools if tool.name == name)
+            fields = dispatcher.input_schema["properties"]
+            assert ("progressDelta" in fields) == (not scope)
+            if not scope:
+                assert "top-level" in fields["progressDelta"]["description"]
+                assert fields["progressDelta"]["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("queued", [False, True])
 def test_registered_alias_needs_unique_current_route_and_uses_the_same_schema(queued):
     _, tools = project(queued=queued)
     for arguments in ({"key": "x"}, {"key": 1}):
@@ -152,6 +167,7 @@ def test_live_writer_owns_independent_and_shared_execution_separately(shared):
     catalog = replace(LIVE, visible_tools=(READ, PREVIEW, writer))
     request, tools = project(catalog)
     text = next(row["function"]["description"] for row in request["tools"] if row["function"]["name"] == "call_batch")
+    assert "vrcforge_execute_transaction" not in text and "mode=preview" in text
     assert "Independent writers: edit" in text and "group preflight: edit" not in text
     first = {"id": "a", "tool": WRITE.name, "arguments": {"mode": "apply"}}
     second = {**first, "id": "b"}
@@ -165,7 +181,9 @@ def test_live_writer_owns_independent_and_shared_execution_separately(shared):
             parse_batch(same, tools, catalog)
         transaction = PlannerTool("public_transaction", "Apply.", "write", NAME, write=True, input_schema=SCHEMA)
         catalog = replace(catalog, visible_tools=(*catalog.visible_tools, transaction))
-        _, tools = project(catalog)
+        request, tools = project(catalog)
+        text = next(row["function"]["description"] for row in request["tools"] if row["function"]["name"] == "call_batch")
+        assert "public_transaction" in text and "group preflight: edit" in text
         assert not any(step.independent for step in parse_batch(same, tools, catalog)[0])
     else:
         with pytest.raises(BatchError, match="invalid_group"):
@@ -198,6 +216,8 @@ def test_batch_reports_session_control_as_a_separate_top_level_action():
     with pytest.raises(BatchError, match="Session and control operations are top-level calls") as error:
         parse_batch(raw, tools, catalog)
     assert error.value.issues[0]["code"] == "separate_action"
+    assert "call_tool" in str(error.value) and CONTROL.name in str(error.value)
+    assert decode(tools, CONTROL.name, {}, catalog)[0] is not None
 
 
 def test_unstageable_dependency_is_explained_before_the_first_read():

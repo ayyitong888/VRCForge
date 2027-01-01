@@ -131,6 +131,33 @@ def test_progress_delta_only_after_success_and_never_in_business_arguments(tmp_p
     assert sum(step.get("progressDelta", {}).get("applied") is True for step in result["steps"]) == 1
 
 
+def test_preview_registration_prevents_delta_even_without_preview_result_flag(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from backend.agent.planner import RuntimePlannerService
+    from backend.host.gateway import AgentGateway
+    from backend.unity.transaction_contract import PREVIEW
+    from tests.test_dashboard_server import _TestRuntimePlannerDesktop
+    from tests.test_native_runtime_gateway import NativeModel, NativeTurn
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    status = create_todo(gateway, tmp_path)
+    seen = []
+    gateway._tools[PREVIEW] = replace(composition.AGENT_GATEWAY._tools[PREVIEW],
+        handler=lambda args: seen.append(args) or {"ok": True, "diff": [1]})
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    args = {"projectPath": str(tmp_path), "steps": [{"id": "p", "op": "create", "args": {"name": "New"}}]}
+    model = NativeModel([call("preview", "call_tool", {"tool": "unity_execute_transaction",
+        "arguments": {**args, "mode": "preview"}, "progressDelta": DELTA}), finish])
+    _set_mode(gateway, "roslyn_full_auto")
+    gateway.bind_runtime_planner(RuntimePlannerService(catalog=composition.create_runtime_planner_catalog(),
+        desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn()))
+    response = run(gateway, tmp_path, maxAgenticTurns=2)
+    assert len(seen) == 1 and "mode" not in seen[0] and "progressDelta" not in seen[0]
+    assert response["steps"][0]["outcome"]["status"] == "ok"
+    assert response["steps"][0]["progressDelta"] == {"applied": False, "reason": "unconfirmed"}
+    assert status() == "pending"
+
+
 def test_write_delta_waits_for_approval_and_verified_result(tmp_path):
     project = tmp_path / "UnityProject"
     gateway, _, invoked = _write_gateway_for_mode(tmp_path, [

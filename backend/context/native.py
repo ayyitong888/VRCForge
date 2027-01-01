@@ -256,7 +256,7 @@ def build_native_plan_request(
     )
     if any(tool.name in tool_selection.RUNTIME_DISPATCH_NAMES for tool in dispatch_tools):
         raise ValueError("Native runtime control name conflicts with the catalog.")
-    dispatcher = tool_selection.single_dispatcher(catalog, child_read_only, checkpoint_choice_schema)
+    dispatcher = tool_selection.single_dispatcher(dispatch_tools, child_read_only, checkpoint_choice_schema)
     navigation = [tool_contracts.PlannerTool(name, description, "runtime/navigation", runtime_name="vrcforge_" + name,
                               effect=ToolEffect.SESSION,
                               input_schema=planner_schemas.planner_tool_input_schema("vrcforge_" + name, tool_block_ids=tool_block_ids)) for name, description in (
