@@ -48,8 +48,8 @@ class CallBatch:
         self.source_id = None
 
     @classmethod
-    def resume_from(cls, resume, result, tools, catalog, project_root, plans=None):
-        """Revalidate a saved batch plan and continue strictly after one completed write group."""
+    def resume_from(cls, resume, result, tools, catalog, project_root, *, pending, plans=None):
+        """Revalidate the saved steps after an approved write group returned its receipt."""
         from dataclasses import replace
 
         if (not isinstance(resume, dict) or resume.get("schema") != "vrcforge.call_batch.resume.v1"
@@ -100,7 +100,8 @@ class CallBatch:
         parsed.sources = dict(resume.get("sources") or {})
         parsed.committed = list(resume.get("committedStepIds") or ())
         parsed.incomplete = list(resume.get("incompleteStepIds") or ())
-        if inspect_invocation("pending", result):
+        # The approval receipt classified the original result, even if the loop no longer has it.
+        if pending:
             parsed.pending_step_ids = completed_ids
         else:
             parsed._accept_group(completed_ids, result)
@@ -143,6 +144,7 @@ class CallBatch:
             } for step in self.steps],
             "currentGroupStepIds": group_ids,
             "nextIndex": next_index,
+            "nextDependencies": self.steps[next_index].dependencies,
             "progressDelta": self.delta,
             "sources": self.sources,
             "committedStepIds": self.committed,
@@ -245,11 +247,15 @@ class CallBatch:
             scope = current
 
     def _skip_missing_inputs(self, *, resuming=False):
-        """A missing field bars its consumers, not the other reads in this run."""
+        """After an unverified invocation only the next resolvable reads may run."""
         while self.index < len(self.steps):
             step = self.steps[self.index]
             if step.target.write:
-                if self.blocked_steps:
+                if self.pending_step_ids:
+                    if resuming:
+                        raise BatchError(step.path, "scope_changed", "The next inspection is no longer read-only.")
+                    self.stop_reason = "pending"
+                elif self.blocked_steps:
                     self.stop_reason = "dependency_unavailable"
                 return
             if not step.dependencies:
@@ -263,8 +269,12 @@ class CallBatch:
                 self.blocked_inputs.append(field)
                 # Admission of a resumed call needs either a runnable read or a rejection.
                 # Never advance past a missing observation into the next write group.
-                if resuming and (self.index + 1 == len(self.steps) or self.steps[self.index + 1].target.write):
+                if resuming and (self.pending_step_ids or self.index + 1 == len(self.steps)
+                                 or self.steps[self.index + 1].target.write):
                     raise
+                if self.pending_step_ids:
+                    self.stop_reason = "pending"
+                    return
                 self.blocked_steps[step.id] = {"source": source, **exc.issues[0]}
                 self.index += 1
             else:
@@ -307,8 +317,7 @@ class CallBatch:
             current_group_ids = batch_write_step_ids(self.group) if self.group else [step.id]
             self.index += len(self.group) or 1
             partial_read = not step.target.write and status == "truncated"
-            if (was_write_group and inspect_invocation(status, result) and self.index < len(self.steps)
-                    and not any(item.target.write for item in self.steps[self.index:])):
+            if was_write_group and inspect_invocation(status, result) and self.index < len(self.steps):
                 self.pending_step_ids = current_group_ids
             elif not success:
                 self.stop_reason = self.stop_reason or str(status or "unverified")
@@ -394,7 +403,7 @@ def next_action(turn, call, tools, catalog, project_root, classify):
                     raise BatchError("steps", "resume_call", "The saved batch continuation does not match this call.")
                 turn.batch = CallBatch.resume_from(
                     plan, resume["result"], tools, catalog, project_root,
-                    plans=turn.preview_plans,
+                    plans=turn.preview_plans, pending=bool(resume["receipt"]["batch"].get("pendingStepIds")),
                 )
                 turn.batch.prior_observations = resume["receipt"]["observations"]
                 turn.batch._skip_missing_inputs(resuming=True)
