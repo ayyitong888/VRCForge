@@ -372,16 +372,22 @@ def test_stdio_independent_searches_preserve_scope_and_follow_one_page(monkeypat
                     "_meta": {"toolBlock": LEAF, "permission": "write"}, "inputSchema": {"type": "object"}})
     request, bridge = stdio_requester(monkeypatch, transport, "planning", fixture)
     tool = "vrcforge_list_tool_blocks"
-    args = {"queries": ["mixer channel", "zzzzunmatched", names[0]], "block": LEAF}
+    args = {"queries": ["mixer channel 未知", "zzzzunmatched", names[0]], "block": LEAF}
     result = request("tools/call", name=tool, arguments=args)["result"]
     assert result["isError"] is False
     content = result["structuredContent"]
     assert content["fallbackCall"] == {"name": tool, "arguments": {"block": LEAF}}
     page, empty, exact = content["results"]
+    assert page["matchedTerms"] == ["mixer", "channel"] and page["unmatchedTerms"] == ["未知"]
+    assert empty["matchedTerms"] == [] and empty["unmatchedTerms"] == ["zzzzunmatched"]
+    assert exact["unmatchedTerms"] == []
+    text_page = json.loads(result["content"][0]["text"])["results"][0]
+    assert text_page["matchedTerms"] == page["matchedTerms"]
+    assert text_page["unmatchedTerms"] == page["unmatchedTerms"]
     assert [row["query"] for row in content["results"]] == args["queries"]
     assert empty["status"] == "empty" and not empty["hasMore"]
     assert exact["matches"][0]["loadCall"]["arguments"] == {"block": LEAF, "toolNames": [names[0]]}
-    assert page["nextCall"] == {"name": tool, "arguments": {"block": LEAF, "query": "mixer channel", "cursor": 8}}
+    assert page["nextCall"] == {"name": tool, "arguments": {"block": LEAF, "query": args["queries"][0], "cursor": 8}}
     tail = request("tools/call", **page["nextCall"])["result"]["structuredContent"]
     assert not tail["hasMore"]
     assert sorted(n for item in (page, tail) for m in item["matches"] for n in m["toolNames"]) == sorted(names)

@@ -51,6 +51,8 @@ def test_mixed_unity_query_can_be_refined_to_find_the_dialog_probe():
     scope = {"tools": [], "exposureLayer": "execution", "projectContextActive": True}
     mixed = load({**scope, "query": "Unity 卡住"})
     assert mixed["ok"] and mixed["query"] == "Unity 卡住"
+    assert mixed["matchedTerms"] == ["Unity"]
+    assert mixed["unmatchedTerms"] == ["卡住"]
     refined = load({**scope, "query": "inspect Unity editor dialogs"})
     assert any("unity_inspect_unity_editor_dialogs" in row["toolNames"] for row in refined["matches"][:3])
 

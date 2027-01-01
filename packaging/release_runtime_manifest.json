@@ -7,6 +7,7 @@
     "backend/external/resource_contract.py",
     "backend/tools/__init__.py",
     "backend/tools/argument_validation.py",
+    "backend/tools/search_terms.py",
     "backend/transport/__init__.py",
     "backend/transport/stdio.py",
     "backend/unity/__init__.py",

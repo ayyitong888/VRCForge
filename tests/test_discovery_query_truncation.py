@@ -145,7 +145,7 @@ def test_independent_search_results_keep_order_and_page_each_query(tmp_path, mon
     gateway.turns._runtime_planner._catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
     bind_tool_blocks(monkeypatch, composition, gateway)
-    queries = ["inspect meter", "zzzzunmatched", QUERY, "inspect meter"]
+    queries = ["inspect meter 缺词", "zzzzunmatched", QUERY, "inspect meter 缺词"]
     args = {"queries": queries, "tools": [], "source": "native"}
 
     def observation(request, call_id):
@@ -161,12 +161,16 @@ def test_independent_search_results_keep_order_and_page_each_query(tmp_path, mon
     receipt = observation(model.requests[1], "search")
     first, empty, clipped, last = receipt["toolSearch"]["results"]
     assert first == last and first["status"] == "truncated"
+    assert first["matchedTerms"] == ["inspect", "meter"] and first["unmatchedTerms"] == ["缺词"]
+    assert empty["matchedTerms"] == [] and empty["unmatchedTerms"] == ["zzzzunmatched"]
+    assert "dependencies" not in clipped["unmatchedTerms"]
     assert empty["status"] == "empty" and empty["matches"] == [] and not empty["hasMore"]
     assert clipped["queryTruncated"] and clipped["matches"][0]["toolNames"] == ["unity_scan_materials"]
     assert "companionScope" not in clipped["matches"][0]
     assert last["nextCall"] == {"query": queries[-1], "source": "native", "cursor": 8, "tools": []}
     tail = observation(model.requests[2], "tail")["toolSearch"]
     assert len(tail["matches"][0]["toolNames"]) == 3 and not tail["hasMore"]
+    assert tail["matchedTerms"] == first["matchedTerms"] and tail["unmatchedTerms"] == first["unmatchedTerms"]
     assert not gateway.runtime_sessions.internal_tool_selections("native-session")
     assert "loadedToolDefinitions" not in receipt
 

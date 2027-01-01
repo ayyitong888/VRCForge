@@ -75,6 +75,18 @@ def test_search_returns_full_leaf_and_target_family_without_unrelated_matches():
     assert "sameLeafToolNames" not in match
 
 
+def test_term_feedback_keeps_query_spelling_and_covers_both_pages():
+    tools = tuple(
+        _tool(f"scan_{subject}_{i}", f"vrcforge_scan_{subject}_{i}")
+        for subject in ("avatar", "strasse") for i in range(8)
+    )
+    first = search_tool_leaves("Straße STRASSE avatar カタカナ", tools, {})
+    second = search_tool_leaves(first["query"], tools, {}, cursor=first["nextCursor"])
+    for page in (first, second):
+        assert page["matchedTerms"] == ["Straße", "avatar"]
+        assert page["unmatchedTerms"] == ["カタカナ"]
+
+
 def test_search_required_bundle_uses_same_leaf_scope_family():
     tools = (
         _tool("scan_target", "vrcforge_unity_scan_target"),
@@ -123,6 +135,8 @@ def test_incomplete_keywords_rank_more_topic_hits_first_across_and_within_leaves
 
     result = search_tool_leaves("inspect blendsh wei", tools, {})
 
+    assert result["matchedTerms"] == ["inspect", "blendsh", "wei"]
+    assert result["unmatchedTerms"] == []
     assert [match["leafPath"] for match in result["matches"]] == [BLOCK, original_block]
     assert result["matches"][0]["toolNames"] == ["read_blendshape_weights", "inspect_blendshape_regions"]
     assert result["matches"][1]["toolNames"] == ["inspect_blendshape_morph"]
@@ -233,6 +247,7 @@ def test_explicit_preview_search_loads_blendshape_preview_after_write_and_scan_a
     match = result["matches"][0]
     assert match["leafPath"] == block
     assert match["toolNames"] == ["unity_preview_blendshape_apply"]
+    assert "preview" in result["matchedTerms"]
     assert match["requiredTools"] == []
     assert match["loadCall"] == {"block": block, "tools": ["unity_preview_blendshape_apply"]}
 
@@ -494,6 +509,9 @@ def test_wide_read_query_uses_full_keywords_and_prefers_material_scan():
     assert result["status"] == "ok"
     assert result["matches"][0]["leafPath"] == materials_block
     assert result["matches"][0]["toolNames"] == ["scan_materials"]
+    # The other visible tool mentions readiness, but it did not make the result set.
+    assert "readiness" in result["unmatchedTerms"]
+    assert "materials" in result["matchedTerms"]
     assert all(
         item["leafPath"] != diagnostics_block
         for item in result["matches"][:1]

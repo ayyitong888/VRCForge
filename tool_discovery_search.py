@@ -6,30 +6,8 @@ import re
 from collections.abc import Mapping
 from collections import defaultdict
 
-from backend.tools import QUERY_GUIDANCE, QUERY_MAX_CHARS
-
-
-def _bounded_query(query):
-    original = query.strip()
-    if len(original) <= QUERY_MAX_CHARS:
-        return original, {}
-    words = []
-    size = 0
-    for word in original.split():
-        needed = len(word) + bool(words)
-        if size + needed > QUERY_MAX_CHARS:
-            break
-        words.append(word)
-        size += needed
-    # Never split a keyword. If even the first keyword is too long, return
-    # the normal no-match/root-navigation result with explicit truncation.
-    effective = " ".join(words)
-    return effective, {
-        "queryTruncated": True,
-        "queryLimit": QUERY_MAX_CHARS,
-        "originalQueryChars": len(original),
-        "effectiveQueryChars": len(effective),
-    }
+from backend.tools import QUERY_GUIDANCE
+from backend.tools.search_terms import bounded_query, term_feedback, term_sequence
 
 
 _WRITE_INTENT = frozenset({
@@ -49,10 +27,7 @@ _QUERY_FILLER_WORDS = frozenset({
 
 
 def _terms(value):
-    # Split alpha and numeric runs so compact requests such as ``speed1``
-    # still match the schema's ``speed`` field.
-    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(value or ""))
-    return set(re.findall(r"[a-z]+|[0-9]+|[\u4e00-\u9fff]+", text.casefold()))
+    return set(term_sequence(value))
 
 
 def _english_terms(value):
@@ -107,8 +82,7 @@ def _search_relevance(records, tokens, query):
     if not topic_terms:
         topic_terms = tokens
 
-    query_text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", query)
-    query_sequence = re.findall(r"[a-z]+|[0-9]+|[\u4e00-\u9fff]+", query_text.casefold())
+    query_sequence = term_sequence(query)
 
     documents = {}
     frequencies = defaultdict(int)
@@ -137,6 +111,7 @@ def _search_relevance(records, tokens, query):
     weights = {term: min(2.5, weight) for term, weight in idf.items()}
     read_requested = bool(tokens & _READ_INTENT)
     ranked = {}
+    term_hits = {}
     writer_matches = {}
     for tool in records:
         name, description, schema, block = documents[tool.name]
@@ -151,7 +126,7 @@ def _search_relevance(records, tokens, query):
                 )
                 writer_matches[tool.name] = (round(score, 6), schema_hits)
         subject_words = name | description | schema
-        coverage = 0
+        covered = set()
         topic_score = 0.0
         for term, weight in weights.items():
             # Names, descriptions, and executable schemas carry equal topic
@@ -164,7 +139,7 @@ def _search_relevance(records, tokens, query):
                 # is still a strong topic match; name/action signals only
                 # break ties after the full subject has been compared.
                 topic_score += weight * source_weight
-                coverage += 1
+                covered.add(term)
 
         # Exact action matches help distinguish a scan from another read-only
         # tool in the same domain without letting a common verb dominate.
@@ -179,10 +154,7 @@ def _search_relevance(records, tokens, query):
             if operation and operation[0] in _READ_INTENT:
                 action_score += 1.5
         name_score = sum(weight for term, weight in weights.items() if terms_by_keyword[term] & name)
-        name_sequence = re.findall(
-            r"[a-z]+|[0-9]+|[\u4e00-\u9fff]+",
-            re.sub(r"(?<=[a-z])(?=[A-Z])", " ", tool.name + " " + tool.runtime_name).casefold(),
-        )
+        name_sequence = term_sequence(tool.name + " " + tool.runtime_name)
         # A requested operation immediately followed by its subject is a
         # stronger signal than either token independently (for example,
         # "scan materials"). The subject still has to occur in the name.
@@ -195,11 +167,12 @@ def _search_relevance(records, tokens, query):
                 for index in range(len(name_sequence) - 1)
             ):
                 name_score += subject_weight * 1.5
+        term_hits[tool.name] = covered | (action_terms & (name | description))
         ranked[tool.name] = (
-            round(topic_score, 6), coverage,
+            round(topic_score, 6), len(covered),
             round(name_score, 6), round(action_score, 6),
         )
-    return ranked, prefixes, writer_matches
+    return ranked, prefixes, writer_matches, term_hits
 
 
 def _is_write_intent(tokens):
@@ -275,7 +248,7 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None, s
 
 
 def _search_page(query, records, selections, available_tool_names, source, cursor):
-    query, truncation = _bounded_query(query)
+    query, truncation = bounded_query(query)
     # An explicit preview command asks for a read-only preview, even when the
     # operation being previewed is a write and has a different input schema.
     preview_command = re.match(r"preview(?:\s+|$)", query, re.IGNORECASE)
@@ -288,7 +261,7 @@ def _search_page(query, records, selections, available_tool_names, source, curso
         search_records = [tool for tool in records if not tool.write]
     else:
         search_records = records
-    relevance, prefixes, writer_matches = _search_relevance(search_records, tokens, topic_query)
+    relevance, prefixes, writer_matches, term_hits = _search_relevance(search_records, tokens, topic_query)
     exact_leaf = query.strip().casefold()
     leaf_matches = [t for t in records if t.block.casefold() == exact_leaf]
     exact_tool_matches = [
@@ -373,6 +346,12 @@ def _search_page(query, records, selections, available_tool_names, source, curso
     ))
     ranked = [tool for block in ordered for tool in sorted(
         grouped[block], key=lambda t: (tuple(-part for part in rank(t)), t.name))]
+    # Use all final candidates, not filtered-out tools or just the current page.
+    hits = set()
+    for tool in ranked:
+        hits.update(term_hits.get(tool.name, ()))
+    if preview_command and ranked:
+        hits.add("preview")
     page = ranked[cursor:cursor + 8]
     groups = defaultdict(list)
     for tool in page:
@@ -423,6 +402,7 @@ def _search_page(query, records, selections, available_tool_names, source, curso
     return {
         "query": query,
         **truncation,
+        **term_feedback(query, hits, exact=bool(direct_matches)),
         "status": "truncated" if more_matches else "ok" if results else "empty", "matches": results,
         "truncated": more_matches, "hasMore": more_matches,
         **({"nextCursor": offset, "nextCall": {"query": query, "tools": [], "cursor": offset,
