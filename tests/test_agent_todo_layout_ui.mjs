@@ -1,134 +1,68 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace, unity } from "./test_sidebar_project_navigation_ui.mjs";
 
-const root = resolve(import.meta.dirname, "..");
-const [app, sidebar, sections, todo, runtimeUi, activity, appSidebar, workspaceHeader, dashboard, zhCN, enUS] = await Promise.all([
-  readFile(resolve(root, "src", "App.tsx"), "utf8"),
-  readFile(resolve(root, "src", "features", "runtime", "runtime-sidebar.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "runtime", "project-workbench-sections.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "runtime", "agent-todo-panel.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "runtime", "runtime-sidebar-ui.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "runtime", "runtime-activity-panel.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "sidebar", "app-sidebar.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "workspace", "workspace-header.tsx"), "utf8"),
-  readFile(resolve(root, "backend/host/register_controls.py"), "utf8"),
-  readFile(resolve(root, "src", "locales", "zh-CN.json"), "utf8"),
-  readFile(resolve(root, "src", "locales", "en-US.json"), "utf8"),
-]);
+const { workspace: labels } = en;
+const zh = JSON.parse(await readFile("src/locales/zh-CN.json", "utf8")).workspace;
+assert.equal(zh.userAttachmentSources, "用户附件来源");
+assert.equal(labels.userAttachmentSources, "User attachment sources");
+assert.equal(labels.todo, "Todo");
+assert.ok(zh.todo && zh.noUserAttachmentSources && labels.noUserAttachmentSources);
 
-assert.match(todo, /data-vrcforge-agent-todo/);
-assert.match(todo, /workspace\.todo/);
-assert.match(todo, /progress\.map/);
-assert.match(todo, /progress\.map\(\(item, index\)/);
-assert.match(todo, /index \+ 1/);
-assert.match(todo, /<ol\b/);
-assert.match(todo, /<li/);
-assert.match(todo, /"blocked", \{ icon: Pause, label: "workspace\.progressBlocked"/);
-assert.match(todo, /"failed", \{ icon: CircleAlert/);
-assert.match(todo, /"completed", \{ icon: Check/);
-assert.match(todo, /role="img" aria-label=\{label\}/);
-assert.match(todo, /aria-current=\{active \? "step" : undefined\}/);
-assert.doesNotMatch(todo, /text-red-/);
-assert.doesNotMatch(todo, /item\.summary/);
-assert.match(runtimeUi, /data-app-tooltip=\{label\}/);
-assert.match(runtimeUi, /data-app-tooltip=\{value\}/);
-assert.match(runtimeUi, /data-app-tooltip=\{value \? `\$\{label\}: \$\{value\}` : label\}/);
-assert.match(sidebar, /<AgentTodoPanel progress=\{agentProgress\}/);
-assert.match(sidebar, /data-vrcforge-project-workbench/);
-assert.match(sidebar, /data-vrcforge-environment-status=\{projectWorkspace \? undefined : true\}/);
-assert.match(sections, /title=\{isUnityProject \? t\("workspace\.todo"\) : t\("workspace\.progress"\)\}/);
-assert.match(sections, /title=\{workspaceSectionTitle\}/);
-assert.match(sections, /attachmentCount > 0 \? \(/);
-assert.match(sections, /title=\{t\("workspace\.sources"\)\}/);
-assert.ok(
-  sections.indexOf('title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}') > -1,
-  "Project workbench Progress/TODO title should exist",
-);
-assert.match(sections, /\{subAgentPanel \? <div data-vrcforge-project-sub-agents>\{subAgentPanel\}<\/div> : null\}/);
-assert.ok(sections.indexOf("data-vrcforge-project-sub-agents") < sections.indexOf("title={workspaceSectionTitle}"),
-  "Sub Agents must appear before the workspace/environment section");
-assert.ok(
-  sections.indexOf('title={workspaceSectionTitle}') < sections.indexOf('title={t("workspace.sources")}'),
-  "Workspace/environment must appear before conditional attachment sources",
-);
-assert.match(sections, /subAgentPanel/);
-assert.match(sections, /userAttachmentSources/);
-assert.doesNotMatch(sections, /hasEnvironmentAttention/);
-assert.doesNotMatch(sections, /hasStartupIssue/);
-assert.doesNotMatch(sections, /openDoctor/);
-assert.doesNotMatch(sections, /data-vrcforge-project-environment-doctor/);
-assert.match(appSidebar, /onOpenDoctor/);
-assert.match(appSidebar, /sidebar\.doctor/);
-assert.match(workspaceHeader, /onOpenDoctor/);
-assert.match(workspaceHeader, /showDoctorStartupPrompt/);
-assert.match(workspaceHeader, /onClick=\{onOpenDoctor\}/);
-assert.doesNotMatch(sidebar, /hasEnvironmentAttention/);
-assert.doesNotMatch(sidebar, /hasStartupIssue/);
-assert.doesNotMatch(sidebar, /openDoctor/);
-assert.doesNotMatch(sidebar, /sidebar\.doctor/);
-assert.doesNotMatch(sidebar, /\{hasEnvironmentAttention \|\| hasStartupIssue \? \(/);
-const todoTitleIndex = sections.indexOf('title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}');
-const embeddedTodoIndex = sections.indexOf("<AgentTodoPanelEmbedded progress={agentProgress}");
-const projectTodoBlock = sections.slice(todoTitleIndex, sections.indexOf("data-vrcforge-project-sub-agents"));
-assert.ok(todoTitleIndex >= 0 && embeddedTodoIndex > todoTitleIndex, "Project TODO should use embedded component");
-assert.ok(
-  embeddedTodoIndex < sections.indexOf("data-vrcforge-project-sub-agents"),
-  "Embedded TODO should appear before the optional Sub Agents panel",
-);
-assert.ok(
-  projectTodoBlock.indexOf("<AgentTodoPanel progress={agentProgress}") === -1,
-  "Project-workbench TODO should not reuse full panel in todo section",
-);
-assert.doesNotMatch(sidebar, /activityPanel=\{/);
-assert.match(sections, /workspaceSummary/);
-assert.match(sections, /workspaceChangedFiles/);
-assert.doesNotMatch(sections, /title=\{t\("workspace\.context"\)\}/);
-assert.doesNotMatch(sidebar, /GitBranch|workspace\.changedFiles|workspaceDiff|filesSeen|workspaceDiffStatus/);
-assert.match(app, /agentProgress=\{agentProgress\}/);
-assert.match(app, /const projectChatWorkspace = activeView === "chat" && Boolean\(activeChat\?\.projectPath\)/);
-assert.match(app, /projectWorkspace=\{projectChatWorkspace\}/);
-assert.match(app, /subAgentPanel=\{activeView === "chat" \? subAgentActivityPanel : undefined\}/);
-assert.match(app, /<SubAgentPanel\s+tasks=\{activeSubAgentTasks\}/);
-const subAgents = await readFile(resolve(root, "src/components/subagents/sub-agent-panel.tsx"), "utf8");
-assert.match(subAgents, /const title = t\("workspace\.subAgents"\)/);
-assert.match(subAgents, /<RuntimeSection title=\{title\}[\s\S]*?count=\{threads\.length\}/s);
-assert.match(app, /userAttachmentSources=\{userAttachmentSources\}/);
-assert.match(app, /messageId: item\.id/);
-assert.match(app, /attachment,/);
-assert.match(app, /onLocateUserAttachmentSource=\{locateUserAttachmentSource\}/);
-assert.match(app, /onOpenUserAttachmentSource=\{openUserAttachmentSource\}/);
-assert.match(sections, /onLocateUserAttachmentSource\(source\)/);
-assert.match(sections, /onOpenUserAttachmentSource\(source\)/);
-assert.match(sections, /onLocateUserAttachmentSource && source\.messageId/, "Locate must not be shown for a compacted source whose owning message no longer exists");
-assert.match(sections, /source\.attachment\?\.dataUrl && source\.attachment\.type\.startsWith\("image\/"\)/, "Open is only available for attachments that have a real inline image preview");
-assert.doesNotMatch(app, /RuntimeActivityPanel|runtimeActivityPanel|activityPanel=\{/);
-assert.match(app, /runtimeRuns=\{runtimeRuns\}/);
-assert.match(app, /onSaveOperationAsSkill=\{\(summary\) => void openSkillsWithCapturedPath\(summary\)\}/);
-assert.doesNotMatch(app, /runtimeActivityCount=/);
-assert.doesNotMatch(app, /subAgentCount=/);
-const chatWorkspaceInvocation = app.slice(app.indexOf("<ChatWorkspace"), app.indexOf("\n            />", app.indexOf("<ChatWorkspace")));
-assert.doesNotMatch(chatWorkspaceInvocation, /subAgentPanel=/);
-assert.match(app, /userAttachmentSources=\{userAttachmentSources\}/);
-assert.doesNotMatch(activity, /data-vrcforge-current-progress/);
-assert.doesNotMatch(activity, /progress:\s*AgentProgress\[\]/);
-assert.doesNotMatch(activity, /<RuntimeSection title=\{t\("workspace\.runLedger"\)\}/);
-
-for (const tool of [
-  "vrcforge_progress_list",
-  "vrcforge_progress_replace",
-  "vrcforge_progress_create",
-  "vrcforge_progress_update",
-  "vrcforge_progress_delete",
-]) {
-  assert.ok(dashboard.includes(tool), `Agent TODO CRUD tool is missing: ${tool}`);
+// Registration and CRUD are exercised through the native catalog and handlers in test_progress_tool_contract.py.
+const statuses = ["pending", "in_progress", "blocked", "failed", "completed", "cancelled"];
+const markers = [labels.progressPending, labels.progressInProgress, labels.progressBlocked, en.skillStatus.failed,
+  labels.progressCompleted, labels.progressCancelled];
+const items = statuses.map((status, i) => ({
+  progressId: "item-" + i, title: "Step " + i, status, summary: "Internal detail " + i,
+}));
+const owner = history("project", unity), quick = history("quick");
+const fixture = await createStartupBrowserFixture();
+try {
+  const { page, errors } = await openWorkspace(fixture.openStartup, {
+    chats: [owner, quick], selectedProjectPath: unity.path,
+    respond: async ({ path }, route) => {
+      if (path !== "/api/app/runtime/snapshot") return;
+      await route.fulfill({ json: { ok: true, progress: { items } } });
+      return true;
+    },
+  });
+  const todo = page.getByRole("region", { name: labels.todo, exact: true });
+  for (const chat of [owner, quick]) {
+    await page.locator('[data-vrcforge-chat-id="' + chat.id + '"]').click();
+    await page.getByText(chat.items[0].text, { exact: true }).first().waitFor();
+    const rail = page.locator(chat.projectPath ? "[data-vrcforge-project-workbench]" : "[data-vrcforge-environment-status]");
+    await rail.getByText(items[0].title, { exact: true }).waitFor();
+    assert.equal(await todo.count(), 1);
+    assert.equal(await todo.locator("[data-runtime-section-count]").innerText(), "1/6");
+    assert.equal(await rail.getByText(en.sidebar.doctor, { exact: true }).count(), 0);
+    assert.equal(await rail.locator("[data-vrcforge-runtime-activity-panel]").count(), 0);
+    const rows = todo.locator("ol").getByRole("listitem");
+    assert.equal(await rows.count(), items.length);
+    assert.equal(await todo.getByText(/Internal detail/).count(), 0);
+    assert.equal(await todo.locator('[aria-current="step"]').count(), 1);
+    for (const [i, item] of items.entries()) {
+      const row = rows.nth(i);
+      assert.ok(await row.getByText(item.title, { exact: true }).isVisible());
+      assert.equal(await row.getAttribute("data-vrcforge-agent-todo-status"), item.status);
+      assert.equal(await row.getAttribute("aria-current"), i === 1 ? "step" : null);
+      const icon = row.getByRole("img", { name: markers[i], exact: true });
+      assert.ok(await icon.isVisible());
+      if (i < 2) assert.equal(await icon.innerText(), String(i + 1));
+      else assert.equal(await icon.locator("svg").count(), 1);
+    }
+    const toggle = todo.getByRole("button", { name: labels.todo, exact: true });
+    assert.equal(await toggle.evaluate(el => document.getElementById(el.getAttribute("aria-controls"))?.contains(el.closest("section").querySelector("ol"))), true);
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(await rows.first().isVisible(), false);
+    await toggle.click();
+    await rows.first().waitFor();
+  }
+  await page.getByRole("button", { name: en.sidebar.doctor, exact: true }).first().click();
+  await page.locator("[data-vrcforge-environment-status]").waitFor({ state: "hidden" });
+  assert.deepEqual(errors, []);
+} finally {
+  await fixture.close();
 }
-
-assert.match(zhCN, /"todo"\s*:/);
-assert.match(zhCN, /"userAttachmentSources":\s*"用户附件来源"/);
-assert.match(enUS, /"todo"\s*:\s*"Todo"/);
-assert.match(enUS, /"userAttachmentSources":\s*"User attachment sources"/);
-assert.match(zhCN, /"noUserAttachmentSources":/);
-assert.match(enUS, /"noUserAttachmentSources":/);
-
-console.log("agent TODO upper-right layout contract: ok");

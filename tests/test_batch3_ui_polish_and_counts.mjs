@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
+import { readFile } from "node:fs/promises";
+import postcss from "postcss";
+import tailwind from "tailwindcss";
+import { chromium } from "playwright";
 import Module from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -184,23 +187,37 @@ assert.equal(toolOperationDisplayKey("unity_read_installed_skill"), "agent.timel
   assert.ok(!detailHtml.includes(">Tool<"), "tool detail header does not render bare English Tool");
 }
 
-// 4. Unified spacing CSS and QuestionCaptureGallery margins
-{
-  const css = fs.readFileSync("src/styles.css", "utf8");
-  assert.ok(css.includes("[data-vrcforge-turn-timeline] > [data-agent-process-row] + [data-agent-process-row]"));
-  assert.ok(css.includes("[data-agent-process-body] > [data-agent-process-row] + [data-agent-process-row]"));
-  const galleryHtml = renderQuestionGallery({
-    captures: [{ resourceUri: "vrcforge://scene-capture-preview/abc", label: "Front", sessionId: "s1", clientTurnId: "t1" }],
-  });
-  assert.ok(galleryHtml.includes("mt-2.5 mb-0"), "QuestionCaptureGallery uses clean top/bottom spacing");
-}
-
-// 5. SubAgentStartRow: 1-member with onOpen opens directly on 1 click; 2-member keeps expandable list
+// 4–5. Spacing and SubAgentStartRow: 1-member with onOpen opens directly on 1 click; 2-member keeps expandable list
 {
   const ev1 = { id: "subagent-event-task-1-1", kind: "subagent", sequence: 1, timestamp: "2026-12-24T01:00:00Z", payload: { label: "Execution worker", subagentStatus: "completed", subagentRole: "execution_worker" } };
   const ev2 = { id: "subagent-event-task-2-1", kind: "subagent", sequence: 2, timestamp: "2026-12-24T01:00:01Z", payload: { label: "Read-only LLM sub-agent", subagentStatus: "completed", subagentRole: "read_only" } };
   const singleHtml = renderSubAgentStartRow({ events: [ev1], onOpen: () => {} });
   assert.ok(!singleHtml.includes("aria-expanded"), "1-member row with onOpen is direct 1-click without nested expand");
+  // Exercise the product stylesheet on rendered rows, including the nested process layout.
+  const gallery = renderQuestionGallery({
+    captures: [{ resourceUri: "vrcforge://scene-capture-preview/abc", label: "Front", sessionId: "s1", clientTurnId: "t1" }],
+  });
+  const { css } = await postcss([tailwind]).process(await readFile("src/styles.css", "utf8"), { from: "src/styles.css" });
+  const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+  try {
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.abort());
+    await page.setContent(`
+      <div data-vrcforge-turn-timeline>${singleHtml}${singleHtml}</div>
+      <div data-agent-process-body>${singleHtml}${singleHtml}</div>
+      ${gallery}
+    `);
+    await page.addStyleTag({ content: css });
+    const gaps = await page.locator("[data-agent-process-row] + [data-agent-process-row]").evaluateAll(rows =>
+      rows.map(row => row.getBoundingClientRect().top - row.previousElementSibling.getBoundingClientRect().bottom));
+    assert.deepEqual(gaps, [4, 4]);
+    assert.deepEqual(await page.locator("[data-question-capture-previews]").evaluate(element => {
+      const style = getComputedStyle(element);
+      return [style.marginTop, style.marginBottom];
+    }), ["10px", "0px"]);
+  } finally {
+    await browser.close();
+  }
   assert.ok(singleHtml.includes("data-agent-process-row"));
   const multiHtml = renderSubAgentStartRow({ events: [ev1, ev2], onOpen: () => {} });
   assert.ok(multiHtml.includes('aria-expanded="false"'), "multi-member row keeps expandable disclosure");
