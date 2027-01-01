@@ -216,6 +216,7 @@ class AgentWriteHandler:
     batch_member: Callable | None = None
     batch_verify: Callable | None = None
     batch_rebind: Callable | None = None
+    batch_effects: Callable | None = None
     batch_boundary: str = ""
     batch_independent: bool = False
     await_observation: Callable | None = None

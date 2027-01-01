@@ -110,6 +110,7 @@ def _read_mock(project: Path, state: dict[str, bool], write_calls: list[tuple[st
             return _mcp({
                 "ok": True,
                 "status": "completed",
+                "jobId": arguments["jobId"],
                 "outfitGlobalObjectId": "gid-outfit",
                 "inMemoryReadback": not scene_saved,
                 "readbackVerified": state["created"],

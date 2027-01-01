@@ -57,13 +57,32 @@ def editor_baseline(root, paths, scene):
     return report
 
 
+def _overlaps_removal(removed, reference):
+    if removed["globalObjectId"] and removed["globalObjectId"] == reference["globalObjectId"]:
+        return True
+    if not reference["scene"] or removed["scene"] != reference["scene"]:
+        return False
+    return reference["path"] == removed["path"] or reference["path"].startswith(removed["path"] + "/")
+
+
 def build_scope(root, members):
     """Merge the reviewed effects once. Reads bind versions, never grant write access."""
     root = Path(root)
     writes, reads, dirs, scenes = set(), set(), set(), set()
     locations = set()
+    removed, retained = [], []
     saved = False
     for row in members:
+        for item in row.get("removedObjects", ()):
+            for source, reference in retained:
+                if _overlaps_removal(item, reference):
+                    raise ValueError(f"{row['id']} removes {item['path']} still referenced by {source}.")
+            removed.append((row["id"], item))
+        for item in row.get("retainedObjects", ()):
+            for source, target in removed:
+                if _overlaps_removal(target, item):
+                    raise ValueError(f"{row['id']} needs {target['path']} already removed by {source}.")
+            retained.append((row["id"], item))
         scene = row.get("scene")
         if row.get("persistence") == "memory" and not scene:
             raise ValueError(f"{row['id']}: no saved scene for durable recovery. Submit separately.")

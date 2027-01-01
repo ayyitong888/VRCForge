@@ -19,7 +19,7 @@ def _preview_content(preview):
     return preview
 
 
-def _check_preview(row, member, task):
+def _check_preview(row, member, task, effects=None):
     witness = row.get("planWitness")
     if not witness:
         return
@@ -32,10 +32,14 @@ def _check_preview(row, member, task):
     preview = witness["preview"]
     if isinstance(preview.get("preview"), dict):
         preview = preview["preview"]
+    before = {"preview": _preview_content(preview)}
+    after = {"preview": _preview_content(member["preview"])}
+    if effects:
+        before, after = effects(before), effects(after)
     if (witness["sessionId"] != task["sessionId"] or not matches_saved_path(witness["projectRoot"], root)
             or witness["inputVersion"] != preview_input_version(task.get("clientTurnId"), task.get("turnId"))
             or witness["writerRuntime"] != row["tool"] or original != request
-            or _preview_content(preview) != _preview_content(member["preview"])):
+            or before != after):
         raise _write_rejection(row["tool"], f"{row['id']}.planRef: request, object or preview changed. Preview again.", 409)
 
 
@@ -74,7 +78,7 @@ def _members(arguments, steps, task, freeze):
             if (not member.get("preview") or member["preview"].get("ok") is False
                     or not (member.get("scene") or member.get("writes"))):
                 raise ValueError("The member has no verified preview or bounded effects. Submit separately.")
-            _check_preview(source, member, task)
+            _check_preview(source, member, task, handler.batch_effects)
             freeze_member(handler, member, freeze)
             policies.append((handler, member["arguments"], _write_policy(handler, member["arguments"], member["preview"])))
             members.append(member)
@@ -116,5 +120,8 @@ def revalidate(ports, approval, freeze):
     steps = check_live(ports, approval)
     arguments = approval["arguments"]
     actual, _ = _members(arguments, steps, approval["taskContext"], freeze)
-    if actual != arguments["_authoring"]["members"]:
-        raise _write_rejection(NAME, "The target identity, versions, effects or preview drifted. Preview again.", 409)
+    for (handler, _, _), before, after in zip(steps, arguments["_authoring"]["members"], actual, strict=True):
+        if handler.batch_effects:
+            before, after = handler.batch_effects(before), handler.batch_effects(after)
+        if before != after:
+            raise _write_rejection(NAME, "The target identity, versions, effects or preview drifted. Preview again.", 409)

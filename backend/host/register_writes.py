@@ -748,13 +748,18 @@ def register_writes(
             partial(wardrobe_outfit_approved_writes.setup_outfit, defer_wait=True),
             registry.external_catalog.tool_by_name("vrcforge_get_setup_outfit_status"), wait_by_default=True),
         await_observation=unity_job_status.await_setup_observation,
+        batch_independent=True,
+        batch_boundary="Setup requires its own live object snapshot and terminal job readback.",
     )
+    from unity_wardrobe_checkpoint import binding_effects, prepare_wardrobe_request
+
     register_write_handler(
         "vrcforge_add_wardrobe_outfit",
         "when-to-use: after approval, add an installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a new skeleton. Supply verified object paths and an explicit approved value; omission allocates max+1. Generated clips and menus default to Assets/VRCForgeGenerated. Adds a clip/state/menu. Review and approve existingClipChanges to fill missing switch-back bindings in existing clips without overwriting authored curves. when-NOT-to-use: do not use to instantiate/fit a prefab or claim full runtime switching from this receipt. Negative example: do not recreate a skeleton merely because its strict scan is empty.",
         "high",
         wardrobe_outfit_approved_writes.add_wardrobe_outfit,
         batch_member=staged_writes.wardrobe, batch_verify=staged_writes.verify_wardrobe,
+        batch_effects=binding_effects,
         batch_rebind=staged_writes.rebind_assets,
         request_preparer=lambda values, caller_preview: prepare_wardrobe_request(
             values, caller_preview, operation="add_wardrobe_outfit",
@@ -789,13 +794,13 @@ def register_writes(
         requires_approved_execution_context=True,
         approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
-    from unity_wardrobe_checkpoint import prepare_wardrobe_request
-
     register_write_handler(
         "vrcforge_create_wardrobe",
         "when-to-use: create an explicitly approved new one-value wardrobe skeleton (Int parameter, default FX state and menu). The receipt verifies that skeleton only. Install the first outfit separately, use preview_add_wardrobe_outfit/add_wardrobe_outfit, complete approved mutual-exclusion curves, then fresh-scan. when-NOT-to-use: do not treat this as a complete wardrobe or repeat creation to satisfy add_outfit's strict gate. Negative example: an empty scan does not prove absence of existing structure.",
         "high",
         wardrobe_outfit_approved_writes.create_wardrobe,
+        batch_independent=True,
+        batch_boundary="The parameter, FX and menu edits already share a dedicated approval and checkpoint.",
         request_preparer=lambda values, caller_preview: prepare_wardrobe_request(
             values, caller_preview, preview=lambda tool, query: {
                 "vrc_ensure_expression_parameter": unity_animation.ensure_expression_parameter_sync,
@@ -840,6 +845,8 @@ def register_writes(
         "medium",
         lambda params: unity_animation.write_avatar_descriptor_sync(params, preview=False),
         unity_undo_tool="vrc_write_avatar_descriptor",
+        batch_independent=True,
+        batch_boundary="Descriptor references use their own in-memory scene undo.",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
         fresh_readback_required=True,
@@ -851,7 +858,7 @@ def register_writes(
         lambda params: unity_animation.write_animation_curve_sync(params, preview=False),
         request_preparer=unity_animation.prepare_animation_curve_request,
         batch_member=batch_members.curves, batch_verify=batch_members.verify_curves,
-        batch_rebind=staged_writes.rebind_assets,
+        batch_rebind=batch_members.rebind_curves,
     )
     register_write_handler(
         "vrcforge_manage_expression_parameters",
@@ -879,6 +886,7 @@ def register_writes(
         wardrobe_outfit_approved_writes.add_outfit,
         request_preparer=wardrobe_outfit_approved_writes.prepare_add_outfit,
         batch_member=batch_members.outfit, batch_verify=batch_members.verify_outfit,
+        batch_independent=True,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )
@@ -1120,6 +1128,8 @@ def register_writes(
         "medium",
         unity_approved_writes.unity_mcp_write_sync,
         request_preparer=unity_approved_writes.prepare_save_new_scene_request,
+        batch_independent=True,
+        batch_boundary="The first save binds an unsaved scene handle and a new destination separately.",
         checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
