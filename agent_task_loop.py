@@ -655,7 +655,7 @@ def settled_action_keys(plan: Any) -> frozenset[tuple[str, str]]:
     if not isinstance(plan, dict) or plan.get("nextStep") != "done":
         return frozenset()
     task = plan.get("task")
-    if (not isinstance(task, dict) or task.get("status") not in {"completed", "unconfirmed", "incomplete"}
+    if (not isinstance(task, dict) or task.get("status") not in {"completed", "reported", "unconfirmed", "incomplete"}
             or not isinstance(task.get("actions"), list)):
         return frozenset()
     verified = frozenset(
@@ -2192,17 +2192,21 @@ class AgentTaskLoop:
                 if tool == "vrcforge_followup_task" and running_state:
                     record["_conversationFollowup"] = identity
                 elif tool == "vrcforge_read_conversation":
-                    completed = receipt.get("completed") is True and status == "completed"
+                    completed = receipt.get("completed") is True and status == "completed" and not receipt.get("reply")
                     failed = status in {"failed", "cancelled", "interrupted", "result_unavailable"}
-                    if completed or failed:
+                    delivered = receipt.get("replyDelivered") is True and not failed
+                    if completed or delivered or failed:
                         for prior in self._actions.values():
                             if (
                                 prior.get("tool") == "vrcforge_followup_task"
                                 and prior.get("status") == "running"
                                 and prior.get("_conversationFollowup") == identity
                             ):
-                                prior.update(status="completed" if completed else "failed",
-                                             runtimeStatus=status, completionReadActionId=action_id)
+                                prior.update(status="completed" if completed or delivered else "failed",
+                                             runtimeStatus=receipt.get("executionStatus") or status,
+                                             completionReadActionId=action_id,
+                                             **({"targetTaskStatus": receipt["taskStatus"]}
+                                                if isinstance(receipt.get("taskStatus"), str) else {}))
                                 if failed:
                                     prior["outcome"] = {**prior["outcome"], "status": "failed",
                                                         "summary": f"The target follow-up is {status}."}
@@ -3053,17 +3057,18 @@ class AgentTaskLoop:
         citations = completion_feedback.resolve_citations(
             claim, self._actions, previous_receipts, self._action_completion_confirmed,
         )
-        completed = self.completed_action_ids()
-        supported = citations.get("evidenceActionIds", completed)
         if claim.get("satisfied") is False:
             completion_feedback.record_partial_result(gated, claim, self.snapshot("incomplete"))
-        elif self.has_unmet_requirements() or (not supported and any(
-                action["kind"] == "write" and action["status"] == "failed" for action in actions)):
+        elif self.has_unmet_requirements() or (any(
+                action["kind"] == "write" and action["status"] == "failed" for action in actions)
+                and not self.completed_action_ids()):
             gated["task"] = self.snapshot("failed")
+        elif reported or citations.get("unresolvedEvidenceActionIds") or citations.get("evidenceActionIds") == []:
+            gated["task"] = self.snapshot("unconfirmed")
         else:
-            satisfied = claim.get("satisfied") is True or bool(self._requirements)
-            confirmed = satisfied and supported and not reported and not citations.get("unresolvedEvidenceActionIds")
-            gated["task"] = self.snapshot("completed" if confirmed else "unconfirmed")
+            # Citations identify evidence, not the scope of the assignment.
+            # Only checks owned by this task can establish a verified result.
+            gated["task"] = self.snapshot("completed" if self._requirements else "reported")
         gated["task"].update(citations)
         unconfirmed.attach_report(gated, reported)
         return gated

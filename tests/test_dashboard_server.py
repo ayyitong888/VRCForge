@@ -9130,7 +9130,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(payload["plan"]["skillNeeded"])
         self.assertEqual(payload["steps"][0]["tool"], "vrcforge_unity_status")
         self.assertEqual(payload["plan"]["nextStep"], "done")
-        self.assertEqual(payload["plan"]["task"]["status"], "completed")
+        self.assertEqual(payload["plan"]["task"]["status"], "reported")
         self.assertEqual(
             [item["actionId"] for item in composition.AGENT_GATEWAY.runtime_runs.read_chat_turn(
                 payload["sessionId"], payload["clientTurnId"], payload["turnId"])["plan"]["task"]["actions"]
@@ -9552,7 +9552,11 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(low.json()["shell"]["status"], "executed")
                 self.assertEqual(low.json()["shell"]["classification"]["risk"], "low")
                 self.assertEqual(low.json()["plan"]["nextStep"], "done")
-                self.assertEqual(low.json()["plan"]["task"]["status"], "completed")
+                self.assertEqual(low.json()["plan"]["task"]["status"], "reported")
+                turn = low.json()
+                saved = composition.AGENT_GATEWAY.runtime_runs.read_chat_turn(
+                    turn["sessionId"], turn["clientTurnId"], turn["turnId"])
+                self.assertEqual(saved["plan"]["task"]["actions"][0]["status"], "completed")
 
                 high = client.post(
                     "/api/app/agent/message",

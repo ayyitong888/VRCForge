@@ -887,7 +887,8 @@ def test_llm_completion_binds_only_cited_actions_without_rewriting_model_claim(r
         claim['evidenceActionIds'] = ids if reference == 'all' else ids[:1] if reference == 'subset' else []
     result = loop.gate_terminal({'planner': 'llm', 'nextStep': 'done', 'completionClaim': claim})
     assert result['nextStep'] == 'done'
-    assert result['task']['status'] == 'completed'
+    assert result['task']['status'] == 'reported'
+    assert result['task'].get('evidenceActionIds', []) == claim.get('evidenceActionIds', [])
     assert 'taskCompletion' not in result
     assert result['completionClaim'] == claim
 
@@ -922,7 +923,7 @@ def test_native_final_does_not_complete_an_unfinished_write(state) -> None:
     assert 'taskCompletion' not in result
 
 
-def test_llm_completion_requires_satisfied_and_valid_references() -> None:
+def test_only_unresolved_citations_flag_an_otherwise_normal_report() -> None:
     loop = AgentTaskLoop("inspect materials")
     action = loop.record_action(
         kind="skill",
@@ -961,12 +962,12 @@ def test_llm_completion_requires_satisfied_and_valid_references() -> None:
     assert "taskCompletion" not in missing
     assert unknown["nextStep"] == "done"
     assert "taskCompletion" not in unknown
-    assert missing["task"]["status"] == unknown["task"]["status"] == "unconfirmed"
+    assert missing["task"]["status"] == accepted["task"]["status"] == "reported"
+    assert unknown["task"]["status"] == "unconfirmed"
     assert unknown["task"]["unresolvedEvidenceActionIds"] == ["action_not_executed"]
     assert not unknown["task"]["evidenceActionIds"]
     assert accepted["task"]["evidenceActionIds"] == [action["actionId"]]
     assert accepted["nextStep"] == "done"
-    assert accepted["task"]["status"] == "completed"
     assert "taskCompletion" not in accepted
 
 
@@ -1075,7 +1076,9 @@ def test_same_background_action_can_finish_before_the_completion_claim() -> None
     assert finished["actionId"] == running["actionId"]
     assert finished["attempts"] == 2
     assert gated["nextStep"] == "done"
-    assert gated["task"]["status"] == "completed"
+    assert gated["task"]["status"] == "reported"
+    assert finished["status"] == "completed"
+    assert gated["task"]["evidenceActionIds"] == [finished["actionId"]]
 
 
 def test_shell_completion_requires_the_runtime_owned_zero_exit_verifier() -> None:
@@ -2314,7 +2317,7 @@ def test_observation_failure_without_requirement_is_history_across_all_gates():
     assert not loop.pending_obligations()
     assert loop.snapshot()["status"] == "unconfirmed"
     report = loop.gate_terminal({"nextStep": "done", "reply": "The inspection results."})
-    assert report["nextStep"] == "done" and report["task"]["status"] == "unconfirmed"
+    assert report["nextStep"] == "done" and report["task"]["status"] == "reported"
     assert not report.get("completionGate")
     assert [a["status"] for a in report["task"]["actions"]] == ["failed", "completed"]
     loop.require_action(kind="skill", tool="inspect", arguments={"path": "missing"})
@@ -2350,11 +2353,13 @@ def test_optional_shell_failure_stays_in_history_without_blocking_a_supported_cl
         raw_result={"text": "contents"}, outcome={"status": "ok"},
     )
     report = optional.gate_terminal({"nextStep": "done", "reply": "Read via the alternative."})
-    assert report["nextStep"] == "done" and report["task"]["status"] == "unconfirmed"
+    assert report["nextStep"] == "done" and report["task"]["status"] == "reported"
     assert not optional.pending_obligations() and not report.get("completionGate")
     assert report["task"]["actions"][0]["status"] == "failed"
     cited.append(read["actionId"])
-    assert optional.gate_terminal(claim)["task"]["status"] == "completed"
+    declared = optional.gate_terminal(claim)
+    assert declared["task"]["status"] == report["task"]["status"]
+    assert declared["task"]["evidenceActionIds"] == cited
 
     recovered = AgentTaskLoop("inspect the project")
     failed = recovered.record_action(kind="shell", tool="shell", arguments={"command": "Get-Content file"},
@@ -2371,7 +2376,8 @@ def test_optional_shell_failure_stays_in_history_without_blocking_a_supported_cl
         task_loop=recovered, pending_approval_outcome=None, native_binding=True, loop_state=[],
     )
     terminal = recovered.gate_terminal(gated)
-    assert terminal["nextStep"] == "done" and terminal["task"]["status"] == "completed"
+    assert terminal["nextStep"] == "done" and terminal["task"]["status"] == "reported"
+    assert terminal["task"]["evidenceActionIds"] == [success["actionId"]]
     failed_snapshot = next(item for item in terminal["task"]["actions"] if item["actionId"] == failed["actionId"])
     assert failed_snapshot["status"] == "failed"
 

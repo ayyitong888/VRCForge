@@ -217,13 +217,12 @@ RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION = (
     "A switch-only request can use action=reply with checkpoint_choice.\n"
 )
 RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
-    "Completion contract: after tools, use action=reply with completion_claim.satisfied=true only for verified requested outcomes. "
-    "A launch or pending status proves no outcome. For delegated reads cite the delivered report actionId and respect coverage gaps. "
+    "Finish with a direct answer when the request is addressed. Report any remaining gaps or blockers accurately. "
+    "A launch or pending status proves no outcome. For delegated reads distinguish receipt of a report from its coverage. "
     f"Follow this reply format. {REPLY_FORMAT_DESCRIPTION} "
-    "A final answer can report findings without a completion claim. Distinguish unmet user requirements from "
+    "completion_claim is optional. A success claim cannot establish the task scope or replace verification. Distinguish unmet user requirements from "
     "failed probes: if another route established the requested result, no retry of the probe is needed. "
-    "Cite the completed actionIds that establish the requested outcomes in completion_claim.evidence_action_ids. "
-    "Copy IDs from actual receipts only. Omit unavailable IDs. "
+    "If citing evidence in completion_claim.evidence_action_ids, copy IDs from actual receipts only. Omit unavailable IDs. "
     "Use the latest runtime state for tool availability. Only openVisualFeedback in the latest questionTask snapshot "
     "lists pending visual issues. An empty list or a null questionTask clears earlier visual issues. "
     "When answering a live card, recover remaining outcomes from its objective, related answers and latest direction. "

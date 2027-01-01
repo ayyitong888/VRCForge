@@ -2633,7 +2633,8 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(len(planner_states), 2, result)
         self.assertEqual(result["plan"]["nextStep"], "done")
-        self.assertEqual(result["task"]["status"], "completed")
+        self.assertEqual(result["task"]["status"], "reported")
+        self.assertEqual(result["task"]["evidenceActionIds"], [result["steps"][0]["actionId"]])
         self.assertEqual(result["steps"][0]["outcome"]["status"], "ok")
         self.assertEqual(result["plan"]["completionClaim"]["evidenceActionIds"],
                          [result["task"]["actions"][0]["actionId"]])
@@ -2670,7 +2671,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(len(prompts), 2, result)
         self.assertEqual(result["plan"]["reply"], "ACCEPTED_FINAL")
         self.assertEqual(result["turnStatus"]["status"], "completed")
-        self.assertEqual(result["task"]["status"], "unconfirmed")
+        self.assertEqual(result["task"]["status"], "reported")
         self.assertEqual(result["steps"][0]["actionId"], result["task"]["actions"][0]["actionId"])
         self.assertEqual(result["steps"][0]["outcome"]["status"], "ok")
         assistant_events = [item for item in result["timeline"] if item.get("kind") == "assistant"]
@@ -2856,7 +2857,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(planner_calls, 2, result)
         self.assertEqual(result["plan"]["nextStep"], "done")
-        self.assertEqual(result["task"]["status"], "completed")
+        self.assertEqual(result["task"]["status"], "reported")
         self.assertEqual(result["plan"]["completionClaim"]["evidenceActionIds"], [result["steps"][0]["actionId"]])
         self.assertEqual(result["task"]["requirements"], [])
         self.assertEqual(result["steps"][0]["actionId"], canonical_action_id(
@@ -3130,7 +3131,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(planner_calls, 4, result)
         self.assertNotEqual(planner_states[2][-1].get("tool"), "runtime_no_progress")
         self.assertEqual(result["plan"]["nextStep"], "done", result)
-        self.assertEqual(result["task"]["status"], "completed", result)
+        self.assertEqual(result["task"]["status"], "reported", result)
+        self.assertEqual(result["turnStatus"]["status"], "completed")
 
     def test_project_agent_can_recheck_once_and_finish(self) -> None:
         gateway = self.gateway
@@ -3535,7 +3537,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(payload["plan"]["nextStep"], "done")
         self.assertEqual(payload["plan"]["reply"], "完成了。")
         self.assertNotIn("taskCompletion", payload["plan"])
-        self.assertEqual(payload["plan"]["task"]["status"], "unconfirmed")
+        self.assertEqual(payload["plan"]["task"]["status"], "reported")
         self.assertEqual(payload["turnStatus"]["status"], "completed")
         self.assertEqual(payload["steps"][0]["status"], "failed")
         persisted, completed = self._material_scan_turn(payload)
@@ -3757,7 +3759,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             self.assertEqual(recorded["requirements"], [])
             self.assertFalse(pending)
             self.assertEqual(payload["plan"]["nextStep"], "done")
-            self.assertEqual(payload["plan"]["task"]["status"], "unconfirmed")
+            self.assertEqual(payload["plan"]["task"]["status"], "reported")
             self.assertEqual(completed["status"], "completed")
 
     def test_retrying_one_failed_action_cannot_erase_another_unresolved_failure(self) -> None:
@@ -4418,7 +4420,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         self.assertEqual(continuation["task"]["taskId"], initial["task"]["taskId"])
         self.assertEqual(continuation["plan"]["nextStep"], "done", continuation)
-        self.assertEqual(continuation["task"]["status"], "completed")
+        self.assertEqual(continuation["task"]["status"], "reported")
+        self.assertEqual([step["status"] for step in continuation["task"]["actions"]], ["completed", "completed"])
         self.assertEqual(continuation["plan"]["planner"], "llm")
         self.assertEqual(
             continuation["plan"]["task"]["taskId"],

@@ -291,6 +291,47 @@ def test_host_accepted_reply_does_not_imply_user_acceptance(progress):
             assert attempt["phase"] == "commentary" and attempt["reason"] == "unfinished_task_todos"
 
 
+@pytest.mark.parametrize(("next_step", "published", "accepted"), [
+    ("paused", True, True), ("cancelled", True, False), ("paused", False, False),
+])
+def test_native_settlement_tracks_released_final_reply_separately_from_terminal_status(next_step, published, accepted):
+    replay = NarrativeReplay(["Explain the last result."] * 2)
+    state, planner, model, turn = fixture(replay, prior=False, current="Read both files.", limit=64_000)
+    report = "I read a.txt. b.txt was absent, so the required work remains blocked."
+    call = {"id": "blocked-final", "type": "function", "function": {
+        "name": "vrcforge_runtime_action", "arguments": json.dumps({"action": "reply", "reply": report,
+                                                                          "completion_claim": {"satisfied": False}})}}
+    turn.admit({"role": "assistant", "content": None, "tool_calls": [call]})
+    turn.next_receipt()
+    visible = report if published else "A prior answer."
+    terminal = {
+        "nextStep": next_step,
+        "reply": visible,
+        "publicMessages": [{"text": visible, "phase": "final_answer"}],
+        **({"businessStatus": {"code": "task_blocked"}} if accepted else {}),
+    }
+    turn.settle(terminal)
+    state.append_native_user("s", binding="b", input_id="follow", message="Explain that result.")
+
+    for _ in range(2):
+        wire = resume(planner, turn, model)
+        exchanges = runtime_contexts(wire, "recentUserExchange")
+        attempts = runtime_contexts(wire, "historicalReplyAttempt")
+        assert len(attempts) == 1
+        if accepted:
+            assert exchanges[-1]["assistant"] == report
+            assert attempts[0]["status"] == "accepted_by_host"
+            assert attempts[0]["phase"] == "final_answer"
+            assert attempts[0]["stopReason"] == "task_blocked"
+            assert "userAccepted" not in attempts[0]
+            assert "model_turn_budget_exhausted" not in str(attempts[0])
+        else:
+            assert not exchanges
+            assert attempts[0]["status"] == "proposed"
+            assert attempts[0]["stopReason"] == ("turn_interrupted" if published else "model_turn_budget_exhausted")
+            assert report not in json.dumps(wire["messages"])
+
+
 def test_compaction_carries_only_checks_owned_by_the_current_task():
     from types import SimpleNamespace
     from agent_task_loop import AgentTaskLoop

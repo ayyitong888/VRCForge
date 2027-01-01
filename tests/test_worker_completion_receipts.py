@@ -17,10 +17,11 @@ def test_worker_report_is_independent_of_exploratory_failures_and_unsatisfied_cl
     result = child_terminal_result(raw, plan, "completed", execution_worker=True)
     assert result["status"] == "completed" and result["finalReport"] == plan["reply"]
     assert "Unavailable path" in child_failure_notes(raw)[0]
-    plan["task"]["status"] = "unconfirmed"
-    delivered = child_terminal_result(raw, plan, "completed", execution_worker=True)
-    assert delivered["status"] == "completed" and delivered["finalReport"] == plan["reply"]
-    assert delivered["evidenceCoverage"] == {"taskStatus": "unconfirmed"}
+    for status in ("reported", "unconfirmed"):
+        plan["task"]["status"] = status
+        delivered = child_terminal_result(raw, plan, "completed", execution_worker=True)
+        assert delivered["status"] == "completed" and delivered["finalReport"] == plan["reply"]
+        assert delivered["evidenceCoverage"] == {"taskStatus": status}
     plan["task"]["status"] = "failed"
     failed = child_terminal_result({}, plan, "failed", execution_worker=True)
     assert failed["status"] == "failed" and failed["finalReport"] == plan["reply"]

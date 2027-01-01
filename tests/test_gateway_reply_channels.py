@@ -118,7 +118,7 @@ def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_pa
     assert read["outcome"]["nextRequest"] == next_page
     if verified:
         assert result["plan"]["nextStep"] == "done", terminal
-        assert result["plan"]["task"]["status"] == "completed"
+        assert result["plan"]["task"]["status"] == "reported"
         assert "businessStatus" not in result["plan"]
         assert len(read_calls) == 1
     else:
@@ -246,7 +246,9 @@ def test_progress_reaches_the_user_while_the_same_request_continues(tmp_path):
     ])
     result = run(gateway, tmp_path, maxAgenticTurns=8)
     assert len(model.requests) == 7
-    assert result["task"]["status"] == "completed"
+    assert result["task"]["status"] == "reported"
+    items = gateway.progress.model_context("native-session", str(tmp_path))["activeTodo"]
+    assert [item["status"] for item in items] == ["completed", "completed"]
     expected = [("commentary", "The second view still needs work."),
                 ("commentary", "I can check it without repeating the first view."),
                 ("final_answer", "Both views checked.")]

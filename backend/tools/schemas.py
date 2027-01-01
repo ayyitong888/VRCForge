@@ -113,7 +113,7 @@ def completion_claim_schema() -> dict[str, object]:
             },
             "evidence_action_ids": {
                 "type": "array", "items": {"type": "string"},
-                "description": ("Cite the completed actionIds that establish the requested outcomes. "
+                "description": ("Optional references to actual action receipts supporting your report. "
                                 "For reporting an expected read-only preview rejection, use satisfied=false and cite "
                                 "only its actionId. The host verifies outstanding requirements."),
             },

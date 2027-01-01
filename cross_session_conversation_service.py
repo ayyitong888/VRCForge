@@ -424,6 +424,18 @@ class CrossSessionConversationService:
                         "textOffset": text_offset + len(reply["text"]),
                     }
                 result["reply"] = reply
+            task = plan.get("task") or plan.get("taskCompletion")
+            task_status = task.get("status") if isinstance(task, Mapping) else None
+            # A question or budget pause can also have display text. Only a final
+            # report (including a blocker) settles the requester’s wait.
+            final_report = plan.get("nextStep") == "done" or (
+                plan.get("nextStep") == "paused" and task_status == "blocked")
+            if final_report and not failed and text and not result["reply"]["truncated"]:
+                result["replyDelivered"] = True
+                if status or response_status:
+                    result["executionStatus"] = status or response_status
+                if task_status:
+                    result["taskStatus"] = task_status
             if terminal_status:
                 return {**result, "status": "cancelled" if terminal_status == "canceled" else terminal_status}
             if outcome == "parked":
@@ -1089,6 +1101,8 @@ class CrossSessionConversationService:
             ]
             if chunks:
                 return "\n\n".join(chunks)
+            if final_only:
+                return ""
         reply = plan.get("reply")
         return reply if isinstance(reply, str) else ""
 

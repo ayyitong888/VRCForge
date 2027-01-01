@@ -11,6 +11,7 @@ import copy
 import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Callable
+from backend.compaction.reply_history import released_final_reply
 from backend.context.directory import SessionDirectory
 from backend.context.native import retained_tool_definitions
 from backend.context.selection import native_call_name
@@ -761,6 +762,7 @@ class NativeRuntimeTurn:
         if terminal is not None:
             self._state.settle_native_steers(self._session_id, confirmed=False)
             self._native_steers.clear()
+        reply_accepted = False
         if self._native_decision is not None:
             observations = self._loop_state[self._native_decision["cursor"] :]
             from backend.agent.preview_plans import complete_observations
@@ -820,6 +822,9 @@ class NativeRuntimeTurn:
                     )
                     if key in terminal
                 }
+                reply_accepted = released_final_reply(terminal, self._native_decision.get("calls", ()))
+                if reply_accepted:
+                    result["terminal"]["replyAcceptedByHost"] = True
             if terminal is not None and str(terminal.get("nextStep") or "") in {"cancelled", "interrupted"}:
                 self.preview_plans.invalidate()
             if not observations:
@@ -855,7 +860,7 @@ class NativeRuntimeTurn:
             self._native_decision = None
         if terminal is not None:
             self._settle_unexecuted(str(terminal.get("nextStep") or "terminal"))
-            self._append_terminal_runtime_notice(terminal)
+            self._append_terminal_runtime_notice(terminal, reply_accepted)
         if self._queued_calls or self._parked_subagent_calls:
             return
         self._flush_deferred_hidden_messages()
@@ -885,11 +890,13 @@ class NativeRuntimeTurn:
                 self.steer_attachments[history_index] = steer["attachments"]
             self._native_steers.pop(0)
 
-    def _append_terminal_runtime_notice(self, terminal: Mapping[str, Any]) -> None:
+    def _append_terminal_runtime_notice(self, terminal: Mapping[str, Any], reply_accepted: bool) -> None:
         """Record the runtime's terminal decision separately from assistant text and tool output."""
         if not self._binding or self._terminal_runtime_notice_written:
             return
         next_step = str(terminal.get("nextStep") or "").strip()
+        business = terminal.get("businessStatus") or {}
+        business_code = business.get("code") if isinstance(business, Mapping) else ""
         planner_failure = terminal.get("plannerFailure")
         planner_failure_code = (
             str(planner_failure.get("code") or "").strip()
@@ -899,7 +906,7 @@ class NativeRuntimeTurn:
             "interrupted": "turn_interrupted",
             "cancelled": "turn_interrupted",
             "context_compaction_required": "context_window_exceeded",
-            "paused": terminal.get("reason") or "model_turn_budget_exhausted",
+            "paused": terminal.get("reason") or (business_code if reply_accepted else "model_turn_budget_exhausted"),
         }
         stop_reason = (
             planner_failure_code if planner_failure_code == "provider_request_failed"
@@ -911,12 +918,11 @@ class NativeRuntimeTurn:
             loop_reason = str(terminal.get("reason") or "")
             if loop_reason in LOOP_REASONS:
                 stop_reason = loop_reason
-        business = terminal.get("businessStatus") or {}
         issues = public_issues(business.get("issues")) if isinstance(business, Mapping) else []
         if not stop_reason and not issues:
             return
         from runtime_error_schema import runtime_notice
-        notice = runtime_notice(stop_reason or business.get("code") or next_step)
+        notice = runtime_notice(stop_reason or business_code or next_step)
         if issues:
             notice["issues"] = issues
         try:

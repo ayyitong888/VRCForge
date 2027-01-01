@@ -316,13 +316,11 @@ def test_native_desktop_observation_and_input_complete_under_host_foreground(tmp
         "projectRoot": turn["projectPath"], "message": message,
     }}, desktop_foreground=True)
     assert result["steps"][0]["kind"] == "skill", result["steps"][0]
-    if operation == "list_windows":
-        assert result["plan"]["nextStep"] == "done"
-        assert result["task"]["status"] == "completed"
-    else:
+    assert result["plan"]["nextStep"] == "done", result["steps"]
+    assert result["task"]["status"] == "reported"
+    assert {step["status"] for step in result["task"]["actions"]} == {"completed"}
+    if operation != "list_windows":
         assert not gateway._approvals
-        assert result["plan"]["nextStep"] == "done", result["steps"]
-        assert result["task"]["status"] == "completed"
         assert len(model.requests) == 3
         assert delivered_inputs == ["click"]
         assert observations == ["list_windows"]

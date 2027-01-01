@@ -245,7 +245,8 @@ def test_completion_prompt_stops_when_a_complete_canonical_read_answers_the_ques
     assert plan["completionClaim"] == claim
     result = loop.gate_terminal(plan)
     assert result["nextStep"] == "done" and not result["continueLoop"]
-    assert result["task"]["status"] == "completed"
+    assert result["task"]["status"] == "reported"
+    assert result["task"]["evidenceActionIds"] == [read["actionId"]]
 
 
 def test_action_requests_keep_tool_supported_work_with_the_agent():

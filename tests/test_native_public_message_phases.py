@@ -260,7 +260,7 @@ def test_natural_final_completes_on_last_allowed_turn(tmp_path):
     assert result["plan"]["nextStep"] == "done"
 
 
-def test_terminal_blocked_final_retains_visible_original_message(tmp_path):
+def test_delivered_failure_report_retains_the_failed_read_and_original_message(tmp_path):
     read = call("read", "vrcforge_read_text_file", {"path": "1.txt"})["tool_calls"][0]
     gateway, model, invoked = setup_gateway(tmp_path, [receipt([], [read]), receipt([
         message("blocked", "The read failed; I cannot complete this task.", "final_answer")])])
@@ -268,10 +268,11 @@ def test_terminal_blocked_final_retains_visible_original_message(tmp_path):
                           "plan/preview", lambda args: {"ok": False, "error": "fixture-read-failed"}, write=False)
     result = run(gateway, tmp_path)
     assert len(model.requests) == 2
-    assert result["task"]["status"] == "failed"
+    assert result["task"]["status"] == "reported"
+    assert result["task"]["actions"][0]["status"] == "failed"
     public = [event["payload"] for event in result["timeline"] if event["kind"] == "assistant"]
     assert len(public) == 1
-    assert public[0]["status"] == "failed"
+    assert public[0]["status"] == "done"
     assert public[0]["phase"] == "final_answer"
     assert public[0]["messageId"] == "blocked"
     assert public[0]["summary"] == "The read failed; I cannot complete this task."

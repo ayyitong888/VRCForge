@@ -381,7 +381,8 @@ def test_parent_finishes_read_after_child_pauses(tmp_path, tool, arguments):
     child = next(action for action in task["actions"] if action["tool"] == tool)
     assert child["status"] == "paused"
     assert child["actionId"] == seeds[0]["requestedActionId"]
-    assert task["status"] == "completed"
+    assert task["status"] == "reported"
+    assert resumed["turnStatus"]["status"] == "completed"
 
 
 @pytest.mark.parametrize("child_status", ["failed", "paused"])

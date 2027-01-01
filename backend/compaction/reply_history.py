@@ -19,6 +19,20 @@ def _payload(text, prefix=""):
     return {}
 
 
+def released_final_reply(terminal, calls):
+    """Bind a nonstandard terminal disposition to the actual, published reply call."""
+    step = terminal.get("nextStep")
+    if step in {"cancelled", "interrupted"} or (step == "done" and not terminal.get("completionGate")):
+        return False
+    reply = terminal.get("reply")
+    if not reply or not calls or action_text(calls) != reply:
+        return False
+    return any(
+        ensure_dict(message).get("phase") == "final_answer" and message.get("text") == reply
+        for message in terminal.get("publicMessages") or ()
+    )
+
+
 def _outcome(payload):
     terminal = ensure_dict(payload.get("terminal"))
     gate = ensure_dict(terminal.get("completionGate"))
@@ -35,6 +49,9 @@ def _outcome(payload):
                     **({"stopReason": gate["reason"]} if gate.get("reason") else {})}
         if row.get("runtimeTool") == "runtime_pagination_reminder":
             return {"status": "withheld", "reason": row["runtimeTool"]}
+    if terminal.get("replyAcceptedByHost") is True:
+        return {"status": "accepted_by_host", "phase": "final_answer",
+                **({"reason": gate["reason"]} if gate.get("reason") else {})}
     if terminal.get("nextStep") == "done" and not gate:
         return {"status": "accepted_by_host"}
     return {}

@@ -330,7 +330,8 @@ def test_an_explicit_repair_after_delivery_is_owned_by_the_new_turn_across_resta
         {"id": "piece", "title": "Fit", "status": "completed"},
         {"id": "eyes", "title": "Eye shape", "status": "completed"}]}), deliver("original")])
     first = run(gateway, tmp_path, message="Fit and adjust the eye shape.")
-    assert first["task"]["status"] == "completed"
+    assert first["plan"]["reply"] == "original"
+    assert first["task"]["status"] == "reported"
     gateway, model = start([status("repair", "in_progress"), deliver("premature"), status("verified", "completed"), deliver("fixed")])
     second = run(gateway, tmp_path, message="Please correct the sleeve.", clientTurnId="repair-turn")
     assert second["plan"]["reply"] == "fixed"

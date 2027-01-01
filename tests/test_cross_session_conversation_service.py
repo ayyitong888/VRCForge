@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from backend.agent import loop as turn_loop
+from agent_task_loop import AgentTaskLoop
 import copy
 import threading
 import time
@@ -555,9 +556,48 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         first = service.read_conversation(request)
         self.assertEqual(first["status"], "failed")
         self.assertFalse(first["completed"])
+        self.assertFalse(first.get("replyDelivered", False))
         self.assertTrue(first["reply"]["truncated"])
         rest = service.read_conversation({**request, **first["reply"]["nextTextRequest"]})
         self.assertEqual(first["reply"]["text"] + rest["reply"]["text"], text)
+
+    def test_followup_reply_is_not_delivered_until_all_text_pages_are_read(self):
+        harness = Harness()
+        service = harness.service()
+        queued = service.followup_task({**trusted_context(), "chatId": "offscreen", "message": "Read the report."})
+        text = "Complete target report\n" + "detail " * 1_600
+        service._read_runtime_result = lambda *_: {"status": "completed", "response": {
+            "status": "completed", "ok": True,
+            "plan": {"nextStep": "done", "reply": text, "task": {"status": "completed"}},
+        }}
+        request = {
+            **trusted_context(), "chatId": "offscreen", "clientTurnId": queued["clientTurnId"],
+        }
+        first = service.read_conversation(request)
+        self.assertTrue(first["reply"]["truncated"])
+        self.assertFalse(first.get("replyDelivered", False))
+        second = service.read_conversation({**request, **first["reply"]["nextTextRequest"]})
+        self.assertFalse(second["reply"]["truncated"])
+        self.assertTrue(second["replyDelivered"])
+        self.assertEqual(first["reply"]["text"] + second["reply"]["text"], text)
+
+        from agent_tool_result_contract import normalize_agent_tool_result
+
+        task = AgentTaskLoop("Obtain the report.")
+        for key, tool, receipt in (
+            ("launch", "vrcforge_followup_task", queued),
+            ("first", "vrcforge_read_conversation", first),
+            ("last", "vrcforge_read_conversation", second),
+        ):
+            task.record_action(kind="skill", tool=tool, arguments={}, raw_result=receipt, action_id=key,
+                               outcome=normalize_agent_tool_result(receipt, fallback_summary="", write=False))
+            if key == "launch":
+                state = task.pending_task({"nextStep": "paused"}, task.objective, {})
+                task = AgentTaskLoop("Resume the request.")
+                task.resume_pending_task(state)
+            launch = next(row for row in task.snapshot()["actions"] if row["actionId"] == "launch")
+            self.assertEqual(launch["status"], "completed" if key == "last" else "running")
+        self.assertEqual(launch["completionReadActionId"], "last")
 
     def test_automatic_wake_chain_blocks_cycles_and_fourth_hop_across_restore(self):
         harness = Harness()
@@ -693,6 +733,99 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         self.assertEqual(len(harness.dispatched), 1)
         with self.assertRaises(CrossSessionConversationError):
             restarted.read_conversation({**lookup, **trusted_context(chat_id="another")})
+
+    def test_followup_report_delivery_is_separate_from_target_task_completion(self):
+        harness = Harness()
+        service = harness.service()
+        queued = service.followup_task({**trusted_context(), "chatId": "offscreen", "message": "Read both files."})
+        service._read_runtime_result = lambda *_: {"status": "completed", "response": {
+            "status": "completed", "ok": True,
+            "plan": {"nextStep": "done", "reply": "Both complete file contents are here.",
+                     "task": {"status": "unconfirmed"}},
+        }}
+        report = service.read_conversation({
+            **trusted_context(), "chatId": "offscreen", "clientTurnId": queued["clientTurnId"],
+        })
+        self.assertEqual(report["status"], "reported")
+        self.assertFalse(report["completed"])
+        self.assertTrue(report["replyDelivered"])
+        self.assertEqual(report["executionStatus"], "completed")
+        self.assertEqual(report["taskStatus"], "unconfirmed")
+        self.assertEqual(report["reply"]["text"], "Both complete file contents are here.")
+
+        from agent_tool_result_contract import normalize_agent_tool_result
+
+        task = AgentTaskLoop("Obtain the other session's report.")
+        for key, tool, receipt in (("launch", "vrcforge_followup_task", queued),
+                                   ("report", "vrcforge_read_conversation", report)):
+            task.record_action(kind="skill", tool=tool, arguments={}, raw_result=receipt, action_id=key,
+                               outcome=normalize_agent_tool_result(receipt, fallback_summary="", write=False))
+        actions = {row["actionId"]: row for row in task.snapshot()["actions"]}
+        self.assertEqual(actions["launch"]["status"], "completed")
+        self.assertEqual(actions["launch"]["runtimeStatus"], "completed")
+        self.assertEqual(actions["launch"]["targetTaskStatus"], "unconfirmed")
+        self.assertEqual(actions["report"]["status"], "completed")
+        self.assertEqual(task.gate_terminal({"nextStep": "done", "reply": "Received."})["nextStep"], "done")
+
+        recovered = Harness()
+        recovery_service = recovered.service()
+        saved = recovery_service.followup_task({
+            **trusted_context(), "chatId": "offscreen", "message": "Read both files.",
+        })
+        recovery_service._read_runtime_result = lambda *_: {}
+        recovered.chats["offscreen"]["items"].append({
+            "id": f"runtime-reply-{saved['clientTurnId']}", "type": "agent",
+            "response": {"sessionId": "offscreen-session", "clientTurnId": saved["clientTurnId"],
+                         "ok": True, "plan": {"nextStep": "done", "reply": "Recovered report.",
+                                               "task": {"status": "unconfirmed"}}},
+        })
+        restored = recovery_service.read_conversation({
+            **trusted_context(), "chatId": "offscreen", "clientTurnId": saved["clientTurnId"],
+        })
+        self.assertEqual(restored["status"], "reported")
+        self.assertTrue(restored["replyDelivered"])
+        self.assertEqual(restored["reply"]["text"], "Recovered report.")
+
+    def test_followup_blocker_report_is_terminal_but_waiting_tool_is_not(self):
+        harness = Harness()
+        service = harness.service()
+        queued = service.followup_task({**trusted_context(), "chatId": "offscreen", "message": "Read both files."})
+        request = {**trusted_context(), "chatId": "offscreen", "clientTurnId": queued["clientTurnId"]}
+        service._read_runtime_result = lambda *_: {"status": "waiting_user", "response": {
+            "status": "waiting_user", "ok": True,
+            "plan": {"nextStep": "paused", "reply": "The required second file is missing.",
+                     "task": {"status": "blocked"}},
+        }}
+        blocked = service.read_conversation(request)
+        self.assertEqual(blocked["status"], "paused")
+        self.assertFalse(blocked["completed"])
+        self.assertTrue(blocked["replyDelivered"])
+        self.assertEqual(blocked["taskStatus"], "blocked")
+
+        service._read_runtime_result = lambda *_: {"status": "running", "response": {
+            "status": "running", "ok": True,
+            "plan": {"nextStep": "waiting_for_tool", "reply": "A tool is still running.",
+                     "task": {"status": "running"}},
+        }}
+        waiting = service.read_conversation(request)
+        self.assertEqual(waiting["status"], "running")
+        self.assertFalse(waiting.get("replyDelivered", False))
+
+        service._read_runtime_result = lambda *_: {"status": "waiting_user", "response": {
+            "status": "waiting_user", "ok": True,
+            "plan": {"nextStep": "needs_user_action", "reply": "Question is awaiting the user.",
+                     "completionGate": {"status": "pending", "reason": "question_pending"},
+                     "publicMessages": [{"phase": "commentary", "text": "Question is awaiting the user."}],
+                     "task": {"status": "needs_user_action"}},
+        }}
+        question = service.read_conversation(request)
+        self.assertEqual(question["status"], "needs_user_action")
+        self.assertFalse(question.get("replyDelivered", False))
+        service._read_runtime_result = lambda *_: {"status": "waiting_user", "response": {
+            "ok": True, "plan": {"nextStep": "needs_user_action", "reply": "Choose one option.",
+                                 "completionGate": {"status": "pending", "reason": "question_pending"}},
+        }}
+        self.assertFalse(service.read_conversation(request).get("replyDelivered", False))
 
     def test_followup_task_queues_when_active_turn_ends_before_delivery(self):
         harness = Harness()

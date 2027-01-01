@@ -1,14 +1,4 @@
-"""Completion-claim grounding gate: verified completion comes only from an
-explicit model-authored claim bound to executed action evidence.
-
-Blind completion was observed in the audit: the runtime fabricated
-satisfied=true claims for natural finals, so prose ("改好了") minted a
-verified completion receipt. Codex CLI and Claude Code leave zero-tool
-replies ungated (a plain answer stays an answer); VRCForge keeps that
-property — natural finals end the turn — but fabricate no claim and mint no
-taskCompletion. An explicit claim must cite evidence (executed action ids
-visible in tool results).
-"""
+"""A final report closes the turn. Only established checks can substantiate task completion."""
 from __future__ import annotations
 
 from agent_task_loop import AgentTaskLoop
@@ -37,10 +27,38 @@ def _record_write(loop: AgentTaskLoop) -> str:
 
 
 def _plan(claim: dict | None) -> dict:
-    plan = {"planner": "llm", "nextStep": "done"}
+    plan = {"planner": "llm", "nextStep": "done", "reply": "Here are the results."}
     if claim is not None:
         plan["completionClaim"] = claim
     return plan
+
+
+def test_optional_claim_does_not_decide_either_delivery_or_coverage():
+    from background_goal_runtime import classify_runtime_plan_outcome
+
+    loop = AgentTaskLoop("Inspect the requested inputs")
+    first = _record_read(loop)
+    plans = [_plan(None), _plan({"satisfied": True}), _plan({"evidence_action_ids": [first]}),
+             _plan({"satisfied": True, "evidenceActionIds": [first]})]
+    for plan in plans:
+        final = loop.gate_terminal(plan)
+        assert final["reply"] == plan["reply"] and final["nextStep"] == "done"
+        assert final["task"]["status"] == "reported"
+        assert classify_runtime_plan_outcome(final) == ("reported", "done")
+        assert final.get("completionClaim") == plan.get("completionClaim")
+        assert not final.get("taskCompletion") and not loop.pending_task(final, "", {})["task_id"]
+
+    loop.require_action(kind="skill", tool="vrcforge_read_asset", action_id=first)
+    loop.require_action(kind="skill", tool="vrcforge_read_asset", arguments={"path": "Assets/Other.png"})
+    for plan in plans:
+        assert loop.gate_terminal(plan)["task"]["status"] == "failed"
+    assert len(loop.pending_obligations()) == 1
+    loop.record_action(kind="skill", tool="vrcforge_read_asset", arguments={"path": "Assets/Other.png"},
+                       raw_result={"ok": True}, outcome={"status": "ok", "summary": "read"})
+    for plan in plans:
+        final = loop.gate_terminal(plan)
+        assert final["task"]["status"] == "completed"
+        assert not loop.pending_obligations()
 
 
 def test_explicit_claim_with_zero_actions_lands_unverified() -> None:
@@ -67,12 +85,14 @@ def test_explicit_claim_after_reads_only_without_evidence_lands_unverified() -> 
     assert "taskCompletion" not in gated
 
 
-def test_explicit_claim_citing_read_evidence_passes() -> None:
+def test_citing_a_read_records_its_evidence_without_certifying_the_assignment() -> None:
     loop = AgentTaskLoop("inspect the project")
     action_id = _record_read(loop)
     gated = loop.gate_terminal(_plan({"satisfied": True, "evidenceActionIds": [action_id]}))
     assert gated["nextStep"] == "done"
-    assert gated["task"]["status"] == "completed"
+    assert gated["task"]["status"] == "reported"
+    assert gated["task"]["evidenceActionIds"] == [action_id]
+    assert not gated.get("taskCompletion")
 
 
 def test_explicit_claim_after_completed_write_without_evidence_is_unverified() -> None:
@@ -98,7 +118,9 @@ def test_receipt_contains_the_cited_evidence_only() -> None:
     action_id = _record_write(loop)
     gated = loop.gate_terminal(_plan({"satisfied": True, "evidenceActionIds": [action_id]}))
     assert gated["nextStep"] == "done"
-    assert gated["task"]["status"] == "completed"
+    assert gated["task"]["status"] == "reported"
+    assert gated["task"]["evidenceActionIds"] == [action_id]
+    assert [item["status"] for item in gated["task"]["actions"]] == ["completed", "completed"]
 
 
 def test_mixed_references_never_substitute_an_unrelated_success():
@@ -109,7 +131,7 @@ def test_mixed_references_never_substitute_an_unrelated_success():
     for refs, expected, resolved in (
         ([read, "absent", read], "unconfirmed", [read]),
         ([probe], "unconfirmed", []),
-        ([read, probe], "completed", [read]),
+        ([read, probe], "reported", [read]),
     ):
         claim = {"satisfied": True, "evidenceActionIds": refs}
         final = loop.gate_terminal(_plan(claim))

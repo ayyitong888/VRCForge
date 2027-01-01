@@ -462,7 +462,8 @@ def test_native_desktop_read_receipt_settles_completed_dispatch_and_history(tmp_
 
     assert len(desktop_invoked) == 2
     assert result["plan"]["nextStep"] == "done"
-    assert result["task"]["status"] == "completed"
+    assert result["task"]["status"] == "reported"
+    assert result["turnStatus"]["status"] == "completed"
     observations = [
         json.loads(message["content"])["observations"][0]
         for message in model.requests[1]["messages"]
@@ -965,7 +966,7 @@ def test_native_control_recovery_does_not_clear_real_tool_failure(tmp_path):
                           "plan/preview", lambda args: invoked.append(args) or {"ok": False, "error": "fixture-read-failed"}, write=False)
     result = run(gateway, tmp_path)
     assert len(invoked) == 1
-    assert result["task"]["status"] == "unconfirmed"
+    assert result["task"]["status"] == "reported"
     assert result["turnStatus"]["status"] == "completed"
     assert not result["plan"].get("taskCompletion") and not result["plan"].get("completionGate")
     assert result["plan"].get("completionClaim", {}).get("satisfied") is not True
@@ -1008,7 +1009,7 @@ def test_native_gateway_failure_reaches_model_without_success_claim(tmp_path):
     assert "fixture-read-failed" in budgeted_request_history(model.requests[1])[-1]["content"]
     assert result["plan"]["reply"] == "Read failed"
     assert result["plan"]["nextStep"] == "done"
-    assert result["task"]["status"] == "unconfirmed"
+    assert result["task"]["status"] == "reported"
     assert result["turnStatus"]["status"] == "completed"
     assert not result["plan"].get("taskCompletion") and not result["plan"].get("completionGate")
     failed_read, = [action for action in result["task"]["actions"] if action["tool"] == "vrcforge_read_text_file"]
@@ -1098,7 +1099,7 @@ def test_native_read_only_missing_result_closes_in_background(tmp_path):
     assert plan["nextStep"] == "done"
     assert "taskCompletion" not in plan
     assert plan["task"]["actions"][-1]["status"] == "failed"
-    assert classify_runtime_plan_outcome(plan) == ("reported", "unconfirmed")
+    assert classify_runtime_plan_outcome(plan) == ("reported", "done")
     assert turn["turnStatus"]["status"] == "completed"
     reported = settled_action_keys(plan)
     assert reported == {("skill", plan["task"]["actions"][-1]["actionId"])}
@@ -1175,7 +1176,7 @@ def test_native_read_observation_notfound_create_verified_then_targeted_read_fin
     ])
     result = run(gateway, tmp_path, maxAgenticTurns=8)
     assert result["plan"]["nextStep"] == "done", result
-    assert result["plan"]["task"]["status"] == "completed"
+    assert result["plan"]["task"]["status"] == "reported"
     actions = result["plan"]["task"]["actions"]
     reads = [item for item in actions if item.get("tool") == "vrcforge_get_gameobject"]
     assert [item.get("status") for item in reads] == ["failed", "completed"]
@@ -1218,7 +1219,7 @@ def test_native_plain_final_stops_without_reasking_completion_and_keeps_reply(tm
     assert plan["reply"] == reply
     assert plan["summary"] == reply
     assert plan["nextStep"] == "done"
-    assert plan["task"]["status"] == "unconfirmed"
+    assert plan["task"]["status"] == "reported"
     assert plan["task"]["actions"][0]["status"] == "completed"
     from agent_runtime_event_projection import project_runtime_turn_event
     from background_goal_runtime import classify_runtime_plan_outcome
@@ -1226,7 +1227,7 @@ def test_native_plain_final_stops_without_reasking_completion_and_keeps_reply(tm
     saved = gateway.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
     event = project_runtime_turn_event({**result, "continuationSource": "foreground_completed"})
     for view in (result, saved, event):
-        assert classify_runtime_plan_outcome(view["plan"]) == ("reported", "unconfirmed")
+        assert classify_runtime_plan_outcome(view["plan"]) == ("reported", "done")
         assert [v["text"] for v in view["plan"]["publicMessages"] if v["phase"] == "final_answer"] == [reply]
     assert result["turnStatus"]["status"] == "completed"
     assert completed_goal_result(saved)  # Recovery can deliver it without re-running the work.
@@ -1568,7 +1569,7 @@ def test_native_gateway_resolves_prior_actions_in_their_own_session_and_project(
     other = tmp_path / "other"
     other.mkdir()
     for turn, params, expected in (
-        ("same", {}, "completed"),
+        ("same", {}, "reported"),
         ("foreign", {"sessionId": "different-session"}, "unconfirmed"),
         ("other-project", {"projectRoot": str(other)}, "unconfirmed"),
     ):
@@ -1579,7 +1580,8 @@ def test_native_gateway_resolves_prior_actions_in_their_own_session_and_project(
         result = run(gateway, tmp_path, message="Report the previous read.", clientTurnId=turn, **params)
         assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == "The previous receipt."
         assert result["task"]["status"] == expected
-        assert result["task"].get("unresolvedEvidenceActionIds", []) == ([] if expected == "completed" else [action_id])
+        assert result["task"].get("unresolvedEvidenceActionIds", []) == ([] if turn == "same" else [action_id])
+        assert result["task"]["evidenceActionIds"] == ([action_id] if turn == "same" else [])
         assert not result["task"]["actions"]
     assert len(invoked) == 1 and len(model.requests) == 5
 

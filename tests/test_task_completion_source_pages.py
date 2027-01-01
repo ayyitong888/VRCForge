@@ -109,7 +109,8 @@ def test_read_continuation_can_be_served_by_another_tool():
     result = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "Checked",
                                  "completionClaim": {"satisfied": True, "evidenceActionIds": [last["actionId"]]}})
     assert result["nextStep"] == "done"
-    assert result["task"]["status"] == "completed"
+    assert result["task"]["status"] == "reported"
+    assert result["task"]["evidenceActionIds"] == [last["actionId"]]
     assert loop.unfinished_pagination_info() is None
     assert next(a for a in result["task"]["actions"] if a["actionId"] == first["actionId"])["continuedBy"] == last["actionId"]
 

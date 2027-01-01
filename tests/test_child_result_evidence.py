@@ -35,7 +35,9 @@ def test_dispatch_is_not_a_result_and_does_not_hold_independent_work(tool):
     assert loop.gate_terminal({"nextStep": "done", "reply": "Finished"})["task"]["status"] != "completed"
     local = record(loop, "vrcforge_read_text_file", {"ok": True, "text": "Independent fact"})
     assert complete(loop, local["actionId"], launch["actionId"])["nextStep"] != "done"
-    assert complete(loop, local["actionId"])["task"]["status"] == "completed"
+    local_report = complete(loop, local["actionId"])
+    assert local_report["nextStep"] == "done" and local_report["task"]["status"] == "reported"
+    assert local_report["task"]["evidenceActionIds"] == [local["actionId"]]
 
 
 def test_required_inquiry_needs_its_own_report_even_after_other_success():
@@ -98,7 +100,8 @@ def test_native_rejects_dispatch_claim_then_accepts_scoped_result(tmp_path):
         "vrcforge_delegate_subagent", "vrcforge_read_subagent",
     ]
     assert result["plan"]["reply"] == "Three references"
-    assert result["plan"]["task"]["status"] == "completed"
+    assert result["plan"]["task"]["status"] == "reported"
     assert "child_result_missing" in json.dumps(model.requests[2]["messages"])
     dispatch, check = result["plan"]["task"]["actions"]
     assert dispatch["completionReadActionId"] == check["actionId"]
+    assert result["task"]["evidenceActionIds"] == [check["actionId"]]

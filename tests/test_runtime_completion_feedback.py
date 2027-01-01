@@ -247,7 +247,7 @@ def test_delivery_after_selected_scope_cancellation_does_not_verify_unperformed_
             "completionClaim": {} if satisfied is None else {"satisfied": satisfied}}
     assessed = task.gate_terminal(plan)
     assert assessed["nextStep"] == "done"
-    expected = "unconfirmed" if satisfied is None else ("completed" if satisfied else "incomplete")
+    expected = "incomplete" if satisfied is False else "reported"
     assert assessed["task"]["status"] == expected
     assert assessed["task"]["actions"][-1]["status"] == "completed"
     common = dict(active_todo=[todo], native_binding=True, child_read_only=False, task_loop=task, visual_feedback=reviews)
@@ -351,7 +351,9 @@ def test_verified_goal_does_not_convert_an_optional_shell_exit_into_an_obligatio
     result = run(gateway, tmp_path)
     assert result["steps"][0]["outcome"]["status"] == "failed"
     assert len(model.requests) == 3 and result["plan"]["nextStep"] == "done"
-    assert result["task"]["status"] == "completed"
+    assert result["task"]["status"] == "reported"
+    assert not result["task"]["requirements"]
+    assert result["task"]["actions"][-1]["status"] == "completed"
     assert result["task"]["actions"][0]["status"] == "failed"
     assert not gateway.runtime_sessions.pending_task("native-session", str(tmp_path))
     assert gateway.runtime_runs.list_runs(client_turn_id="native-turn")["runs"][0]["status"] == "completed"
@@ -454,7 +456,10 @@ def test_shell_correction_needs_a_link_and_a_confirmed_result(linked, required, 
     assert (first["status"] == "superseded") is corrected
     assert (result.get("correctedActionId") == "first") is corrected
     assert bool(loop.pending_obligations()) is (required and not corrected)
-    assert loop.action_blocks_completion("first") is not corrected
+    # Independent evidence permits a report without retroactively correcting the failed command.
+    assert loop.action_blocks_completion("first") is (required or exit_code != 0)
+    if not corrected:
+        assert first["status"] == "failed"
 
 
 def test_unconfirmed_result_names_its_source_without_leaking_the_command():

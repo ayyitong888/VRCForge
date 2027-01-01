@@ -644,7 +644,9 @@ def test_question_answer_keeps_the_original_checklist_through_both_final_formats
     ])
     assert reads == ["a.txt", "b.txt"]
     assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == "Compared both files."
-    assert "Only A" not in str(result["plan"].get("publicMessages"))
+    assert [(m["phase"], m["text"]) for m in result["plan"]["publicMessages"]] == [
+        ("commentary", "Only A again."), ("final_answer", "Compared both files."),
+    ]
     correction, = [m for m in requests[4]["messages"] if m.get("tool_call_id") == "early"]
     assert "Compare the other file" in correction["content"]
     assert any(m["role"] == "system" and "unfinished_task_todos" in str(m["content"])
@@ -662,43 +664,55 @@ def test_repeated_question_finals_pause_instead_of_marking_the_task_done(tmp_pat
     assert [i["status"] for i in notice["issues"]] == ["in_progress", "pending"]
 
 
-def _report_checklist_blocker(request):
+def _report_checklist_progress(request, *, blocker=None):
     receipt, = [m for m in request["messages"] if m.get("tool_call_id") == "read-a"]
     observation, = json.loads(receipt["content"])["observations"]
     return call("blocked", "vrcforge_runtime_action", {
         "action": "reply", "reply": "The source is unavailable.",
-        "completion_claim": {"satisfied": False, "evidence_action_ids": [observation["actionId"]]},
+        "completion_claim": {"satisfied": False, "evidence_action_ids": [observation["actionId"]],
+                             **({"blocker": blocker} if blocker else {})},
     })
 
 
 @pytest.mark.parametrize("cite_success", [False, True])
-def test_question_checklist_accepts_incomplete_report_without_claiming_completion(tmp_path, cite_success):
+def test_question_checklist_delivers_incomplete_progress_and_continues_owned_work(tmp_path, cite_success):
     read = call("read-a", "vrcforge_read_text_file", {"path": "a.txt"})
     unsupported = call("blocked", "vrcforge_runtime_action", {
         "action": "reply", "reply": "The source is unavailable.", "completion_claim": {"satisfied": False},
     })
     result, requests, reads = _resume_checklist(tmp_path, [
-        *([read, _report_checklist_blocker] if cite_success else [unsupported]),
+        *([read, _report_checklist_progress] if cite_success else [unsupported]),
+        call("other", "vrcforge_read_text_file", {"path": "b.txt"}),
+        call("help", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "Please provide the missing source.",
+            "completion_claim": {"satisfied": False, "blocker": {
+                "reason": "Missing source", "remaining": "Compare the files", "assistance": "Provide the source"}},
+        }),
     ])
-    assert reads == (["a.txt"] if cite_success else [])
-    assert len(requests) == (4 if cite_success else 3)
-    assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == "The source is unavailable."
-    assert result["plan"]["task"]["status"] != "completed"
+    assert reads == (["a.txt", "b.txt"] if cite_success else ["b.txt"])
+    assert len(requests) == (6 if cite_success else 5)
+    assert [(m["phase"], m["text"]) for m in result["plan"]["publicMessages"]] == [
+        ("commentary", "The source is unavailable."), ("final_answer", "Please provide the missing source."),
+    ]
+    assert result["plan"]["nextStep"] == "paused" and result["task"]["status"] == "blocked"
 
 
 def test_question_checklist_accepts_a_cited_failed_read(tmp_path):
+    blocker = {"reason": "Access denied", "remaining": "Compare files", "assistance": "Grant access"}
+
     def deny_read(gateway, _scope):
         gateway._tools["vrcforge_read_text_file"].handler = lambda _: {"ok": False, "error": "Access denied."}
 
     result, requests, _ = _resume_checklist(tmp_path, [
         call("read-a", "vrcforge_read_text_file", {"path": "a.txt"}),
-        _report_checklist_blocker,
+        lambda request: _report_checklist_progress(request, blocker=blocker),
     ], before_answer=deny_read)
     plan = result["plan"]
     assert len(requests) == 4 and plan["reply"] == "The source is unavailable."
     failed, = [a for a in plan["task"]["actions"] if a["tool"] == "vrcforge_read_text_file"]
-    assert failed["status"] == "failed" and plan["task"]["status"] != "completed"
-    assert plan["completionClaim"] == {"satisfied": False, "evidence_action_ids": [failed["actionId"]]}
+    assert failed["status"] == "failed" and plan["task"]["status"] == "blocked"
+    assert plan["completionClaim"] == {"satisfied": False, "evidence_action_ids": [failed["actionId"]],
+                                       "blocker": blocker}
 
 
 def test_question_answer_does_not_resume_replaced_checklist_instances(tmp_path):

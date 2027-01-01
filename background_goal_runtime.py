@@ -189,6 +189,8 @@ def classify_runtime_plan_outcome(plan: Any) -> tuple[str, str]:
             return "parked", "incomplete"
         if status == "unconfirmed":
             return "reported", "unconfirmed"
+        if status == "reported":
+            return "reported", "done"
         return "completed", "done"
     return "", ""
 

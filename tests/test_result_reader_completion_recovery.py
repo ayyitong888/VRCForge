@@ -103,7 +103,7 @@ def test_native_read_only_negative_observation_can_finish_without_hard_requireme
     assert action["outcome"]["status"] == read_status
     gated = loop.gate_terminal({"nextStep": "done", "reply": "The object was not found."})
     assert gated["nextStep"] == "done"
-    assert gated["task"]["status"] == "unconfirmed"
+    assert gated["task"]["status"] == "reported"
     assert not loop.pending_obligations()
     assert gated["reply"] == "The object was not found."
     assert gated["task"]["actions"][0]["outcome"]["status"] == read_status

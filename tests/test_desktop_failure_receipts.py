@@ -67,18 +67,18 @@ def test_preflight_rejection_does_not_block_later_success_or_become_success_evid
     rejected = loop.record_action(kind="skill", tool=DESKTOP_TOOL, arguments=arguments, raw_result={}, outcome=outcome)
     action_id = rejected["actionId"]
     assert not loop.action_blocks_completion(action_id)
-    report = loop.gate_terminal({"nextStep": "done"})
-    assert report["task"]["status"] == "unconfirmed"
+    report = loop.gate_terminal({"nextStep": "done", "reply": "The screenshot expired."})
+    assert report["task"]["status"] == "reported"
     assert report["task"]["actions"][0]["outcome"]["status"] == "not_executed"
     assert loop.pending_obligations() == []
     alternative = loop.record_action(kind="skill", tool="fixture_verified_alternative", arguments={}, raw_result={},
                                      outcome={"status": "ok", "summary": "Readback through the alternative route."})
     assert not loop.action_blocks_completion(action_id)
     assert action_id not in loop.completed_action_ids()
-    assert loop.gate_terminal({"nextStep": "done"})["task"]["status"] == "unconfirmed"
+    assert loop.gate_terminal({"nextStep": "done", "reply": "Checked another way."})["task"]["status"] == "reported"
     claim = {"satisfied": True, "evidenceActionIds": [alternative["actionId"]]}
     settled = loop.gate_terminal({"nextStep": "done", "completionClaim": claim})
-    assert settled["task"]["status"] == "completed"
+    assert settled["task"]["status"] == "reported"
     assert settled["task"]["evidenceActionIds"] == [alternative["actionId"]]
 
 
@@ -119,4 +119,6 @@ def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch)
     assert failure["error"]["retryable"] is True
     assert failure["mutationStarted"] is False
     assert result["plan"]["nextStep"] == "done", result["plan"]
-    assert result["task"]["status"] == "completed"
+    assert result["task"]["status"] == "reported"
+    assert result["task"]["actions"][-1]["status"] == "completed"
+    assert result["task"]["evidenceActionIds"] == [result["task"]["actions"][-1]["actionId"]]

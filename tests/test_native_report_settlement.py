@@ -58,7 +58,7 @@ def test_disclosed_optional_audit_failure_stays_in_history_without_failing_repor
     }, control=control)
     plan = result["plan"]
     assert plan["reply"] == REPORT
-    assert plan["nextStep"] == "done" and plan["task"]["status"] == "unconfirmed"
+    assert plan["nextStep"] == "done" and plan["task"]["status"] == "reported"
     assert result["turnStatus"]["status"] == "completed"
     assert not plan.get("taskCompletion")
     assert not any(plan.get(field) for field in ("error", "hardError", "completionGate", "businessStatus"))
@@ -124,7 +124,7 @@ def test_session_progress_retries_do_not_register_tool_attempts_as_user_checks(t
     assert attempts == ["item", "item"]
     assert [a["outcome"]["status"] for a in result["task"]["actions"] if a["tool"] == tool] == ["failed", "ok"]
     assert not result["task"]["requirements"]
-    assert result["plan"]["nextStep"] == "done" and result["task"]["status"] == "unconfirmed"
+    assert result["plan"]["nextStep"] == "done" and result["task"]["status"] == "reported"
     assert result["turnStatus"]["status"] == "completed"
     assert result["plan"]["reply"] == "Checked."
     assert gateway.progress.find("item", {"sessionId": "native-session", "projectRoot": str(tmp_path)})["status"] == "completed"
