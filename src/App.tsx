@@ -146,6 +146,7 @@ import { useWithdrawnInputs } from "./features/chat/turns/use-withdrawn-inputs";
 import { createInteractiveStop } from "./features/chat/turns/interactive-stop";
 import { createObservedTurnStop, createQuestionContinuationStop } from "./features/chat/turns/observed-turn-stop";
 import { isUnstartedChat } from "./lib/chat-thread";
+import { resolveAttachmentPayloadReferences } from "./lib/attachment-payloads";
 import { chatTurnFields } from "./lib/chat-timeline-presentation";
 import { runtimeActivityCancelTarget, useRuntimeTurnActivity } from "./hooks/use-runtime-turn-activity";
 import {
@@ -1168,6 +1169,7 @@ export default function App() {
         })),
     [activeChat?.items],
   );
+  const attachmentChat = displayChat?.id === activeChatId ? displayChat : activeChat;
   const userAttachmentSources = useMemo<UserAttachmentSource[]>(() => {
     const seen = new Set<string>();
     const sources: UserAttachmentSource[] = [];
@@ -1183,11 +1185,11 @@ export default function App() {
       seen.add(dedupeKey);
       sources.push({ ...source, size: normalizedSize, type: source.type || "file" });
     };
-    for (const item of activeChat?.items || []) {
+    for (const item of attachmentChat?.items || []) {
       if (item.type !== "user" || !item.attachments?.length) {
         continue;
       }
-      for (const attachment of item.attachments) {
+      for (const attachment of resolveAttachmentPayloadReferences(item.attachments, attachmentChat?.attachmentPayloads)) {
         register({
           id: attachment.id,
           name: attachment.name,
@@ -1218,7 +1220,7 @@ export default function App() {
       });
     }
     return sources;
-  }, [activeChat?.id, activeChat?.items, activeChat?.compactedAttachmentRefs]);
+  }, [attachmentChat?.items, attachmentChat?.attachmentPayloads, activeChat?.compactedAttachmentRefs]);
 
   function locateUserAttachmentSource(source: UserAttachmentSource) {
     setActiveView("chat");
