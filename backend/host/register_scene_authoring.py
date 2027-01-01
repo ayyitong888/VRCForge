@@ -1,7 +1,10 @@
 """Register shared scene authoring commands on the existing supervised gateway."""
 from functools import partial
 
-from backend.unity import scene_authoring as scene, transaction
+from backend.unity import (
+    approved_writes, batch_members, checkpoint_io, import_jobs, scene as scene_objects,
+    scene_authoring as scene, transaction,
+)
 from backend.unity.transaction_contract import NAME, PREVIEW
 from backend.unity.job_status import AsyncJobWriter
 
@@ -41,6 +44,39 @@ def register_authoring_writes(registry, register_write_handler):
         request_preparer=transaction.prepare, approved_execution_plan_builder=partial(scene.plan, NAME),
         checkpoint_prepare_handler=transaction.checkpoint,
         pre_write_checkpoint_required=True,
+    )
+    register_write_handler(
+        "vrcforge_instantiate_prefab",
+        "When to use: instantiate a prefab into the scene, optionally under a parent, without saving. "
+        "When NOT to use: do not replace an existing object or save the scene implicitly. "
+        "Negative example: do not instantiate a second copy to rename a scene object.",
+        "medium",
+        import_jobs.instantiate_prefab_sync,
+        batch_member=batch_members.instantiate, batch_verify=batch_members.verify_instantiate,
+        batch_independent=True,
+        unity_undo_tool="vrc_instantiate_prefab",
+    )
+    register_write_handler(
+        "vrcforge_delete_gameobject",
+        "When to use: delete one exact approved scene GameObject and its children by globalObjectId or hierarchy path and scenePath. When NOT to use: do not delete asset files or guess among ambiguous objects. Negative example: do not remove every Body object in loaded scenes.",
+        "high",
+        scene_objects.delete_gameobject_sync,
+        batch_member=batch_members.delete_object, batch_verify=batch_members.verify_delete,
+        batch_independent=True,
+        unity_undo_tool="vrc_delete_gameobject",
+        verification_profile="persisted_scene_write_console",
+        verification_finalize_handler=checkpoint_io.finalize_persisted_scene_console_verification,
+    )
+    register_write_handler(
+        "vrcforge_scene_save",
+        "When to use: explicitly save the active scene or save_as to a new Assets scene. The preview lists dirty assets selected by GUID, or all eligible dirty assets with saveProjectAssets=true. VPM package assets stay in memory. When NOT to use: never save implicitly or overwrite a different scene. Negative example: an unrelated dirty material stays in memory.",
+        "high",
+        approved_writes.unity_mcp_write_sync,
+        request_preparer=partial(approved_writes.prepare_stage1_atomic_request, tool_name=approved_writes.SCENE_SAVE_TOOL),
+        batch_member=batch_members.save_scene, batch_verify=batch_members.verify_scene,
+        batch_independent=True,
+        approved_execution_plan_builder=approved_writes.build_unity_mcp_write_execution_plan,
+        fresh_readback_required=True,
     )
     descriptions = {
         "vrcforge_create_animator_controller": (

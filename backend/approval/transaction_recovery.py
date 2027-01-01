@@ -93,12 +93,19 @@ def _approved_reopen(recovery, payload, current):
                     or not isinstance(prepared, list) or len(prepared) != len(targets) or set(prepared) != targets):
                 return None
             continue
-        items = [row for row in (stage.get("transaction") or {}).get("items", []) if row.get("asset") == scene]
+        expected_scene = scene
+        if supervised and not loaded:
+            # A verified Save As switches the active scene. The checkpoint still reopens its original scene.
+            for receipt in recovery["transactionOperation"]["receipts"]:
+                read = receipt["readback"]
+                if read.get("sceneSaved") and read.get("scenePath") in scope["absent"]:
+                    expected_scene = read["scenePath"]
+        items = [row for row in (stage.get("transaction") or {}).get("items", []) if row.get("asset") == expected_scene]
         if len(items) != 1 or items[0].get("status") != "succeeded" or items[0].get("rolled_back"):
             return None
         for field, expected in (("before", exact_assets or not loaded), ("after", loaded)):
             state = items[0].get(field) or {}
-            if not (state.get("path") == scene and state.get("loaded") is expected
+            if not (state.get("path") == expected_scene and state.get("loaded") is expected
                     and state.get("active") is expected and state.get("dirty") is False):
                 return None
     if exact_assets:
@@ -236,7 +243,8 @@ def commit_supervised(ports, recovery, witnessed):
     if not witnessed.keys() <= allowed:
         raise ValueError("A member wrote outside its declared footprint.")
     scene = scope.get("scene")
-    saved = any(row["readback"].get("sceneSaved") is True for row in recovery["transactionOperation"]["receipts"])
+    saved = any(row["readback"].get("sceneSaved") is True and row["readback"].get("scenePath") == scene
+                for row in recovery["transactionOperation"]["receipts"])
     # Backing up existing identity files or an unsaved scene does not authorize changing them.
     for name in scope["existing"]:
         if name.endswith(".meta") or (name == scene and not saved):
@@ -261,10 +269,16 @@ def _commit(ports, recovery, result, *, allowed=None):
                 raise ValueError("Unverified or unrelated file changes in the transaction archive.")
             with SnapshotArchive(Path(checkpoint["archivePath"])) as archive:
                 actual = {path: changes[path]["after"] if path in changes else archive.digest(path) for path in paths}
+        operation = recovery["transactionOperation"]
+        for receipt in operation.get("receipts", ()):
+            read = receipt["readback"]
+            source = read.get("sourceScenePath")
+            if source and actual.get(source):
+                read["sourceSceneChanged"] = actual[source] != operation["scope"]["versions"][source]
         if actual.keys() != paths or not all(actual.values()) or any(actual.get(p) != d for p, d in expected.items()):
             mismatch = [name for name in actual.keys() | expected.keys() if not actual.get(name) or actual.get(name) != expected.get(name)]
             raise ValueError("Persisted transaction files do not match: " + ", ".join(sorted(mismatch)))
-        captured["transactionOperation"] = {**recovery["transactionOperation"], "terminal": True,
+        captured["transactionOperation"] = {**operation, "terminal": True,
                                              "recoveryId": recovery["id"], "verified": True}
         ports.append_checkpoint(captured)
     return captured

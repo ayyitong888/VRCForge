@@ -63,7 +63,6 @@ from scene_object_copy import (
     build_wrapper_arguments as build_scene_object_copy_wrapper_arguments,
 )
 from stage1_atomic_writes import (
-    SCENE_SAVE_TOOL,
     SCENE_TRANSITION_TOOL,
     TEXTURE_PATCH_TOOL,
     USER_ADJUSTMENT_HANDOFF_TOOL,
@@ -959,15 +958,6 @@ def register_writes(
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
-        "vrcforge_delete_gameobject",
-        "When to use: delete one exact approved scene GameObject and its children by globalObjectId or hierarchy path and scenePath. When NOT to use: do not delete asset files or guess among ambiguous objects. Negative example: do not remove every Body object in loaded scenes.",
-        "high",
-        unity_scene.delete_gameobject_sync,
-        unity_undo_tool="vrc_delete_gameobject",
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
         "vrcforge_set_gameobject_layer",
         "When to use: set one scene object's layer through approval. Keep the checkpoint unless explicitly waived. When NOT to use: Do not edit project settings. Negative example: change the collision matrix.",
         "low",
@@ -986,13 +976,6 @@ def register_writes(
         unity_undo_tool="vrc_set_gameobject_active",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_instantiate_prefab",
-        "Instantiate a prefab asset into the active scene (optionally under a parent) through VRCForge.",
-        "medium",
-        unity_import_jobs.instantiate_prefab_sync,
-        unity_undo_tool="vrc_instantiate_prefab",
     )
     register_write_handler(
         "vrcforge_duplicate_scene_object",
@@ -1096,16 +1079,6 @@ def register_writes(
         unity_approved_writes.unity_mcp_write_sync,
         request_preparer=lambda params, _preview: (build_save_asset_wrapper_arguments(params or {}), None),
         approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_scene_save",
-        "When to use: explicitly save the active scene or save_as to a new Assets scene. The preview lists dirty assets selected by GUID, or all eligible dirty assets with saveProjectAssets=true. VPM package assets stay in memory. When NOT to use: never save implicitly or overwrite a different scene. Negative example: an unrelated dirty material stays in memory.",
-        "high",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, SCENE_SAVE_TOOL),
-        batch_member=batch_members.save_scene, batch_verify=batch_members.verify_scene,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-        fresh_readback_required=True,
     )
     register_write_handler(
         "vrcforge_scene_transition",
