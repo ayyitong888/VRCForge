@@ -48,7 +48,10 @@ RUNTIME_TASK_WORKFLOW_INSTRUCTION = (
     "For explicit checks retain userQuote. Cite the user's new words in scopeChanges for revisions or withdrawals. "
     "In the final summary list each removedCompletionChecks entry with its original TODO, exact condition, "
     "whether evidence matched before removal and any scopeChange quote. Removal does not establish acceptance. "
-    "Record a user's preference against the matching item with verbatim acceptanceQuote. Clarify only ambiguous choices. "
+    "Record preferences with verbatim acceptanceQuote and state what the user accepted in acceptanceScope. "
+    "A reply or citation never finishes a TODO. Update its status when the agreed work is complete. Cite existing "
+    "receipts and keep untested limits in investigation.remaining. Reopen a completed item for a requested repair "
+    "or link a new child with todoLinks. Links never complete or reopen other work. "
     "Open visual issues require a linked pass or explicit withdrawal referencing questionId. "
     "A new defect after completion gets a corrective TODO with the expected effect and lastAttempt. Keep the original record. "
 )

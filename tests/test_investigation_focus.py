@@ -249,3 +249,29 @@ def test_active_investigation_bounds_text_and_keeps_scoped_ledger_for_detail(tmp
     assert project_lean_active_todo([updated])[0]["investigation"] == {"observed": "New readback"}
     domain.update("fit", {**SCOPE, "status": "completed"}, ProgressEvidence())
     assert "investigation" not in project_lean_active_todo([domain.find("fit", SCOPE)])[0]
+
+
+def test_recorded_limits_survive_a_scope_change_without_reviving_obsolete_plans(tmp_path):
+    from agent_handoff_sources import handoff_todo_source, index_todos
+    from backend.tasks.progress import ProgressEvidence
+    from backend.tasks.todo_gates import project_lean_active_todo
+    from tests.test_todo_lean_and_readonly import SCOPE, _domain, _seed
+
+    domain = _domain(tmp_path)
+    remaining = ["Transition not reviewed", "Side not seen", "Back not seen", "No device test"]
+    _seed(domain, [{"id": "fit", "title": "Stable front", "status": "in_progress",
+                    "investigation": {"next": "Old route", "remaining": remaining}}])
+    for status in ("in_progress", "completed", "pending", "blocked"):
+        domain.update("fit", {**SCOPE, "status": status}, ProgressEvidence())
+        ledger = [_domain(tmp_path).find("fit", SCOPE)]
+        assert ledger[0]["investigation"]["remaining"] == remaining
+        lean = project_lean_active_todo(ledger)
+        for source in (ledger, lean):
+            [handoff] = handoff_todo_source(index_todos(source), native_narrative=True)
+            for row in (handoff, lean[0]):
+                assert row["investigation"]["remaining"] == remaining[:3]
+                assert row["investigation"]["refTotals"]["remaining"] == len(remaining)
+                if status == "completed":
+                    assert "next" not in row["investigation"]
+    domain.update("fit", {**SCOPE, "investigation": None}, ProgressEvidence())
+    assert "investigation" not in project_lean_active_todo([domain.find("fit", SCOPE)])[0]

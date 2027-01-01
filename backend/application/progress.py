@@ -104,7 +104,8 @@ class ProgressWrites:
             evidence.receipt_facts = extract_receipt_facts(evidence.steps)
         with self.state_lock:
             linked = any(row.get("requirementIds") for row in rows)
-            if linked or uses:
+            choices = [row for row in rows if row.get("acceptanceQuote")]
+            if linked or uses or choices:
                 session, project = self._scope(params, progress_id)
                 if linked:
                     evidence.graph = self.requirement_graph(session, project)
@@ -113,11 +114,21 @@ class ProgressWrites:
                         evidence.experiences = {row["memoryId"] for row in self.diagnostic_records(project)}
                     except (OSError, ValueError):
                         pass
-                    for ref in {use.get("observationRef") for use in uses if isinstance(use.get("observationRef"), str)}:
-                        try:
-                            evidence.questions[ref] = self.get_question(ref, session_id=session, project_root=project)
-                        except (AgentQuestionServiceError, OSError):
-                            pass
+                questions = {use.get("observationRef") for use in uses if isinstance(use.get("observationRef"), str)}
+                turn = self.progress.turn.get()
+                if choices and turn:
+                    latest = turn.user_inputs[-1][0] if turn.user_inputs else ""
+                    for row in choices:
+                        source = row.get("acceptanceInputId") or latest
+                        if isinstance(source, str):
+                            questions.add(source)
+                for ref in questions:
+                    if not ref:
+                        continue
+                    try:
+                        evidence.questions[ref] = self.get_question(ref, session_id=session, project_root=project)
+                    except (AgentQuestionServiceError, OSError):
+                        pass
             yield evidence
 
     def replace(self, params: dict[str, Any] | None = None) -> dict[str, Any]:

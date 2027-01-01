@@ -129,10 +129,13 @@ def project_lean_active_todo(
     for item in items:
         view = {key: item[key] for key in ("progressId", "title", "status") if key in item}
         # The quote stays with its user message and the ledger. It is not a technical receipt.
-        if source := ensure_dict(item.get("userAcceptance")).get("inputId"):
-            view["userAcceptance"] = {"inputId": source}
+        acceptance = ensure_dict(item.get("userAcceptance"))
+        if acceptance.get("inputId"):
+            view["userAcceptance"] = {key: acceptance[key] for key in ("inputId", "questionId", "scope") if acceptance.get(key)}
+        if links := item.get("todoLinks"):
+            view["todoLinks"] = [{"relation": link["relation"], "progressId": link["progressId"]} for link in links]
         status = item.get("status")
-        if status in UNCHECKED_TODO_STATUSES:
+        if status in UNCHECKED_TODO_STATUSES or status == "completed":
             view.update(investigation_observations(item, active=status in ACTIVE_STATUSES))
         pointer = item.get("pointerId")
         if pointer and status in UNCHECKED_TODO_STATUSES:

@@ -146,8 +146,14 @@ def _trial_write_view(write):
 def investigation_observations(item, *, active):
     """Read the current comparison and outstanding writes from their scoped TODO."""
     view = {}
-    if active and (focus := investigation_focus(item.get("investigation"), bound_references=True)):
+    summary = ensure_dict(item.get("investigation"))
+    if not active:
+        # Keep recorded limits visible without suggesting an obsolete next action.
+        summary = {key: summary[key] for key in ("remaining", "refTotals") if key in summary}
+    if focus := investigation_focus(summary, bound_references=True):
         view["investigation"] = focus
+    if item.get("status") == "completed":
+        return view
     if trial := ensure_dict(item.get("pendingTrial")):
         current = _trial_write_view(trial)
         if earlier := ensure_list(trial.get("earlierWrites")):
