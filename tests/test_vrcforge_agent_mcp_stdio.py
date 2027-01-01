@@ -680,6 +680,35 @@ def test_stdio_bridge_exposes_writes_only_in_execution_layer(monkeypatch) -> Non
     assert Bridge.calls == []
 
 
+@pytest.mark.parametrize("transport", ["standard", "2026"])
+@pytest.mark.parametrize("layer", ["planning", "execution"])
+def test_directory_text_follows_visible_leaf_tools(monkeypatch, transport, layer):
+    from test_external_mcp_tool_selection import LEAF, NAMES, stdio_requester
+
+    request, bridge = stdio_requester(monkeypatch, transport, layer, [
+        {"name": NAMES[0], "_meta": {"toolBlock": LEAF, "permission": "read"}},
+        {"name": "vrcforge_write_animation_curve", "write": True, "_meta": {"toolBlock": LEAF, "permission": "write"}},
+    ])
+
+    def call(name, arguments):
+        reply = request("tools/call", name=name, arguments=arguments)["result"]
+        assert not reply["isError"]
+        return reply["structuredContent"], json.loads(reply["content"][0]["text"])
+
+    parent, text = call("vrcforge_list_tool_blocks", {"block": LEAF.split("/")[0]})
+    child = next(row for row in text["blocks"] if row["name"] == LEAF)
+    node = next(row for row in parent["tree"]["children"] if row["name"] == LEAF)
+    assert child["toolCount"] == node[layer + "ToolCount"]
+    assert child["whenNotToUse"] == node["doNotUse"]
+    leaf, view = call(**child["loadCall"])
+    assert view["tools"] == leaf["tree"]["tools"]
+    assert [row["mode"] for row in view["tools"]] == (["read"] if layer == "planning" else ["read", "write"])
+    assert view["nextCall"] == leaf["nextCall"]
+    loaded, _ = call(**view["nextCall"])
+    assert [tool["name"] for tool in loaded["selectedTools"]] == [view["tools"][0]["name"]]
+    assert bridge.calls == []
+
+
 def test_stdio_bridge_loads_external_unity_tool_blocks_on_demand(monkeypatch) -> None:
     module = importlib.import_module("tools.vrcforge_agent_mcp_stdio")
 
@@ -859,7 +888,9 @@ def test_stdio_bridge_loads_external_unity_tool_blocks_on_demand(monkeypatch) ->
     assert "expression triggers" in " ".join(appearance["whenToUse"])
     assert "route those to Appearance" in " ".join(behavior["doNotUse"])
     compact_text = root["result"]["content"][0]["text"]
-    assert "Full tool-name index is in structuredContent" in compact_text
+    roots = json.loads(compact_text)["blocks"]
+    assert [row["name"] for row in roots] == [node["name"] for node in root_tree["children"]]
+    assert all(row.get("toolCount") is None for row in roots)
     assert "vrcforge_apply_blendshapes" not in compact_text
 
     avatar_branch, avatar_branch_status = router.handle(

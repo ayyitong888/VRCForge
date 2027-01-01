@@ -230,29 +230,20 @@ def _tool_result_content_text(structured: Mapping[str, Any]) -> str:
     if structured.get("schema") == "vrcforge.external_tool_blocks.v2":
         tree = structured.get("tree") if isinstance(structured.get("tree"), Mapping) else {}
         children = tree.get("children") if isinstance(tree.get("children"), Sequence) else []
-        blocks = []
-        for item in children:
-            if not isinstance(item, Mapping):
-                continue
-            tool_names = item.get("toolNames")
-            child_tools = item.get("children")
-            tool_count = (
-                len(tool_names)
-                if isinstance(tool_names, Sequence) and not isinstance(tool_names, (str, bytes))
-                else len(child_tools)
-                if isinstance(child_tools, Sequence) and not isinstance(child_tools, (str, bytes))
-                else 0
-            )
-            blocks.append(
-                {
-                    "index": item.get("index"),
-                    "name": item.get("name"),
-                    "loaded": item.get("loaded"),
-                    "whenToUse": item.get("whenToUse"),
-                    "whenNotToUse": item.get("whenNotToUse"),
-                    "toolCount": tool_count,
-                }
-            )
+        layer = structured.get("exposureLayer")
+        count_key = f"{layer}ToolCount"
+        blocks = [
+            {
+                "index": item.get("index"),
+                "name": item.get("name"),
+                "loaded": item.get("loaded"),
+                "whenToUse": item.get("whenToUse"),
+                "whenNotToUse": item.get("doNotUse"),
+                **({"toolCount": item[count_key]} if count_key in item else {}),
+                **({"loadCall": item["loadCall"]} if "loadCall" in item else {}),
+            }
+            for item in children if isinstance(item, Mapping)
+        ]
         compact = {
             "status": structured.get("status"),
             "schema": structured.get("schema"),
@@ -262,8 +253,13 @@ def _tool_result_content_text(structured: Mapping[str, Any]) -> str:
             **{key: structured[key] for key in (
                 "catalogStatus", "manifestComplete", "unavailableLayers", "catalogMessage", "catalogErrors", "relatedContext"
             ) if key in structured},
+            "exposureLayer": layer,
             "blocks": blocks,
-            "note": "Full tool-name index is in structuredContent; full descriptions and schemas load only for selected blocks.",
+            **({"tools": tree["tools"], "toolCount": tree.get(count_key)} if "tools" in tree else {}),
+            "note": (
+                "Browse a block by passing its name as block to vrcforge_list_tool_blocks. "
+                "Load selected names with vrcforge_load_tool_block using toolNames. Loading does not grant write approval."
+            ),
         }
         return json.dumps(compact, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return json.dumps(structured, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
