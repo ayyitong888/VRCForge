@@ -5,7 +5,9 @@ def member_outcome(result):
     """Keep the Core's facts even if the independent member verification later fails."""
     facts = {key: result[key] for key in ("mutationStarted", "changed", "persistedReadback",
                                          "inMemoryReadback", "readback", "error", "safeToRetry",
-                                         "checkpointRecoveryRequired") if key in result}
+                                         "checkpointRecoveryRequired", "sceneMutationJournalId",
+                                         "sceneMutationJournalIds", "coreInstanceId", "sessionToken",
+                                         "scenePath", "sceneGuid") if key in result}
     if result.get("ok") is False and result.get("mutationStarted") is False:
         facts.setdefault("changed", False)
     return facts

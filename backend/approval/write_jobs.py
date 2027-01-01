@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agent_tool_result_contract import job_receipt, job_status_for_handoff, pending_execution_receipt
 from backend.approval.checkpoints import capture_created_asset_post_state
+from backend.approval.scene_precision import bind_scene_journal
 from backend.unity.job_status import AsyncJobWriter, job_project
 
 
@@ -53,10 +54,12 @@ class WriteJobCheckpoints:
         self._checkpoints = checkpoints
         self._pending = {}
 
-    def defer(self, checkpoint, result, writer):
+    def defer(self, checkpoint, result, writer, extra_sources=()):
         job = running_job(result)
         if not job:
             return False
+        # Keep completed siblings on the private job until its terminal readback.
+        checkpoint = bind_scene_journal(checkpoint, result, {}, extra_sources)
         route = writer.handler if writer and isinstance(writer.handler, AsyncJobWriter) else None
         reader = route.status_reader if route else None
         # Long-wait tools supply a one-shot read. Ordinary status tools already do one read.
@@ -75,7 +78,13 @@ class WriteJobCheckpoints:
         if (checkpoint or {}).get("assetFootprint") and not self.is_pending(checkpoint):
             self._checkpoints.release_checkpoint(checkpoint["id"])
 
-    def capture(self, checkpoint, receipt):
+    def capture(self, checkpoint, receipt, *, result=None, extra_sources=()):
+        bound = bind_scene_journal(checkpoint, receipt if result is None else result, receipt, extra_sources)
+        if checkpoint.get("strategy") == "scene_precision":
+            if bound is not checkpoint:
+                self._checkpoints.append_checkpoint(bound)
+            return bound
+        checkpoint = bound
         footprint = checkpoint.get("assetFootprint")
         if not footprint:
             return self._checkpoints.settle_archive_checkpoint(checkpoint)

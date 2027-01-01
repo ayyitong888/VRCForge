@@ -9,6 +9,7 @@ from pathlib import Path
 from backend.approval import restore_authorization, restore_readback
 from backend.approval.checkpoints import capture_created_asset_post_state
 from backend.approval.operation_undo import capture_operation
+from backend.approval.scene_precision import bind_supervised_scene, scene_only_restore, scene_restore_verified
 from backend.approval.recovery_values import APPLY_RECOVERY_EXEMPT_WRITE_TARGETS
 from backend.approval.snapshot_store import SnapshotArchive
 from backend.approval.transaction_results import member_outcome, step_results
@@ -280,6 +281,7 @@ def _commit(ports, recovery, result, *, allowed=None):
             raise ValueError("Persisted transaction files do not match: " + ", ".join(sorted(mismatch)))
         captured["transactionOperation"] = {**operation, "terminal": True,
                                              "recoveryId": recovery["id"], "verified": True}
+        captured = bind_supervised_scene(captured, captured["transactionOperation"])
         ports.append_checkpoint(captured)
     return captured
 
@@ -472,6 +474,10 @@ def _readback(recovery, restoring, ports, restore_payload, manual):
                     and restore_readback.approved_restore(recovery, ensure_dict(payload.get("checkpoint")))):
                 return {**unknown, "reason": "No matching approved transaction restore."}
             facts["restoreApprovalId"] = restore_authorization.current()["id"]
+            if supervised and scene_only_restore(payload["checkpoint"]):
+                if not scene_restore_verified(payload["checkpoint"], payload):
+                    return {**unknown, "reason": "No matching editor journal rollback receipt."}
+                return {"status": "rolled_back", "readback": {**facts, "inMemory": True, "recoveryVerified": True}}
         result = {"ok": True} if restoring and terminal(recovery) else _terminal_receipt(recovery, operation, facts, manual)
         if interrupted and (not result or result.get("ok") is not True):
             return prior
@@ -503,12 +509,18 @@ def _readback(recovery, restoring, ports, restore_payload, manual):
                               or not isinstance(created, list) or not set(created) <= set(scope["absent"])):
             return {**unknown, "reason": "Unity did not confirm its in-transaction cleanup."}
         if supervised:
-            if scope["scene"] and not offline:
+            scene = scope["scene"]
+            if (restore_payload or {}).get("sceneRestore"):
+                if not scene_restore_verified(restore_payload["checkpoint"], restore_payload["sceneRestore"]):
+                    return {**unknown, "reason": "The in-memory portion of this restore is unverified."}
+                facts["sceneJournalVerified"] = True
+                scene = ""
+            if scene and not offline:
                 if not _approved_reopen(recovery, restore_payload, None):
                     return {**unknown, "reason": "No matching close and reopen receipt for the restored scene."}
                 facts["sceneReloadVerified"] = True
             from backend.unity.batch_scope import editor_baseline
-            report = editor_baseline(root, scope["existing"] + scope["absent"], scope["scene"])
+            report = editor_baseline(root, scope["existing"] + scope["absent"], scene)
             facts.update(scopeMatched=True, activeScenePath=report.get("activeScenePath"), recoveryVerified=True)
             return {"status": "rolled_back", "readback": facts}
         if checkpoint_only:
@@ -571,12 +583,13 @@ def restore_observation(checkpoint, recovery, payload):
         proof = readback(recovery, restoring=True, restore_payload=payload)
     payload["transactionReadback"] = proof
     if proof["status"] == "rolled_back":
-        changed = bool(payload.get("restoredFiles") or payload.get("deletedFiles"))
-        payload.update(schema="vrcforge.checkpoint_restore.v1", verified=True, persistedReadback=True,
+        memory = proof["readback"].get("inMemory") is True
+        changed = bool(payload.get("restoredFiles") or payload.get("deletedFiles") or payload.get("revertedCount"))
+        payload.update(schema="vrcforge.checkpoint_restore.v1", verified=True, persistedReadback=not memory,
                        mutationStarted=changed, mutationApplied=changed, committed=True, commitState="committed",
                        checkpointRecoveryRequired=False, recoveryVerified=True,
                        readback={**(payload.get("readback") or {}), "checkpointId": recovery["checkpointId"],
-                                 "persisted": True, "transaction": proof["readback"]})
+                                 "persisted": not memory, "transaction": proof["readback"]})
         return {**recovery, "lastRecheck": proof}
     payload.update(ok=False, status="partial", partialRestore=True, restored=False, verified=False,
                    committed=False, commitState="partial", persistedReadback=False, recoveryVerified=False,
