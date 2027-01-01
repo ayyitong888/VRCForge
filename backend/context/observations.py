@@ -938,24 +938,29 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
                                      project_context_active=project_context_active)
         names = result.get("selectedTools")
         owners = result.get("selectedBlocks") or [result.get("block")]
-        if result["status"] == "reused":
-            observation["reuseLoadedTools"] = {key: result[key] for key in ("block", "selectedBlocks") if key in result}
-            observation["reuseLoadedTools"]["definitionSource"] = "existing_session_history"
+        # A selection can survive compaction without its definition. Conversely, an earlier
+        # load in this same reply may already have supplied the exact definition.
+        available = dict.fromkeys(observation.pop("alreadyAvailableTools", []))
+        visible = {tool.name: tool for tool in model_operations(catalog.visible_tools)
+                   if tool.block != "core" and tool.block in owners
+                   and (not tool.requires_user_activation or catalog.computer_use_model_invocable)}
         loaded_definitions = []
-        for tool in model_operations(catalog.visible_tools):
-            if tool.block == "core" or tool.block not in owners:
+        for name in visible if names is None else values.ensure_list(names):
+            if not isinstance(name, str) or name not in visible:
                 continue
-            if names is not None and (not isinstance(names, list) or tool.name not in names):
-                continue
-            if tool.requires_user_activation and not catalog.computer_use_model_invocable:
-                continue
-            definition = native_definition(tool)
-            # Only an exact retained definition is omitted;
-            # a same-name schema/description change is re-projected.
-            if not retained_tool_definitions or retained_tool_definitions.get(tool.name) != definition:
+            definition = native_definition(visible[name])
+            if retained_tool_definitions and retained_tool_definitions.get(name) == definition:
+                available[name] = None
+            else:
+                available.pop(name, None)
                 loaded_definitions.append(definition)
+        if available:
+            observation["alreadyAvailableTools"] = list(available)
         if loaded_definitions:
             observation["loadedToolDefinitions"] = loaded_definitions
+        elif available and result["status"] == "reused":
+            observation["reuseLoadedTools"] = {key: result[key] for key in ("block", "selectedBlocks") if key in result}
+            observation["reuseLoadedTools"]["definitionSource"] = "existing_session_history"
         observation["dispatchPolicy"] = (
             "Use call_tool for a single operation or call_batch for compatible steps. Use each loaded definition's "
             "exact name and arguments within the current runtime scope.")

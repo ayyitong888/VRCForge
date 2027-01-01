@@ -17,7 +17,7 @@ def make_requester(monkeypatch, transport, extra_leaf_tools=0, *, layer="executi
     module = importlib.import_module("tools.vrcforge_agent_mcp_stdio")
     full_description = "FULL-DESCRIPTION-BEGIN " + ("complete descriptor text " * 80) + " FULL-DESCRIPTION-END"
     tools = [
-        {"name": NAMES[0], "description": full_description, "inputSchema": {"type": "object"},
+        {"name": NAMES[0], "description": full_description, "inputSchema": {"type": "object", "properties": {}},
          "_meta": {"toolBlock": LEAF, "permission": "Read"}},
         {"name": NAMES[1], "description": "write tool description", "inputSchema": {"type": "object"},
          "write": True, "_meta": {"toolBlock": LEAF, "permission": "Write"}},
@@ -54,9 +54,11 @@ def make_requester(monkeypatch, transport, extra_leaf_tools=0, *, layer="executi
         router.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
             "protocolVersion": LATEST_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}})
 
-    def request(method="tools/list", name=None, arguments=None):
+    def request(method="tools/list", name=None, arguments=None, *, selection=None):
         meta = {"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
                 "io.modelcontextprotocol/clientCapabilities": {}} if transport == "2026" else {}
+        if selection is not None:
+            meta.update({"io.vrcforge/toolNames": selection, "io.vrcforge/resultMode": "full"})
         params = {"_meta": meta}
         if name is not None:
             params.update(name=name, arguments=arguments or {})
@@ -207,3 +209,31 @@ def test_exact_names_across_leaves_preserve_order_and_leaf_authority(monkeypatch
     assert call(calls[-1]["name"], **calls[-1]["arguments"])["isError"] is True
     assert call(calls[-2]["name"], **calls[-2]["arguments"])["isError"] is False
     assert bridge.calls == [(other, {})]
+
+
+@pytest.mark.parametrize("transport", ["2026", "standard"])
+def test_client_can_resolve_current_definitions_by_reference_and_recover_full_load(monkeypatch, transport):
+    other = {"name": "vrcforge_scan_materials", "description": "Scan materials.",
+             "inputSchema": {"type": "object"}, "_meta": {"toolBlock": "appearance/materials_shaders", "permission": "Read"}}
+    request, bridge, router, description = make_requester(monkeypatch, transport, extra_tools=[other])
+    names = [NAMES[1], other["name"], NAMES[0]]
+
+    def load(**options):
+        result = request("tools/call", "vrcforge_load_tool_block", {"toolNames": names, **options})["result"]
+        return result["structuredContent"], result["content"][0]["text"]
+
+    full, _ = load()
+    router.drain_notifications()
+    short, text = load(referencesOnly=True)
+    assert short["toolReferences"] == names
+    assert "selectedTools" not in short and description not in text
+    assert short["invocationTemplates"] == full["invocationTemplates"]
+    assert not short["changed"] and not router.drain_notifications()
+    other["inputSchema"]["properties"] = {"newParameter": {"type": "string"}}
+    live = request(selection=short["toolReferences"])["result"]["tools"]
+    current = {tool["name"]: tool["inputSchema"] for tool in live}
+    assert current[other["name"]] == other["inputSchema"]
+    assert "confirmation" in current[NAMES[1]]["properties"]
+    restored, _ = load()
+    assert [tool["inputSchema"] for tool in restored["selectedTools"]] == [current[n] for n in names]
+    assert not bridge.calls

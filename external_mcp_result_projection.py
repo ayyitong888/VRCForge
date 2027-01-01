@@ -14,7 +14,7 @@ TOOL_SELECTION = {
     "requestMetaKey": TOOL_NAMES_META_KEY,
     "schema": {"type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": True,
                "items": {"type": "string", "minLength": 1}},
-    "usage": "tools/list only. Use exact names from vrcforge_list_tool_blocks for a leaf, then load that leaf. Omit for all visible tools. Selection does not activate or authorize tools.",
+    "usage": "tools/list only. Request currently visible exact names. Stdio clients can resolve toolReferences from a load here. Omit for the default listing. Selection does not activate or authorize tools.",
 }
 RESOURCE_SELECTION_META_KEY = "io.vrcforge/resourceSelection"
 RESOURCE_SELECTION_URI_PREFIX = "vrcforge."

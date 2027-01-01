@@ -121,6 +121,7 @@ def test_loaded_leaf_union_projects_only_new_definitions_after_prior_leaf_load()
         retained_tool_definitions=retained,
     )
     assert [item["name"] for item in second["loadedToolDefinitions"]] == ["read_fx_parameters"]
+    assert second["alreadyAvailableTools"] == ["read_fx_state"]
 
 
 def test_same_name_definition_change_is_reprojected() -> None:
@@ -149,6 +150,7 @@ def test_same_name_definition_change_is_reprojected() -> None:
         retained_tool_definitions=retained,
     )
     assert [item["name"] for item in second["loadedToolDefinitions"]] == ["read_fx_state"]
+    assert "alreadyAvailableTools" not in second
 
 
 def test_retained_projection_does_not_reexpose_tool_after_activation_permission_switch() -> None:
@@ -186,6 +188,7 @@ def test_reload_after_history_definition_loss_rehydrates_and_call_tool_still_exe
     assert retained_tool_definitions(turn.snapshot()["messages"]) == {}
     observation = planner.projection.observe_result(_load_step("reused"), retained_tool_definitions={})
     assert [item["name"] for item in observation["loadedToolDefinitions"]] == ["read_fx_state"]
+    assert "reuseLoadedTools" not in observation
     assert state.internal_tool_selections("reloaded") == {BLOCK: ["read_fx_state"]}
 
     from backend.host.gateway import AgentGateway
