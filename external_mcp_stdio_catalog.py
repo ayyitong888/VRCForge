@@ -22,10 +22,11 @@ from mcp_tool_descriptor import standardize_tool_descriptor
 from tool_discovery_search import QUERY_MAX_CHARS, search_tool_leaves
 
 
+BATCH_TOOL = "vrcforge_call_batch"
 DEFAULT_DISCOVERY_TOOLS = frozenset({
     "vrcforge_bridge_preflight", "vrcforge_list_tool_blocks", "vrcforge_load_tool_block",
     "vrcforge_unload_tool_block", "vrcforge_invoke_loaded_read_tool", "vrcforge_invoke_loaded_write_tool",
-    "vrcforge_list_execution_targets", "vrcforge_query_engram", "vrcforge_call_batch",
+    "vrcforge_list_execution_targets", "vrcforge_query_engram", BATCH_TOOL,
 })
 HIDDEN_EXTERNAL_TOOLS = {
     "vrcforge_agent_message",

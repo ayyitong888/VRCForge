@@ -66,6 +66,16 @@ class McpStandardError(Exception):
         self.data = dict(data) if data else None
 
 
+def resolve_exposed_tool(catalogue, name, resolver=None):
+    resolved_name = resolver(name) if resolver else name
+    if name not in catalogue and resolved_name not in catalogue:
+        raise McpStandardError(-32602, "Tool is not exposed by this MCP server", {
+            "what": "The requested tool could not be dispatched.",
+            "why": f"{name} is absent from the exposed tool catalogue.",
+            "next": search_error(name, "stdio")})
+    return resolved_name
+
+
 def _is_nonempty_string(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
@@ -358,13 +368,7 @@ class McpStandardRouter:
                     for tool in supplied
                     if isinstance(tool, Mapping) and _is_nonempty_string(tool.get("name"))
                 }
-                allowed = set(catalogue)
-                resolved_name = self._tool_name_resolver(name) if self._tool_name_resolver is not None else name
-                if name not in allowed and resolved_name not in allowed:
-                    raise McpStandardError(-32602, "Tool is not exposed by this MCP server", {
-                        "what": "The requested tool could not be dispatched.",
-                        "why": f"{name} is absent from the exposed tool catalogue.",
-                        "next": search_error(name, "stdio")})
+                resolved_name = resolve_exposed_tool(catalogue, name, self._tool_name_resolver)
                 revision_callbacks = {
                     "tools": self._tool_list_revision,
                     "resources": self._resource_list_revision,

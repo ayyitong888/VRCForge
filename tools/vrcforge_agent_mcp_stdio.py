@@ -35,7 +35,7 @@ from external_mcp_http import (
     CLIENT_CONTEXT_META_KEY, MCP_NAME_FIELDS, MCP_PRESENCE_POLICY_CLOSE_CODE,
     encode_mcp_name, _host_is_loopback,
 )
-from agent_mcp_standard import McpStandardRouter, run_negotiated_stdio_loop, run_standard_stdio_loop
+from agent_mcp_standard import McpStandardRouter, resolve_exposed_tool, run_negotiated_stdio_loop, run_standard_stdio_loop
 from external_tool_result_contract import (
     build_external_tool_error,
     external_jsonrpc_error,
@@ -46,6 +46,7 @@ from agent_tool_result_contract import normalize_agent_tool_result
 from execution_target import reported_prompt_provenance
 from external_mcp_stdio_catalog import (
     ACTIVATION_TOOL_NAMES,
+    BATCH_TOOL,
     EXTERNAL_TOOL_BLOCK_CONTROL_NAMES,
     HIDDEN_EXTERNAL_TOOLS,
     StdioToolCatalogue,
@@ -1061,6 +1062,27 @@ def run_stdio_server(
         callback = getattr(bridge, "prompt_generation", None)
         return str(callback()) if callable(callback) else ""
 
+    def standard_call_catalogue(name, arguments):
+        # Ask for all selected members in the same live lookup as the dispatcher.
+        # Standard stdio exposes loaded blocks. The stable profile owns a different catalogue.
+        target, values = name, arguments
+        if name in ACTIVATION_TOOL_NAMES:
+            target, values = arguments.get("toolName"), arguments.get("arguments")
+        steps = values.get("steps") if target == BATCH_TOOL and isinstance(values, Mapping) else None
+        members = {}
+        if isinstance(steps, list):
+            members = dict.fromkeys(step["tool"] for step in steps
+                                    if isinstance(step, Mapping) and isinstance(step.get("tool"), str))
+        current = catalogue.list_tools({
+            "exposureLayer": catalogue.requested_layer,
+            "_lookupToolNames": list(dict.fromkeys([target, *members])) if members else [name],
+        })
+        if members:
+            exposed = {tool["name"] for tool in current}
+            for member in members:
+                resolve_exposed_tool(exposed, member)
+        return current
+
     router_standard = McpStandardRouter(
         lambda: catalogue.list_tools({"exposureLayer": catalogue.requested_layer}),
         call_tool,
@@ -1068,10 +1090,7 @@ def run_stdio_server(
         server_version=read_vrcforge_version(),
         server_instructions=STDIO_SERVER_INSTRUCTIONS,
         tool_list_revision=lambda: catalogue.tool_list_revision,
-        tool_call_catalogue_for_call=lambda name, params: catalogue.list_tools({
-            "exposureLayer": catalogue.requested_layer,
-            "_lookupToolNames": [name],
-        }),
+        tool_call_catalogue_for_call=standard_call_catalogue,
         resource_list=list_resources,
         resource_templates=list_resource_templates,
         resource_read=read_resource,

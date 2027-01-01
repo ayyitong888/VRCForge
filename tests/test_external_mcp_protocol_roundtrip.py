@@ -65,15 +65,15 @@ def test_standard_stdio_preflight_catalogue_and_approval_use_stateless_http(tmp_
         stdio.run_stdio_server(bridge, exposure_layer="execution", protocol_profile="mcp-1x")
         request_id = 0
 
-        def request(method, **params):
+        def request(method, *, expect_error=False, **params):
             nonlocal request_id
             request_id += 1
             message = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
             output = StringIO()
             run_standard_stdio_loop(routers[0], input_stream=StringIO(json.dumps(message) + "\n"), output_stream=output)
             response = json.loads(output.getvalue().splitlines()[0])
-            assert response["id"] == request_id and "error" not in response, response
-            return response["result"]
+            assert response["id"] == request_id and ("error" in response) == expect_error, response
+            return response["error" if expect_error else "result"]
 
         def call(tool, **arguments):
             return request("tools/call", name=tool, arguments=arguments)["structuredContent"]
@@ -84,20 +84,31 @@ def test_standard_stdio_preflight_catalogue_and_approval_use_stateless_http(tmp_
         assert preflight["readReady"] is True and preflight["writeReady"] is True
         tools = request("tools/list")["tools"]
         assert "vrcforge_load_tool_block" in {tool["name"] for tool in tools}
+        project = tmp_path / "Project"
+        (project / "Assets").mkdir(parents=True)
+        steps = [{"tool": read_name, "arguments": {}}, {"tool": read_name, "arguments": {}}]
+        def expect_unloaded():
+            direct = request("tools/call", name=read_name, arguments={}, expect_error=True)
+            grouped = request("tools/call", name="vrcforge_call_batch", arguments={
+                "projectPath": str(project), "steps": steps}, expect_error=True)
+            assert grouped["code"] == direct["code"] == -32602
+            assert read_name in json.dumps(grouped["data"])
+
+        expect_unloaded()
+        assert not reads
         read = call("vrcforge_load_tool_block", block=leaf, toolNames=[read_name])
         result = call("vrcforge_invoke_loaded_read_tool", activationHandle=read["activationHandle"],
                       toolName=read_name, arguments={})
         assert len(reads) == 1 and result["canonicalToolName"] == "vrcforge.test.roundtrip.read"
         assert "vrcforge_call_batch" in {tool["name"] for tool in tools}
-        project = tmp_path / "Project"
-        (project / "Assets").mkdir(parents=True)
-        receipt = call("vrcforge_call_batch", projectPath=str(project), steps=[
-            {"tool": read_name, "arguments": {}}, {"tool": read_name, "arguments": {}},
-        ])
+        receipt = call("vrcforge_call_batch", projectPath=str(project), steps=steps)
         assert receipt["status"] == "done", receipt
         assert [row["stepId"] for row in receipt["observations"]] == ["1", "2"]
         again = call("vrcforge_call_batch", batchId=receipt["batchId"])
         assert again["batch"] == receipt["batch"] and len(reads) == 3
+        call("vrcforge_unload_tool_block", block=leaf)
+        expect_unloaded()
+        assert len(reads) == 3
         activation = call("vrcforge_load_tool_block", block=leaf, toolNames=[name])
 
         def write(**arguments):
