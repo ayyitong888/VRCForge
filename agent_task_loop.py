@@ -1263,6 +1263,8 @@ def prepare_approval_task_continuation(
     context = approval.get("taskContext")
     if not isinstance(context, Mapping) or not context:
         return None
+    invocation = pending_execution_receipt(execution.get("result")) or {}
+    dispatched = invocation.get("triggered") is True and invocation.get("checkpointRecoveryRequired") is False
     if revision_requested:
         completion = revision_requested_approval_completion(
             context,
@@ -1271,7 +1273,7 @@ def prepare_approval_task_continuation(
     elif rejected:
         completion = rejected_approval_completion(context)
     else:
-        awaiting_result = context.get("_waitForResult") is True and _status(execution.get("status")) == "pending"
+        awaiting_result = (context.get("_waitForResult") is True or dispatched) and _status(execution.get("status")) == "pending"
         if not awaiting_result and _status(execution.get("status")) not in {
             "applied", "done", "failed", "needs_user_action", "partial", "unknown",
             "not_executed", "denied", "rolled_back", "rollback_failed",
@@ -1336,7 +1338,7 @@ def prepare_approval_task_continuation(
         # Preserve the failed write facts and let the owner planner decide
         # whether to diagnose or choose another action. This does not retry it.
         terminal_plan = None
-    elif action_status == "running" and context.get("_waitForResult") is True:
+    elif action_status == "running" and (context.get("_waitForResult") is True or dispatched):
         terminal_plan = None
     elif action_status != "completed":
         summary = _bounded_text(outcome.get("summary"), 600) or "The approved task needs user action."

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import partial
 
+from backend.application import recoveries
 from backend.common.values import ensure_dict
 from backend.host.register_writes import COMPONENT_CONFIGURATION_GUIDANCE
 from backend.sessions import project_index, repair as session_repair
@@ -14,7 +15,6 @@ from backend.unity import (
     capture as unity_capture,
     core_install,
     editor as unity_editor,
-    import_jobs as unity_import_jobs,
     inspection as unity_inspection,
     job_status as unity_job_status,
     scene as unity_scene,
@@ -308,7 +308,7 @@ def register_avatar_workflows(
         write=False,
     )
     registry.register_tool("vrcforge_package_install_plan", "when-to-use: inspect VPM install or requested upgrade readiness by exact package ID. For VPM plans, omit repository to use configured sources and set preferredManager=vrc-get when available. when-NOT-to-use: do not use it for manifest edits, adding a repository, importing a UnityPackage, or upgrading without upgrade=true and a target packageVersion. Negative example: a repository link found during package discovery is not an install argument.", "plan/preview", package_install_workflows.plan_install, write=False)
-    registry.register_tool("vrcforge_package_install_request", "when-to-use: request supervised VPM package installation or an explicitly requested package upgrade through the selected package manager; creates an approval request only. when-NOT-to-use: do not use it for direct manifest edits, arbitrary UnityPackages, or an upgrade without a newer packageVersion and upgrade=true. Negative example: do not call it to bypass the installed-package-first safety gate.", "supervised-write", lambda params: package_install_workflows.request_install(params or {}, agent_name=str((params or {}).get("agent_name") or (params or {}).get("agentName") or "external-agent")), write=True)
+    registry.register_tool("vrcforge_package_install_request", "when-to-use: request supervised VPM package installation or an explicitly requested package upgrade through the selected package manager; creates an approval request only. when-NOT-to-use: do not use it for direct manifest edits, arbitrary UnityPackages, or an upgrade without a newer packageVersion and upgrade=true. Negative example: do not call it to bypass the installed-package-first safety gate.", "supervised-write", lambda params: package_install_workflows.request_install(params or {}, agent_name=str((params or {}).get("agent_name") or (params or {}).get("agentName") or "external-agent")), write=True, batch_independent=True)
     registry.register_tool("vrcforge_diagnose_package_install_errors", "Read package-manager output and Unity compile errors to explain plugin/package install failures without repairing automatically.", "read/debug", package_install_workflows.diagnose_install, write=False)
     registry.register_tool("vrcforge_preview_setup_outfit", "Check Modular Avatar Setup Outfit readiness for an outfit object, without writing.", "plan/preview", wardrobe_outfit_workflows.preview_setup_outfit, write=False, preview_for="vrcforge_setup_outfit")
     registry.register_tool("vrcforge_preview_add_wardrobe_outfit", "when-to-use: preview adding an already installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a newly created skeleton; supply verified object paths and the approved explicit value. Review existingClipChanges for missing mutual-exclusion and restoration bindings in existing clips. Authored curves are preserved. when-NOT-to-use: do not use to instantiate or fit a prefab, infer object paths, or treat preview as runtime acceptance. Negative example: an empty strict scan is not permission to recreate an existing skeleton.", "plan/preview", wardrobe_outfit_workflows.preview_add_wardrobe_outfit, write=False, preview_for="vrcforge_add_wardrobe_outfit")
@@ -407,7 +407,7 @@ def register_unity_workflows(
         "vrcforge_get_refresh_asset_database_status",
         "When to use: read an existing AssetDatabase refresh after a wait or reconnect using its original projectPath and jobId. When NOT to use: do not start or retry a refresh, or poll a different kind of job. Negative example: do not query a UnityPackage import ID with this tool.",
         "read/debug",
-        unity_import_jobs.get_refresh_asset_database_status_sync,
+        partial(recoveries.get_refresh_asset_database_status_sync, approvals=registry.approval_transactions),
         polling=True,
         write=False,
     )

@@ -9,6 +9,7 @@
     "backend/tools/argument_validation.py",
     "backend/unity/__init__.py",
     "backend/unity/transaction_contract.py",
+    "backend/unity/package_receipts.py",
     "agent_mcp_2026.py",
     "agent_mcp_standard.py",
     "external_mcp_http.py",

@@ -241,3 +241,24 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
     assert result["recovery"]["status"] == "done"
     assert result["consoleVerification"]["status"] == "passed"
     assert read_count == 1
+
+
+def test_stop_during_refresh_wait_preserves_original_job_without_polling_again(monkeypatch):
+    from types import SimpleNamespace
+    from unity_mcp_core_client import bind_runtime_core_dispatch
+
+    requests = []
+    job = {"tool": "vrc_refresh_asset_database", "job_id": "e" * 32, "status": "queued"}
+
+    def read(*_args, **_kwargs):
+        requests.append("read")
+        return {**job, "status": "running" if len(requests) == 1 else "done"}
+
+    monkeypatch.setattr(import_jobs, "_read_unity_refresh_job", read)
+    monkeypatch.setattr(import_jobs.time, "sleep", lambda _: None)
+    with bind_runtime_core_dispatch(lambda **_: not requests):
+        result = import_jobs.poll_unity_async_job_sync(SimpleNamespace(unity_project_path="Project"),
+            job, label="refresh", timeout_seconds=10)
+    assert requests == ["read"]
+    assert result["pending"] and not result["completionKnown"] and result["waitStatus"] == "cancelled"
+    assert result["nextAction"]["arguments"] == {"projectPath": "Project", "jobId": job["job_id"]}

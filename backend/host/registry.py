@@ -49,6 +49,7 @@ class GatewayRegistry:
         effect: ToolEffect | str | None = None,
         capabilities: Iterable[str] = (),
         preview_for: str = "",
+        batch_independent: bool = False,
     ) -> None:
         tool = AgentTool(
             name=name,
@@ -66,6 +67,7 @@ class GatewayRegistry:
             effect=effect,
             capabilities=tuple(capabilities),
             preview_for=preview_for,
+            batch_independent=batch_independent,
         )
         with self._lock:
             self._tools[name] = tool

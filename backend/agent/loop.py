@@ -153,8 +153,7 @@ class _TurnObservations:
             if failure := batch_write_failure(continuation_context["_batchWrites"], approved_result):
                 continuation_context["_batchFailure"] = failure
         resumed_write_id = ""
-        if ((continuation_completion.get("status") == "completed"
-             or continuation_context.get("_waitForResult") and continuation_completion.get("status") == "running")
+        if (continuation_completion.get("status") in {"completed", "running"}
                 and continuation_context.get("kind") == "write"
                 and isinstance(approved_result, dict)):
             action_id = str(continuation_context.get("requestedActionId") or "")

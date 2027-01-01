@@ -24,7 +24,9 @@ def probe_import(
     verify_interrupted_package_import: Callable[..., dict[str, Any]],
     unity_error: type[Exception],
 ) -> dict[str, Any]:
-    from backend.approval.import_recovery_reconcile import import_outcome, match_readback, submitted_import
+    from backend.approval.import_recovery_reconcile import (
+        awaiting_refresh, import_outcome, match_readback, submitted_import,
+    )
 
     hint = ensure_dict(recovery.get("readbackHint"))
     job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id")
@@ -32,9 +34,15 @@ def probe_import(
     journal = authority = None
     if submitted_import(recovery):
         try:
-            journal, authority, source = import_job_binding(recovery, get_audit_path(), polling=True)
+            audit = get_audit_path()
+            if awaiting_refresh(recovery):
+                proof = verify_interrupted_package_import(
+                    recovery, None, audit_path=audit, runtime_path=audit.with_name("runtime-runs.jsonl"),
+                )
+                return import_outcome(proof)
+            journal, authority, source = import_job_binding(recovery, audit, polling=True)
             job_id = journal["jobReceipt"]["jobId"]
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, tarfile.TarError, unity_error) as exc:
             return {"status": "unknown", "needsUserAttention": True, "reason": str(exc)}
     if not job_id:
         return {"status": "unknown", "reason": "The original import did not record a Unity job ID."}

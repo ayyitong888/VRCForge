@@ -82,7 +82,7 @@ def _dispatch(root, stage, patch):
         (root / "terminal.json").write_text(json.dumps(terminal), encoding="utf8")
         return McpResult(0, "", "", initial)
 
-    patch.setattr(composition, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    patch.setattr(composition, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30, unity_project_path=str(project)))
     patch.setattr(composition, "invoke_unity_mcp", invoke)
     writer = workflow._journal_import_progress
 
@@ -112,6 +112,10 @@ def _dispatch(root, stage, patch):
     if stage.startswith("refresh"):
         from backend.unity import import_jobs
         patch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+        if stage.startswith("refresh_timeout"):
+            poll = import_jobs.poll_unity_async_job_sync
+            patch.setattr(import_jobs, "poll_unity_async_job_sync",
+                          lambda *args, label, **_: poll(*args, label=label, timeout_seconds=0))
         handler._ports = replace(handler._ports,
                                  refresh_assets=composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets)
     tool = "vrcforge_import_outfit_package"
@@ -120,15 +124,20 @@ def _dispatch(root, stage, patch):
         request_preparer=lambda args, preview: _prepare(root, plan, args),
         checkpoint_prepare_handler=lambda root, args: {"ok": True})
     start = perf_counter()
-    if stage == "internal":
+    if stage in {"internal", "refresh_timeout_internal"}:
         request = service.create_apply_request({"target_tool": tool, "arguments": args,
             "requires_explicit_approval": True,
             "task_context": {"sessionId": "session", "turnId": "turn", "actionId": "action", "tool": tool}})
         approval = request["approval"]["id"]
         service.approve(approval)
-        raise AssertionError(service.apply_approved({"approval_id": approval}).get("error"))
-    prepared = service.prepare_external_mcp_write(tool, args)
-    result = service.execute_prepared_external_mcp_write(prepared)
+        result = service.apply_approved({"approval_id": approval})
+    else:
+        prepared = service.prepare_external_mcp_write(tool, args)
+        result = service.execute_prepared_external_mcp_write(prepared)
+    if stage.startswith("refresh_timeout"):
+        record = _rows(root / "audit/apply-recoveries.jsonl")[-1]
+        assert record["status"] == "partial" and record["writeFailure"]["committed"]
+        return
     assert stage == "normal" and result["status"] == "done", result.get("error")
     _append(root, normal_ms=(perf_counter() - start) * 1000)
 
@@ -181,6 +190,9 @@ def _restart(root, mode, patch):
         recovery, = gateway.checkpoint_recovery._active_apply_recoveries()
         recheck_interrupted_apply_recovery_sync({"recoveryId": recovery["id"]}, approval_transactions=service,
             load_settings=None, read_archive=None, probe_import=probe.probe_interrupted_import_readback)
+    elif mode == "refresh_callback":
+        from backend.application.recoveries import get_refresh_asset_database_status_sync
+        get_refresh_asset_database_status_sync({"projectPath": project, "jobId": "f" * 32}, approvals=service)
     elif mode == "callback":
         service.reconcile_unitypackage_import_recovery({"projectPath": project, "jobId": job}, terminal)
     else:
@@ -372,6 +384,31 @@ def test_conflicting_owner_is_not_polled_on_next_boot(tmp_path):
     trace = _rows(tmp_path / "trace.jsonl")
     assert [e["active"] for e in trace if "phase" in e] == [1, 1]
     assert not any("query" in e for e in trace)
+
+
+@pytest.mark.parametrize("lane", ["internal", "external"])
+@pytest.mark.parametrize("last", ["completed", "callback", "manual", "refresh_callback"])
+def test_late_refresh_follows_only_its_own_job(tmp_path, lane, last):
+    with pytest.MonkeyPatch.context() as patch:
+        _dispatch(tmp_path, "refresh_timeout_" + lane, patch)
+    ledger = tmp_path / "audit/apply-recoveries.jsonl"
+    recorded = _rows(ledger)[-1]
+    for mode in ("wrong_refresh", "refresh_pending", last):
+        with pytest.MonkeyPatch.context() as patch:
+            _restart(tmp_path, mode, patch)
+    trace = _rows(tmp_path / "trace.jsonl")
+    assert [item["active"] for item in trace if "active" in item] == [1, 1, 0]
+    assert not any("query" in item for item in trace)
+    assert sum("submit" in item for item in trace) == sum("refresh" in item for item in trace) == 1
+    assert sum("refreshQuery" in item for item in trace) == 3
+    saved = _rows(ledger)[-1]
+    assert saved["id"] == recorded["id"] and saved["checkpointId"] == recorded["checkpointId"]
+    assert saved["status"] == "done" and saved["resolution"] == "verified_import"
+    assert saved["readback"]["refreshJobId"] == "f" * 32 and saved["jobId"] == "a" * 32
+    assert saved["readback"]["workflowComplete"] is True
+    with pytest.MonkeyPatch.context() as patch:
+        _restart(tmp_path, "callback", patch)
+    assert _rows(ledger)[-1] == saved
 
 
 if __name__ == "__main__":

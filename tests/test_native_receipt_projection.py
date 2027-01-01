@@ -200,3 +200,32 @@ def test_native_batch_child_is_read_through_existing_dispatch(tmp_path):
     receipt = batch_result(model, "recover")["observations"][0]
     assert receipt["outcome"]["status"] == "ok", receipt
     assert "stored-left" in receipt["observation"] and "stored-right" not in receipt["observation"]
+
+
+def test_large_install_and_refresh_keep_the_bounded_package_facts_visible():
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from external_mcp_result_projection import project_result
+    from backend.unity.import_jobs import normalize_refresh_asset_database_outcome
+
+    installed = {"schema": "vrcforge.vpm_package_install.v1", "ok": True, "packageId": "test.pkg",
+                 "packageVersion": "1.2.3", "stdoutSummary": "long output " * 6000, "targetSatisfied": True,
+                 "committed": True, "commitState": "committed", "unityRefreshRequired": True}
+    registration = {"requested": True, "completed": True, "registeredCount": 56,
+                    "nativeRequestCompletionKnown": False}
+    refreshed = normalize_refresh_asset_database_outcome({
+        "job_id": "a" * 32, "tool": "vrc_refresh_asset_database", "status": "done",
+        "after": {"compile": {"captureComplete": True}, "packageResolve": registration}})
+    for payload in (installed, refreshed):
+        external = normalize_agent_tool_result(payload, write=True, surface="external")
+        step = {**write_step(), "result": {"result": payload}, "outcome": {"status": "done"}}
+        state = project(step)["unityPackage"]
+        projected = project_result({"operationResource": "vrcforge://operations/fixture", "outcome": external,
+                                    "result": payload}, mode="compact", resource_readable=True)
+        assert projected["outcome"]["unityPackage"] == state
+        if payload is installed:
+            assert state["unityRefreshRequired"] and state["committed"] and state["packageVersion"] == "1.2.3"
+            assert state["packageRegistered"] is state["isCompiling"] is state["domainReloadObserved"] is None
+            assert "stdoutSummary" not in state
+        else:
+            assert state["refreshJobId"] == refreshed["job_id"] and state["packageResolve"] == registration
+            assert state["domainReloadObserved"] is None and state["isCompiling"] is None

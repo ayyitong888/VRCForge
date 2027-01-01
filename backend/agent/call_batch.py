@@ -6,7 +6,7 @@ from itertools import takewhile
 
 from backend.agent.batch_arguments import BatchError, is_compiled_group, parse_batch, write_group
 from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
-from backend.approval.transaction_steps import batch_write_failure, batch_write_step_ids, pending_write
+from backend.approval.transaction_steps import batch_write_failure, batch_write_step_ids, inspect_invocation, pending_write
 from backend.common.paths import matches_saved_path
 from backend.common.values import ensure_dict
 from backend.context.selection import model_operation
@@ -98,7 +98,11 @@ class CallBatch:
         parsed.sources = dict(resume.get("sources") or {})
         parsed.committed = list(resume.get("committedStepIds") or ())
         parsed.incomplete = list(resume.get("incompleteStepIds") or ())
-        parsed._accept_group(completed_ids, result)
+        if inspect_invocation("pending", result):
+            parsed.pending_step_ids = completed_ids
+            parsed.delta = None
+        else:
+            parsed._accept_group(completed_ids, result)
         return parsed
 
     def _accept_group(self, ids, result):
@@ -155,7 +159,9 @@ class CallBatch:
                                        target=SimpleNamespace(write=row.get("write", False), name=row.get("tool")))
                        for index, row in enumerate(plan["steps"])]
         batch.delta = None
-        batch.committed = [*plan["committedStepIds"], *plan["currentGroupStepIds"]]
+        batch.pending_step_ids = ensure_dict(resume["receipt"].get("batch")).get("pendingStepIds", [])
+        batch.committed = list(plan["committedStepIds"])
+        batch.committed.extend(step for step in plan["currentGroupStepIds"] if step not in batch.pending_step_ids)
         batch.index = plan["nextIndex"]
         batch.prior_observations = resume["receipt"]["observations"]
         return batch
@@ -294,7 +300,11 @@ class CallBatch:
             current_group_ids = batch_write_step_ids(self.group) if self.group else [step.id]
             self.index += len(self.group) or 1
             partial_read = not step.target.write and status == "truncated"
-            if not success:
+            if (was_write_group and inspect_invocation(status, result) and self.index < len(self.steps)
+                    and not any(item.target.write for item in self.steps[self.index:])):
+                self.pending_step_ids = current_group_ids
+                self.delta = None
+            elif not success:
                 self.stop_reason = self.stop_reason or str(status or "unverified")
                 self.stop_kind = "write" if was_write_group else "observation" if self.committed else "step"
                 if was_write_group and pending_write(status, rows[-1]):

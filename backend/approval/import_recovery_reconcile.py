@@ -14,9 +14,43 @@ def applying_import(recovery):
     }
 
 
+def awaiting_refresh(recovery):
+    failure = ensure_dict(recovery.get("writeFailure"))
+    return (bool(recovery.get("importOperation"))
+            and failure.get("failureLayer") == "unity_asset_database_refresh"
+            and failure.get("committed") is True and recovery.get("status") == "partial")
+
+
 def submitted_import(recovery):
     return bool(recovery.get("importOperation")) and (
-        applying_import(recovery) or recovery.get("resolution") == "write_pending")
+        applying_import(recovery) or awaiting_refresh(recovery) or recovery.get("resolution") == "write_pending")
+
+
+def completed_before_refresh(journal):
+    """Use only the terminal import already witnessed before this refresh was submitted."""
+    result = journal["handlerResult"]
+    terminal = journal["jobTerminal"]
+    refresh = result["assetDatabaseRefresh"]
+    imported, = result["unityImports"]
+    _require(result.get("failureLayer") == "unity_asset_database_refresh" and result.get("committed") is True
+             and result.get("completedImportJobIds") == [terminal["jobId"]]
+             and imported.get("unityImport") == terminal and completed_import(terminal)
+             and journal.get("refreshRequested") and journal.get("refreshJobId")
+             and matches_refresh(refresh, journal["refreshJobId"], journal["projectRoot"]),
+             "The submitted refresh and its completed import disagree.")
+    return terminal
+
+
+def require_failed_import(journal, job_id, partial_readback, readback_job):
+    initial, result = journal["jobReceipt"], journal["handlerResult"]
+    _require(result.get("jobId") == job_id and result.get("ok") is False
+             and result.get("failureLayer") == "unity_core_job_polling" and not result.get("unityImports"),
+             "Journal does not witness this interrupted single import.")
+    if partial_readback:
+        state = result.get("unityJobState") or {}
+        _require(readback_job(result) == job_id and initial.get("startedForThisJob") is True
+                 and state.get("jobId") == job_id and state.get("startedForThisJob") is True,
+                 "The recovered receipt does not match the journaled import.")
 
 
 def _require(condition, reason):
@@ -173,7 +207,7 @@ def match_readback(journal, status, source):
                  "Persisted and observed import completions disagree.")
 
 
-def refresh_progress(journal):
+def refresh_progress(journal, observation=None):
     """Follow only the refresh submitted by this import. Recovery never dispatches a write."""
     if not journal or not journal.get("refreshRequested"):
         return {"workflowComplete": False, "remainingPostImportSteps": [
@@ -181,7 +215,7 @@ def refresh_progress(journal):
     from backend.unity import import_jobs
 
     project = journal["projectRoot"]
-    refresh = journal.get("refreshTerminal")
+    refresh = observation or journal.get("refreshTerminal")
     job = journal.get("refreshJobId") or (refresh or {}).get("job_id")
     _require(job, "Refresh delivery is unknown. Do not submit another refresh.")
     if refresh is None:

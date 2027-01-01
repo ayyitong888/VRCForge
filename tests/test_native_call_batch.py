@@ -200,7 +200,8 @@ def test_dereferenced_data_cannot_create_a_new_transaction_reference():
         _field(source, "/selected", "steps[2].arguments.colors", for_write=True)
 
 
-def test_rejected_resume_keeps_committed_group_and_lists_remaining_steps():
+@pytest.mark.parametrize("pending", [False, True])
+def test_rejected_resume_keeps_prior_group_state_and_lists_remaining_steps(pending):
     from backend.agent.call_batch import CallBatch
 
     resume = {
@@ -210,10 +211,13 @@ def test_rejected_resume_keeps_committed_group_and_lists_remaining_steps():
         "receipt": {"observations": [{"stepId": "read"}, {"stepIds": ["write"]}]},
     }
     receipt = resume.pop("receipt")
+    if pending:
+        receipt["batch"] = {"pendingStepIds": ["write"]}
     batch = CallBatch.failed_resume({"plan": resume, "receipt": receipt})
     observations = [{"status": "not_executed", "argumentValidation": {"code": "scope_changed"}}]
     assert not batch.advance(observations, None)
     projected = batch.project(observations)
-    assert projected["committedStepIds"] == ["prior-write", "write"]
+    assert projected["committedStepIds"] == (["prior-write"] if pending else ["prior-write", "write"])
+    assert projected.get("pendingStepIds", []) == (["write"] if pending else [])
     assert projected["notExecuted"] == ["verify", "save"]
     assert projected["failedStepIds"] == ["verify"]
