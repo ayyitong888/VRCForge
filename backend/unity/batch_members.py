@@ -132,7 +132,7 @@ def curves(handler, arguments, prepare, staged):
     if not paths or any(not item.get("exists") or not item.get("assetGuid") for item in files):
         raise ValueError("Only existing, individually identified clips have a common recovery baseline.")
     return {"arguments": args, "preview": preview, "scene": "", "reads": paths, "writes": paths,
-            "directories": [], "outputs": {"clipPaths": paths}}
+            "directories": [], "outputs": {"clipPaths": paths, "clipGuids": [item["assetGuid"] for item in files]}}
 
 
 def verify_curves(member, result):

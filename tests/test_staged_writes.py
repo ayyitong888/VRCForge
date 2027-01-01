@@ -324,9 +324,11 @@ def test_single_preview_matches_one_prepared_plan_without_discarding_its_other_f
             _check_preview(row, {**member, "preview": {**prepared, **changed}}, task)
 
 
-def test_wardrobe_reports_exact_clip_paths_and_refuses_unstaged_shared_effects():
+def test_wardrobe_reports_exact_clip_paths_and_refuses_unstaged_shared_effects(tmp_path):
+    from backend.unity.batch_scope import build_scope
+
     path = "Assets/VRCForgeGenerated/Avatar/FX.controller"
-    first = {"writes": [path], "directories": []}
+    first = {"id": "first", "writes": [path], "reads": [], "directories": []}
     prepared = {"arguments": {"executionTarget": {"scene": {"assetPath": "Assets/Avatar.unity"}}}}
     preview = {"plans": [{
         "checkpointAssetPaths": [path, "Assets/A.anim", "Assets/New.anim", "Assets/Avatar.unity"],
@@ -346,8 +348,8 @@ def test_wardrobe_reports_exact_clip_paths_and_refuses_unstaged_shared_effects()
     assert member["reads"] == []
     assert member["writes"] == ["Assets/New.anim", path, "Assets/A.anim", "Assets/Avatar.unity"]
     assert member["scene"] == "Assets/Avatar.unity"
-    with pytest.raises(ValueError, match="shared"):
-        wardrobe(handler, request, prepare, [first])
+    with pytest.raises(ValueError, match="prior changes invalidate"):
+        build_scope(tmp_path, [first, {**member, "id": "next"}])
 
 
 def test_wardrobe_verifier_unwraps_registered_public_readback_and_binds_clip():
@@ -383,6 +385,95 @@ def test_wardrobe_batch_rejects_unidentified_existing_menu_target_before_executi
 
     with pytest.raises(ValueError, match="does not identify the exact menu asset"):
         wardrobe(handler, request, lambda *_: ({"arguments": request}, {"plans": [plan]}), [])
+
+
+@pytest.mark.parametrize("other_producer", [False, True])
+def test_shared_activation_bindings_match_only_the_reviewed_fresh_preview(other_producer):
+    from backend.host import composition
+
+    handler = composition.AGENT_GATEWAY.approval_transactions.registered_write_handler("vrcforge_add_wardrobe_outfit")
+    base = {"fxControllerPath": "Assets/FX.controller", "fxLayerName": "Looks", "parameterName": "Look",
+            "menuPath": "Assets/Owner.asset", "menuAssetPath": "", "addMenuToggle": True,
+            "existingOutfitCount": 1, "offObjects": ["Original"]}
+
+    def plan(name, value):
+        clip = f"Assets/{name}.anim"
+        return {**base, "value": value, "clipPath": clip, "onObjects": [name],
+                "existingClipChanges": {"Assets/Original.anim": {name: False}},
+                "checkpointAssetPaths": sorted([base["fxControllerPath"], base["menuPath"],
+                                                "Assets/Original.anim", clip])}
+
+    def prepare(_, args, __):
+        return args, {"plans": [deepcopy(live)]}
+
+    live = plan("First", 1)
+    first = wardrobe(handler, {"value": 1}, prepare, [])
+    if other_producer:
+        # Another writer declared the same change to this controller under its own output name.
+        first = {"tool": "state_author", "writes": first["writes"], "directories": [],
+                 "assetEffects": {base["fxControllerPath"]: "addedStates"},
+                 "outputs": {"addedStates": first["outputs"]["wardrobe"]}}
+    live = plan("Next", 2)
+    second = wardrobe(handler, {"value": 2}, prepare, [first])
+    second["id"] = "second"
+    assert second["persistence"] == "disk"
+    assert "Assets/First.anim" in second["writes"]
+    assert second["outputs"]["wardrobe"][0]["offObjects"] == ["First", "Original"]
+    with pytest.raises(ValueError, match="reviewed effects"):
+        handler.batch_rebind(second, handler, prepare, [], [first])
+    live.update(existingOutfitCount=2, offObjects=["First", "Original"])
+    live["checkpointAssetPaths"] = sorted([*live["checkpointAssetPaths"], "Assets/First.anim"])
+    live["existingClipChanges"]["Assets/First.anim"] = {"Next": False}
+    fresh = handler.batch_rebind(second, handler, prepare, [], [first])
+    assert fresh["preview"]["plans"] == [live]
+    live["existingClipChanges"]["Assets/First.anim"]["Next"] = True
+    with pytest.raises(ValueError, match="reviewed effects"):
+        handler.batch_rebind(second, handler, prepare, [], [first])
+
+
+def test_latest_verified_metadata_is_used_without_replacing_the_rollback_baseline(tmp_path):
+    from backend.unity.batch_scope import check_shared_versions
+    from backend.unity.footprint import created_asset_hashes
+
+    path = "Assets/Original.anim"
+    meta = path + ".meta"
+    (tmp_path / "Assets").mkdir()
+    (tmp_path / path).write_text("before")
+    (tmp_path / meta).write_text("original importer")
+    original = created_asset_hashes(tmp_path, [path, meta])
+    scope = {"project": str(tmp_path), "versions": dict(original)}
+    receipts = []
+    for name in ("first", "second"):
+        (tmp_path / path).write_text(name)
+        (tmp_path / meta).write_text("import settings from " + name)
+        receipts.append({"id": name, "readback": {"persistedFiles": created_asset_hashes(tmp_path, [path, meta])}})
+    member = {"id": "next", "reads": [path], "writes": [], "sharedAssets": {path: "second"}}
+    check_shared_versions(member, receipts, scope)
+    assert scope["versions"] == original
+    (tmp_path / meta).write_text("external")
+    with pytest.raises(ValueError, match="outside the reviewed steps"):
+        check_shared_versions(member, receipts, scope)
+
+
+def test_menu_owner_and_new_submenu_both_belong_to_the_checkpoint(tmp_path):
+    owner, created = "Assets/Parent.asset", "Assets/New/Menu.asset"
+    clip, controller = "Assets/New.anim", "Assets/FX.controller"
+    (tmp_path / "Assets").mkdir()
+    plan = {"menuPath": owner, "menuAssetPath": created, "addMenuToggle": True,
+            "clipPath": clip, "fxControllerPath": controller,
+            "checkpointAssetPaths": [owner, created, clip, controller]}
+    member = wardrobe(None, {"projectPath": str(tmp_path)}, lambda *_: ({}, {"plans": [plan]}), [])
+    assert set(member["writes"]) == {owner, created, clip, controller}
+    assert member["directories"] == ["Assets/New"]
+    receipt = {"ok": True, "preview": False, "verified": True, "readbackVerified": True,
+               "saved": True, "inMemoryReadback": False, "persistedReadback": True,
+               "readback": {"clip": {"path": clip, "verified": True, "fileDigest": "new", "metaDigest": "meta"},
+                            "menu": {"assets": [{"path": owner, "fileDigest": "a"}]}}}
+    with pytest.raises(ValueError, match="approved menu"):
+        verify_wardrobe(member, receipt)
+    receipt["readback"]["menu"]["assets"].append({"path": created, "fileDigest": "b"})
+    assert verify_wardrobe(member, receipt)["persistedFiles"] == {
+        clip: "new", clip + ".meta": "meta", owner: "a", created: "b"}
 
 
 @pytest.mark.parametrize("fault", [None, "missing_digest", "missing_folder_meta"])

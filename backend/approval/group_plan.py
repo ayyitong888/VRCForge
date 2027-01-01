@@ -7,7 +7,7 @@ from backend.approval.write_preparation import (
     _prepare_write_arguments, _write_policy, _write_preparation, _write_rejection,
 )
 from backend.common.paths import matches_saved_path
-from backend.unity.batch_scope import build_scope
+from backend.unity.batch_scope import build_scope, check_shared_versions
 from backend.unity.transaction_contract import NAME
 
 
@@ -50,6 +50,13 @@ def freeze_member(handler, member, freeze):
     member["executionPlan"] = plan
 
 
+def rebind_member(member, handler, receipts, preceding, scope):
+    current = handler.batch_rebind(deepcopy(member), handler, _prepare_write_arguments, receipts, preceding)
+    if member.get("sharedAssets"):
+        check_shared_versions(member, receipts, scope)
+    return current
+
+
 def _members(arguments, steps, task, freeze):
     members, policies = [], []
     for source, request, (handler, _, _) in zip(task["_batchWrites"], arguments["members"], steps, strict=True):
@@ -58,7 +65,12 @@ def _members(arguments, steps, task, freeze):
         with _write_preparation(handler.name, "batch_member", f"{key}: cannot prepare this group", 409):
             member = handler.batch_member(handler, deepcopy(args), _prepare_write_arguments, members)
             member.update(id=key, tool=handler.name, request=args)
-            member["dependsOn"] = list(dict.fromkeys([*source.get("dependsOn", ()), *member.get("dependsOn", ())]))
+            assets = (set(member["reads"]) | set(member["writes"])) - {member.get("scene")}
+            sources = {path: prior["id"] for prior in members for path in prior["writes"] if path in assets}
+            if sources:
+                member.update(deferred=True, sharedAssets=sources)
+            member["dependsOn"] = list(dict.fromkeys([*source.get("dependsOn", ()), *member.get("dependsOn", ()),
+                                                       *sources.values()]))
             if (not member.get("preview") or member["preview"].get("ok") is False
                     or not (member.get("scene") or member.get("writes"))):
                 raise ValueError("The member has no verified preview or bounded effects. Submit separately.")

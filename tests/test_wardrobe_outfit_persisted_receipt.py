@@ -81,7 +81,7 @@ def test_persisted_verifier_methods_are_extractable_for_fixture_harness(tmp_path
 
 def test_wardrobe_verifier_calls_match_types_and_checks_prefab_override_identity():
     source = WRITER_PATH.read_text(encoding="utf-8")
-    assert "private static AnimationClip VerifyClipReadback(string path, IEnumerable<string> onObjects, IEnumerable<string> offObjects)" in source
+    assert "out StableAssetEvidence stable" in _extract_method(source, "VerifyClipReadback")
     assert "VerifyWardrobeFxReadback(readbackController, wardrobeLayer.name," in source
     assert "PrefabUtility.GetNearestPrefabInstanceRoot" in source
     assert "PrefabUtility.GetCorrespondingObjectFromSource" in source

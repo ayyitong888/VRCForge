@@ -364,7 +364,8 @@ namespace VRCForge.Editor
                     setObjectsDefaultOff,
                     sceneDefaultActiveByPath,
                     addMenuToggle = addMenuToggle && menuPlan.menu != null,
-                    menuPath = menuPlan.menuPathDisplay,
+                    menuPath = addMenuToggle && menuPlan.menu != null ? AssetDatabase.GetAssetPath(menuPlan.menu) : "",
+                    menuPathDisplay = menuPlan.menuPathDisplay,
                     menuAssetDir,
                     menuAssetPath,
                     menuOverflowToSubMenu = menuPlan.createsSubMenu,
@@ -602,13 +603,16 @@ namespace VRCForge.Editor
                 sceneSaveScope.Save();
                 AssetDatabase.Refresh();
                 Undo.CollapseUndoOperations(undoGroup);
-                var readbackClip = VerifyClipReadback(createdClipPath, onObjects, offObjects);
+                var readbackClip = VerifyClipReadback(createdClipPath, onObjects, offObjects, out var clipEvidence);
                 clipReceipt.After = DescribeAsset(readbackClip);
                 clipReceipt.Status = "succeeded";
+                var existingClipReadback = new List<object>();
                 foreach (var item in expectedCurves)
                 {
                     var receipt = existingReceipts[item.Key];
                     receipt.After = WardrobeToggleReadback.ReadActiveCurves(item.Key, item.Value);
+                    var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(item.Key, "wardrobe binding readback", includeMetaDigest: false);
+                    existingClipReadback.Add(new { path = item.Key, fileDigest = evidence.File.Digest });
                     receipt.Status = "succeeded";
                 }
                 var controllerReadback = ExpressionWritePersistence.SaveAndVerify(
@@ -663,7 +667,8 @@ namespace VRCForge.Editor
                         defaultWardrobeStateNames,
                         sceneDefaultActiveByPath,
                         menuToggleAdded,
-                        menuPath = appliedMenuPath,
+                        menuPath = appliedMenuTarget != null ? AssetDatabase.GetAssetPath(appliedMenuTarget) : "",
+                        menuPathDisplay = appliedMenuPath,
                         warnings,
                         transaction = BuildTransaction(receipts, transactionHandle),
                         schema = "vrcforge.wardrobe_outfit_write.receipt.v1",
@@ -677,7 +682,12 @@ namespace VRCForge.Editor
                         sceneSaveNotice = touchedScene ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                         committed = true,
                         commitState = "committed",
-                        readback = new { clip = new { path = createdClipPath, verified = true }, controller = controllerReadback, menu = menuReadback, scene = sceneReadback }
+                        readback = new
+                        {
+                            clip = new { path = createdClipPath, verified = true, fileDigest = clipEvidence.File.Digest, metaDigest = clipEvidence.Meta.Digest },
+                            existingClips = existingClipReadback,
+                            controller = controllerReadback, menu = menuReadback, scene = sceneReadback
+                        }
                     });
             }
             catch (Exception ex)
@@ -708,7 +718,8 @@ namespace VRCForge.Editor
             }
         }
 
-        private static AnimationClip VerifyClipReadback(string path, IEnumerable<string> onObjects, IEnumerable<string> offObjects)
+        private static AnimationClip VerifyClipReadback(string path, IEnumerable<string> onObjects,
+            IEnumerable<string> offObjects, out StableAssetEvidence stable)
         {
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
             var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
@@ -726,7 +737,7 @@ namespace VRCForge.Editor
                 if (curve == null || curve.length == 0 || curve.keys.Any(key => key.time != 0f || key.value != value))
                     throw new InvalidOperationException("Persisted wardrobe clip curve differs for " + binding.path);
             }
-            var stable = SceneObjectCopyCore.ReadStableAssetEvidence(path, "wardrobe clip persisted readback");
+            stable = SceneObjectCopyCore.ReadStableAssetEvidence(path, "wardrobe clip persisted readback");
             var guid = AssetDatabase.AssetPathToGUID(path);
             if (string.IsNullOrWhiteSpace(guid) || stable.Guid != guid) throw new InvalidOperationException("Persisted wardrobe clip GUID differs.");
             return clip;
