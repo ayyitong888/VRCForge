@@ -415,6 +415,13 @@ try {
   await page.evaluate(events => window.pendingPages.shift()({ ok: true, run: { ...window.identity, status: "running" },
     events, nextSequence: 72, hasMore: false }), crashEvents.slice(0, 72));
   await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.includes('rendererRecovery.live'), null, { timeout: 4000 });
+  // The last call is still in flight. Replaying that fact may drive the live indicator,
+  // but the restored transcript below must consist only of the original events.
+  const live = await page.evaluate(() => {
+    const { phase, phaseStartedAt } = window.visibleChats[0].items.at(-1);
+    return { phase, phaseStartedAt };
+  });
+  assert.deepEqual(live, { phase: "running_tool", phaseStartedAt: crashEvents.at(-2).timestamp });
   await page.evaluate(() => window.replaceRuns([{ ...window.identity, status: "completed" }]));
   await page.waitForFunction(() => window.pendingPages.length === 1);
   await page.evaluate(() => window.pendingPages.shift()({ ok: false }));

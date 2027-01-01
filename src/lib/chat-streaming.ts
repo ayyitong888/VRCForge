@@ -448,9 +448,10 @@ export function applyAgentRuntimeDeltaBatch(
     if (delta.turnSeq !== undefined) next.turnSeq = delta.turnSeq;
     if (newerRequest) next.providerRequestIndex = request;
     if (event?.kind === "assistant" && delta.authorRole && !event.payload.authorRole) event.payload.authorRole = delta.authorRole;
-    // The live-only phase is carried by the stream. Its factual timeline
-    // entry uses the existing context_compaction event contract.
-    const recordPhase = phase && phase !== "compacting_context" && phase !== next.phase && event?.kind !== "context_compaction";
+    // A replayed tool call updates the live indicator without reporting a new phase.
+    // Compaction already has its own event in the ledger.
+    const recordPhase = phase && phase === suppliedPhase && phase !== "compacting_context"
+      && phase !== next.phase && event?.kind !== "context_compaction";
     let storedEvent: ChatTimelineEvent | undefined;
     if (event || recordPhase) {
       timeline ??= editTimeline(item.timeline, writer);
