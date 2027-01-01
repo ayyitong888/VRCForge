@@ -1,34 +1,47 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { build } from "esbuild";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (relative) => readFile(path.join(root, relative), "utf8");
+const { outputFiles } = await build({
+  entryPoints: ["src/lib/api/app.ts"], bundle: true, write: false, format: "esm",
+});
+const api = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
 
-test("both model settings panels share exact window editing and keep the default work budget out of the provider ceiling", async () => {
-  const [settings, oauth, editor, hook, app, api] = await Promise.all([
-    read("src/components/settings/provider-settings.tsx"),
-    read("src/features/chatgpt-oauth/settings.tsx"),
-    read("src/components/settings/model-context-window-setting.tsx"),
-    read("src/features/providers/use-provider-settings.ts"),
-    read("src/App.tsx"),
-    read("src/lib/api/app.ts"),
-  ]);
-
-  assert.match(settings, /<ModelContextWindowSetting /);
-  assert.match(oauth, /<ModelContextWindowSetting /);
-  assert.match(editor, /inputMode="numeric"/);
-  assert.doesNotMatch(editor, /type="(?:range|number)"|maxLength=/);
-  assert.doesNotMatch(hook, /context_window:/);
-  assert.match(api, /function updateModelContextWindow\(endpoint: string, provider: string, model: string, contextWindow: string \| null\)/);
-  assert.match(api, /"fetch_model_context_window"/);
-  assert.match(api, /"update_model_context_window"/);
-  assert.match(app, /contextWindowSource === "default"\s*\? undefined : apiConfig\?\.effectiveContextWindow/);
+test("desktop model capacity and provider preferences use separate IPC requests with exact values", async () => {
+  const calls = [];
+  globalThis.window = {};
+  try {
+    mockIPC((command, { request }) => {
+      calls.push([command, request]);
+      return { ok: true };
+    });
+    const endpoint = "http://fixture.invalid";
+    const model = { provider: "custom", model: "team/deployment + 1" };
+    const exact = "90071992547409931231";
+    await api.fetchModelContextWindow(endpoint, model.provider, model.model);
+    await api.updateModelContextWindow(endpoint, model.provider, model.model, exact);
+    await api.updateModelContextWindow(endpoint, model.provider, model.model, null);
+    const route = { ...model, api_type: "responses" };
+    await api.fetchReasoningVariants(endpoint, route);
+    await api.testProviderCapability(endpoint, { ...route, capability: "text", thinking_level: "high" });
+    await api.updateApiConfig(endpoint, { ...route, api_key: "", thinking_level: "" });
+    assert.deepEqual(calls, [
+      ["fetch_model_context_window", { ...model, timeoutMs: 10000 }],
+      ["update_model_context_window", { ...model, contextWindow: exact, timeoutMs: 30000 }],
+      ["update_model_context_window", { ...model, contextWindow: null, timeoutMs: 30000 }],
+      ["fetch_reasoning_variants", { ...route, timeoutMs: 10000 }],
+      ["test_provider_capability", { ...route, capability: "text", thinking_level: "high", timeoutMs: 30000 }],
+      ["update_api_config", { ...route, api_key: "", thinking_level: "", timeoutMs: 30000 }],
+    ]);
+  } finally {
+    clearMocks();
+    delete globalThis.window;
+  }
 });
 
 test("the dedicated vision description does not assume DeepSeek lacks vision", async () => {
-  const zh = await read("src/locales/zh-CN.json");
-  assert.doesNotMatch(zh, /主模型无法识图（如 DeepSeek）/);
+  const zh = JSON.parse(await readFile(new URL("../src/locales/zh-CN.json", import.meta.url), "utf8"));
+  assert.doesNotMatch(zh.settings.visionProfileDesc, /主模型无法识图（如 DeepSeek）/);
 });

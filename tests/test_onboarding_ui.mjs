@@ -1,49 +1,17 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import { build } from "esbuild";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const importTypeScript = async (relativePath, transform = (source) => source) => {
-  const sourcePath = path.join(root, relativePath);
-  const source = transform(await readFile(sourcePath, "utf8"));
-  const transpiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-    fileName: sourcePath,
-  }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(transpiled).toString("base64")}`);
-};
-
-const checklistLogic = await importTypeScript("src/components/onboarding/onboarding-checklist-state.ts");
-const unityReadiness = await importTypeScript(
-  "src/lib/unity-readiness.ts",
-  (source) => source.replace(
-    'import { asRecord } from "./runtime-parsing";\n',
-    `const asRecord = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : null;\n`,
-  ),
-);
-const gateLogicSource = await readFile(
-  path.join(root, "src/features/onboarding/onboarding-language-gate-state.ts"),
-  "utf8",
-);
-const gateLogic = await importTypeScript(
-  "src/features/onboarding/onboarding-language-gate-state.ts",
-  (source) => source
-    .replace(
-      'import { LOCALE_STORAGE_KEY, SUPPORTED_LOCALES } from "../../locales";',
-      'const LOCALE_STORAGE_KEY = "vrcforge-locale"; const SUPPORTED_LOCALES = [{ code: "en-US" }, { code: "ja-JP" }, { code: "zh-CN" }, { code: "zh-TW" }];',
-    )
-    .replace(
-      'import { ONBOARDING_FLAG_KEY } from "../../lib/app-preferences";',
-      'const ONBOARDING_FLAG_KEY = "vrcforge_onboarded";',
-    ),
-);
-const [overlay, languageGate, app] = await Promise.all([
-  readFile(path.join(root, "src/components/onboarding/onboarding-overlay.tsx"), "utf8"),
-  readFile(path.join(root, "src/components/onboarding/onboarding-language-gate.tsx"), "utf8"),
-  readFile(path.join(root, "src/App.tsx"), "utf8").then((source) => source.replace(/\r\n/g, "\n")),
-]);
+const { outputFiles } = await build({
+  stdin: { resolveDir: process.cwd(), contents: `
+    export * as gateLogic from "./src/features/onboarding/onboarding-language-gate-state";
+    export * as checklistLogic from "./src/components/onboarding/onboarding-checklist-state";
+    export * as unityReadiness from "./src/lib/unity-readiness";
+    export { hasRecentConnectorSelfTest } from "./src/lib/connector-verification";
+  ` },
+  bundle: true, write: false, format: "esm",
+});
+const { gateLogic, checklistLogic, unityReadiness, hasRecentConnectorSelfTest } =
+  await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
 
 assert.deepEqual(checklistLogic.onboardingChecklistItemState(true, true), { completion: "done", position: "current" });
 assert.deepEqual(checklistLogic.onboardingChecklistItemState(true, false), { completion: "done", position: "other" });
@@ -106,36 +74,13 @@ assert.equal(gateLogic.persistOnboardingLanguageGateCompletion(() => ({
 })), true);
 assert.equal(savedLocaleStorage.get("vrcforge_onboarding_language_gate_completed"), "true");
 
-assert.ok(gateLogicSource.includes('ONBOARDING_LANGUAGE_GATE_FLAG_KEY = "vrcforge_onboarding_language_gate_completed"'));
-assert.ok(overlay.includes("data-vrcforge-onboarding-checklist"));
-assert.ok(overlay.includes("data-state={state.completion}"));
-assert.ok(overlay.includes("data-position={state.position}"));
-assert.ok(overlay.includes("data-vrcforge-onboarding-checklist-item"));
-assert.ok(overlay.includes("data-vrcforge-onboarding-skip"));
-assert.ok(overlay.includes('aria-current={state.position === "current" ? "step" : undefined}'));
-assert.match(overlay, /state\.completion === "done" \? \([\s\S]*?<Check[\s\S]*?: \([\s\S]*?<Circle/);
-assert.ok(overlay.includes("onboardingChecklistVisualClasses.item[state.position]"));
-assert.ok(overlay.includes("onboardingChecklistVisualClasses.icon[state.completion]"));
-assert.ok(overlay.includes("data-vrcforge-onboarding-provider-choice"));
-assert.ok(overlay.includes("externalAgentReady"));
-assert.ok(overlay.includes("onOpenExternalSettings"));
-assert.ok(overlay.includes("providerVerified || externalAgentReady"));
-assert.ok(app.includes("hasRecentConnectorSelfTest(connectorStatus, runtimeConnected, activeProjectPath)"));
-assert.ok(overlay.includes("SUPPORTED_LOCALES.map"));
-assert.ok(overlay.includes('aria-label={t("settings.language")}'));
-assert.ok(!overlay.includes('"h-1.5 flex-1 rounded-full transition-colors"'));
-assert.ok(!overlay.includes("total: 68"));
-assert.ok(!overlay.includes("/ 68"));
-
-assert.match(languageGate, /<ModalShell open canDismiss=\{false\} closeOnBackdrop=\{false\}/);
-assert.match(overlay, /<ModalShell open canDismiss=\{false\} closeOnBackdrop=\{false\}/);
-assert.ok(languageGate.includes("SUPPORTED_LOCALES.map"));
-assert.match(languageGate, /"data-vrcforge-onboarding-language-gate": "true"/);
-assert.ok(languageGate.includes("data-vrcforge-onboarding-language-option={locale.code}"));
-assert.ok(languageGate.includes("data-vrcforge-onboarding-language-continue"));
-assert.ok(languageGate.includes("data-state={selectionState}"));
-assert.ok(languageGate.includes('aria-pressed={selectionState === "selected"}'));
-assert.ok(languageGate.includes("LANGUAGE_OPTION_VISUAL_CLASSES[selectionState]"));
-assert.ok(languageGate.includes("onContinue(selectedLocale)"));
-
-console.log("onboarding checklist/language gate contract: ok");
+const connector = {
+  gateway: { enabled: true }, contextProjectPath: "selected",
+  clients: { peer: { installed: true } },
+  connectorActions: { peer: { ok: true, action: "install", verificationScope: "installation_self_test",
+    verificationExpiresAt: 123, handshake: { ready: true } } },
+};
+assert.equal(hasRecentConnectorSelfTest(connector, true, "other", 122000), false);
+assert.equal(hasRecentConnectorSelfTest(connector, true, "selected", 123000), false);
+assert.equal(hasRecentConnectorSelfTest(connector, false, "selected", 122000), false);
+assert.equal(hasRecentConnectorSelfTest(connector, true, "selected", 122000), true);

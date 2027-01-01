@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-
-const app = await readFile("src/App.tsx", "utf8");
-const providerHook = await readFile("src/features/providers/use-provider-settings.ts", "utf8");
-assert.match(app, /const \{[\s\S]*?providerReadyForOnboarding[\s\S]*?\} = useProviderSettings\(/);
-assert.match(app, /providerReadyForOnboarding\}\s*\/\/|providerReadyForOnboarding\s*[,}]/);
-assert.match(providerHook, /providerTestPassedForPersistedConfig: persistedProviderTestPassed/);
-assert.match(providerHook, /providerReadyForOnboarding: persistedProviderTestPassed/);
 
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `

@@ -13,7 +13,7 @@ export function UsageSummary({ usage, compactionUsage, onOpenUsage }: { onOpenUs
   const { t } = useTranslation();
   const taskTotal = usage?.taskTotalAvailable === true || usage?.scope === "task_total_context_usage";
   const tokenValue = (value: unknown): string =>
-    typeof value === "number" && Number.isFinite(value) && value >= 0 ? formatCount(value) : t("chat.usageSummaryUnknown");
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? formatCount(value) : t("usage.unknown");
   const input = taskTotal ? usage?.cumulativeInputTokens ?? usage?.inputTokens : usage?.inputTokens;
   const output = taskTotal ? usage?.cumulativeOutputTokens ?? usage?.outputTokens : usage?.outputTokens;
   const cacheRead = typeof usage?.cacheReadTokens === "number" && Number.isFinite(usage.cacheReadTokens) && usage.cacheReadTokens >= 0
@@ -25,7 +25,7 @@ export function UsageSummary({ usage, compactionUsage, onOpenUsage }: { onOpenUs
     ? `${tokenValue(cacheRead)} (${Math.round((cacheRead / cacheInput) * 100)}%)`
     : usage?.cacheUsageComplete === false || cacheRead !== undefined
       ? t("chat.usageSummaryCacheIncomplete")
-      : t("chat.usageSummaryUnknown");
+      : t("usage.unknown");
   const compactionPartial = compactionUsage?.exact !== true || compactionUsage?.partial === true;
   const compactionValue = (value: unknown): string => tokenValue(value);
   const compactionCacheValue = (value: unknown, complete: boolean | undefined): string => {

@@ -1444,10 +1444,11 @@ export default function App() {
     document.documentElement.dataset.vrcforgeSidebars = "ready";
   }, [bootstrap, leftSidebarCollapsed, leftSidebarMounted, projectPrefsReady, rightSidebarCollapsed, rightSidebarMounted, rightSidebarVisible, sidebarsVisible]);
 
-  useEffect(() => {
+  // Paged histories can change while neither chat is loaded for editing.
+  useLayoutEffect(() => {
     setSelectionMenu(null);
     window.getSelection()?.removeAllRanges();
-  }, [activeView, activeChat?.id, activeProjectPath, selectedSubAgentPanelOpen, showProjectModal]);
+  }, [activeView, activeChatId, activeProjectPath, selectedSubAgentPanelOpen, showProjectModal]);
 
   useLayoutEffect(() => {
     const menu = selectionMenuRef.current;

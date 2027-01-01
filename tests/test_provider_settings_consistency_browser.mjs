@@ -47,6 +47,9 @@ const bundle = await build({
 });
 
 const writes = [];
+const probes = [];
+const variants = [];
+let options = [];
 const capacityWrites = [];
 const modelOverrides = new Map();
 const chatgptFixture = { accounts: [{ id: "fixture-account", label: "Fixture", email: "", connected: true }],
@@ -65,7 +68,14 @@ const server = createServer(async (req, res) => {
   } else if (req.url === "/fixture-config") {
     sendJson(res, { apiConfig: saved, visionConfig: savedVision });
   } else if (req.url === "/api/app/provider/test") {
-    sendJson(res, { ok: true, capability: "text", status: "passed", message: "fixture" });
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const probe = JSON.parse(body);
+    probes.push(probe);
+    sendJson(res, { ok: true, capability: probe.capability, status: "passed", message: "fixture",
+      recommendedModel: "different-model",
+      attempts: [{ model: probe.model, apiType: "responses", status: "rejected" },
+        { model: probe.model, apiType: "chat_completions", status: "passed" }] });
   } else if (req.url === "/api/models") {
     if (pendingCatalog) await pendingCatalog.promise;
     sendJson(res, {
@@ -73,7 +83,10 @@ const server = createServer(async (req, res) => {
       models: catalog,
     });
   } else if (req.url === "/api/app/provider/reasoning-variants") {
-    sendJson(res, { variants: [] });
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    variants.push(JSON.parse(body));
+    sendJson(res, { variants: options });
   } else if (req.url === "/api/chatgpt/status") {
     sendJson(res, chatgptFixture);
   } else if (req.url === "/api/chatgpt/models") {
@@ -128,6 +141,7 @@ let browser;
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage({ locale: "en-US" });
+  page.setDefaultTimeout(6500);
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   const api = page.locator("#api");
   for (const selector of ["#picker", "#api", "#vision"]) {
@@ -158,7 +172,11 @@ try {
   await auto.uncheck();
   assert.equal(await protocol.getAttribute("value"), "responses");
   await model.click();
+  assert.equal(await page.getByRole("option", { name: "deepseek-auto", exact: true }).count(), 0);
   await page.getByRole("option", { name: "deepseek-chat" }).click();
+  assert.equal(await protocol.getAttribute("value"), "responses", "changing to another supported model preserves the pinned protocol");
+  await protocol.click();
+  await page.getByRole("option", { name: "Chat Completions", exact: true }).click();
   assert.equal(await protocol.getAttribute("value"), "chat_completions");
   await api.getByText("128000 tokens (default work budget)", { exact: true }).waitFor();
   assert.equal(await apiResetWindow.isDisabled(), true, "a different model has no override to clear");
@@ -179,6 +197,11 @@ try {
   const oauthCapacity = oauth.getByRole("textbox", { name: "Context window in tokens" });
   const oauthSaveWindow = oauth.getByRole("button", { name: "Save context window" });
   await oauth.getByText("128000 tokens (default work budget)", { exact: true }).waitFor();
+  for (const field of [capacity, oauthCapacity]) {
+    assert.equal(await field.getAttribute("inputmode"), "numeric");
+    assert.equal(await field.evaluate(input => input.type), "text");
+    assert.equal(await field.getAttribute("maxlength"), null);
+  }
   for (const bad of ["0", "-1", "1.25", "1e4"]) {
     await oauthCapacity.fill(bad);
     assert.equal(await oauthSaveWindow.isDisabled(), true);
@@ -316,6 +339,57 @@ try {
     await page.reload();
     await api.getByText(`${Object.values(capacity)[0]} tokens (provider capacity)`, {exact:true}).waitFor({timeout:5000});
   }
+  Object.assign(saved, { provider: "deepseek", model: "deployment-fixture", api_type: "responses", resolvedApiType: "responses",
+    base_url: "https://api.deepseek.com", thinking_level: "retired", api_key: "not-for-editors", apiKeyPresent: true });
+  catalog = [{ id: saved.model }];
+  savedVision = { provider: "deepseek", enabled: true, model: "vision", api_key: "not-for-editors", apiKeyPresent: true };
+  options = [{ key: "dynamic-level", displayKey: "provider.fixtureVariant" }];
+  await page.reload();
+  const effort = api.getByRole("combobox", { name: /Reasoning effort/ });
+  const test = api.getByRole("button", { name: "Test connection", exact: true });
+  const save = api.locator('button[type="submit"]');
+  await api.getByText("Unsupported saved level: retired", { exact: true }).waitFor();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await test.isDisabled(), true);
+  assert.deepEqual(variants.at(-1), { provider: saved.provider, model: saved.model, api_type: "responses" });
+  for (const editor of [api, vision]) {
+    const key = editor.locator('input[type="password"]');
+    assert.equal(await key.inputValue(), "");
+    assert.equal(await key.getAttribute("placeholder"), "Key saved; leave blank to keep current");
+  }
+  await effort.click();
+  assert.equal(await page.getByRole("option", { name: /Unsupported saved level/ }).isDisabled(), true);
+  await page.getByRole("option", { name: "dynamic-level" }).click();
+  await test.click();
+  await api.getByText(/deployment-fixture \/ responses: rejected; deployment-fixture \/ chat_completions: passed/).waitFor();
+  assert.equal(probes.at(-1).thinking_level, "dynamic-level");
+  assert.equal(probes.at(-1).api_key, "");
+  assert.equal(await model.getAttribute("value"), saved.model);
+  const negotiated = page.waitForRequest(request => request.url().endsWith("/reasoning-variants") && request.postDataJSON().api_type === "auto");
+  await auto.check();
+  assert.equal((await negotiated).postDataJSON().model, saved.model);
+  await api.getByText(/Negotiate an available communication protocol/).waitFor();
+  await effort.click();
+  await page.getByRole("option", { name: "Default", exact: true }).click();
+  const defaultProbe = page.waitForRequest("**/api/app/provider/test");
+  await test.click();
+  assert.equal((await defaultProbe).postDataJSON().thinking_level, "");
+  const defaultSave = page.waitForRequest("**/api/config");
+  await save.click();
+  const payload = (await defaultSave).postDataJSON();
+  assert.equal(payload.thinking_level, "");
+  assert.equal(payload.model, saved.model);
+  assert.equal(payload.api_type, "auto");
+  assert.equal(Object.hasOwn(payload, "context_window"), false);
+  Object.assign(saved, { provider: "chatgpt", model: "gpt-fixture", api_type: "responses", thinking_level: "" });
+  await page.reload();
+  const oauthProbe = page.waitForRequest("**/api/app/provider/test");
+  await oauth.getByRole("button", { name: "Test connection", exact: true }).click();
+  const accountProbe = (await oauthProbe).postDataJSON();
+  assert.equal(accountProbe.capability, "text");
+  assert.equal(accountProbe.provider, "chatgpt");
+  assert.equal(accountProbe.model, "gpt-fixture");
+  console.log("PASS dynamic reasoning choices, disabled unsupported levels, probe evidence, and saved default");
   console.log("PASS Vertex import, failed replacement, independent project drafts, reopen and ADC");
   console.log("PASS off-catalog main and vision IDs survive empty and delayed lists, probe, save and reopen");
   console.log("PASS provider protocol and vision blank save, reload, explicit activation, and model clearing");
