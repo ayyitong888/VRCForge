@@ -2247,13 +2247,14 @@ class AgentTaskLoop:
             # The Core receipt describes the job. The read envelope can be
             # truncated because it describes how much frame detail was returned.
             verified_completion = verified_observation_completion(observation)
+            cancelled_completion = outcome_status == "cancelled" and observation.get("status") in {"partial", "cancelled", "canceled"}
             failed_completion = outcome_status in {"failed", "partial", "unknown", "not_executed", "rollback_failed"} and observation.get("status") in {"partial", "failed", "unknown", "timeout"}
-            if tool == "vrcforge_get_runtime_observation" and (verified_completion or failed_completion):
+            if tool == "vrcforge_get_runtime_observation" and (verified_completion or cancelled_completion or failed_completion):
                 for prior in self._actions.values():
                     if (prior.get("tool") == "vrcforge_start_runtime_observation"
                             and prior.get("status") == "running"
                             and prior.get("_runtimeObservation") == identity):
-                        terminal_status = "completed" if verified_completion else "failed"
+                        terminal_status = "completed" if verified_completion else ("cancelled" if cancelled_completion else "failed")
                         prior_outcome = dict(effective)
                         if verified_completion:
                             for key in PAGE_PROGRESS_FIELDS:

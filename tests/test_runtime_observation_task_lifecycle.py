@@ -181,6 +181,43 @@ def test_failed_terminal_poll_closes_running_job_as_failed(state):
     assert start['actionId'] not in loop.completed_action_ids()
 
 
+def test_user_cancelled_observation_poll_distinguishes_cancelled_from_failed(monkeypatch):
+    import contextlib
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from backend.common import values as backend_values
+    from backend.unity import observation
+
+    def run_poll(core_payload):
+        monkeypatch.setattr(observation, 'load_dashboard_settings', lambda _r: {})
+        monkeypatch.setattr(observation, 'build_agent_connection_request', lambda _a: {})
+        monkeypatch.setattr(observation, 'invoke_unity_mcp', lambda *_a, **_k: dict(core_payload))
+        monkeypatch.setattr(backend_values, 'extract_tool_result_payload', lambda value: value)
+        monkeypatch.setattr(observation, 'bound_editor_readback', lambda _a: contextlib.nullcontext())
+        raw = observation.runtime_observation_status_raw({'jobId': 'a'*32, 'avatarPath': 'PipelineRobot'})
+        return raw, normalize_agent_tool_result(raw, tool_name='vrcforge_get_runtime_observation', write=False)
+
+    base = {
+        'schema': 'vrcforge.runtime_observation.v1', 'jobId': 'a'*32, 'avatarPath': 'PipelineRobot',
+        'coreIdentity': 'project|instance', 'status': 'partial', 'requestedFrameCount': 4, 'sampledFrameCount': 1,
+        'coverageComplete': False, 'restoration': [{'parameterName': 'PipelineMA', 'restored': True}],
+    }
+    cancelled_raw, cancelled_out = run_poll({**base, 'taskReceipts': [{'status': 'partial', 'error': 'cancelled_by_user'}]})
+    failed_raw, failed_out = run_poll({**base, 'error': 'play_mode_ended', 'taskReceipts': [{'status': 'partial', 'error': 'play_mode_ended'}]})
+
+    assert cancelled_raw['ok'] is False and cancelled_raw['verified'] is False and cancelled_raw['readbackState'] == 'cancelled'
+    assert cancelled_out['status'] == 'cancelled' and cancelled_out['jobStatus'] == 'partial'
+    assert cancelled_out['reason'] == 'cancelled_by_user' and not cancelled_out.get('committed')
+    assert cancelled_out['next']['action'] == 'follow_instruction'
+    assert failed_out['status'] == 'failed' and failed_raw['readbackState'] == 'failed'
+
+    loop = AgentTaskLoop('observe')
+    start = record(loop, 'vrcforge_start_runtime_observation', receipt(avatarPath='PipelineRobot'))
+    loop.record_action(kind='read', tool='vrcforge_get_runtime_observation', arguments={'jobId': 'a'*32},
+                       raw_result=cancelled_raw, outcome=cancelled_out)
+    action = next(a for a in loop.planner_projection()['actions'] if a['actionId'] == start['actionId'])
+    assert action['status'] == 'cancelled' and start['actionId'] not in loop.completed_action_ids()
+
+
 def test_completed_observation_does_not_clear_earlier_unknown_write_failure():
     loop=AgentTaskLoop('observe')
     old=loop.record_action(kind='write',tool='vrcforge_instantiate_prefab',arguments={},raw_result={'ok':False},

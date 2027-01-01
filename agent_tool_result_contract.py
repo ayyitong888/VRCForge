@@ -916,6 +916,8 @@ def normalize_agent_tool_result(
             }
     elif status == "rolled_back":
         summary = _first_text(views, ("summary", "message", "reason", "error")) or "Changes were rolled back to the checkpoint."
+    elif status == "cancelled":
+        summary = _first_text(views, ("reason", "error", "summary", "message")) or "Operation was cancelled."
     elif status == "empty":
         summary = _first_text(views, ("summary", "message")) or str(fallback_summary or "No matching items found.").strip()
     elif status == "truncated":
@@ -989,7 +991,7 @@ def normalize_agent_tool_result(
         if any(view.get("changed") is False or _status(view.get("commitState")) == "no_change" for view in ordered_status_views):
             result["changed"] = False
 
-    if status in {"not_executed", "denied", "awaiting_approval"}:
+    if status in {"not_executed", "denied", "awaiting_approval", "cancelled"}:
         reason = _first_text(ordered_status_views, ("reason", "errorCode", "code", "error", "summary", "message"))
         result["reason"] = reason or result["summary"]
     if status == "awaiting_approval":
@@ -1124,6 +1126,8 @@ def normalize_agent_tool_result(
                 route = instruction(f"Read back '{pending_readback_target}' to verify the write took effect; do not repeat the write.")
             else:
                 route = instruction("Read back the affected target to verify the write took effect; do not repeat the write.")
+        elif status == "cancelled":
+            route = instruction("Operation was cancelled; inspect any partial results or restoration returned before deciding whether to start a new job.")
         elif status == "truncated":
             req = result.get("nextRequest")
             if isinstance(req, Mapping) and isinstance(req.get("tool"), str) and isinstance(req.get("arguments"), Mapping):
@@ -1138,19 +1142,12 @@ def normalize_agent_tool_result(
             route = search_error(diagnosis, surface)
         tool = _first_text(causal_views, ("tool", "toolName")) or tool_name
         guidance_sources = [*causal_views, result]
-        for view in causal_views:
-            rollback = view.get("unitySceneRollback")
-            if isinstance(rollback, Mapping):
-                guidance_sources.append(rollback)
+        guidance_sources.extend(v["unitySceneRollback"] for v in causal_views if isinstance(v.get("unitySceneRollback"), Mapping))
         if error:
             guidance_sources.append(error)
         result.update(failure_guidance(
-            guidance_sources,
-            what=f"{tool or 'Tool operation'}: {status}.",
-            why=diagnosis,
-            default_next=route,
-            surface=surface,
-            declared=receipt if receipt.get("schema") == TOOL_RESULT_SCHEMA else None,
+            guidance_sources, what=f"{tool or 'Tool operation'}: {status}.", why=diagnosis,
+            default_next=route, surface=surface, declared=receipt if receipt.get("schema") == TOOL_RESULT_SCHEMA else None,
         ))
     result.update(_success_receipt_fields(value, result, write=write))
 

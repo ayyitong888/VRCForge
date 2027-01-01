@@ -26,7 +26,7 @@ WRITE_STATUSES = (
     "rollback_failed",
 )
 WRITE_STATUS_SET = frozenset(WRITE_STATUSES)
-READ_STATUSES = ("ok", "empty", "truncated", "failed", "not_executed")
+READ_STATUSES = ("ok", "empty", "truncated", "cancelled", "failed", "not_executed")
 READ_STATUS_SET = frozenset(READ_STATUSES)
 DELETED_STATUS_FIELDS = frozenset(
     {
@@ -337,6 +337,13 @@ def classify_receipt_status(
     if not write:
         if any(confirmed_not_executed(item) for item in candidates):
             return "not_executed", False
+        if (not readback_failed and not verification_needs_action
+                and not any(item.get("isError") is True for item in candidates)
+                and (explicit_raw in {"cancelled", "canceled"} or any(
+                    _norm_token(item.get("status")) in {"cancelled", "canceled"}
+                    or _norm_token(item.get("readbackState")) in {"cancelled", "canceled"}
+                    or item.get("cancelled") is True for item in candidates))):
+            return "cancelled", False
         has_explicit_failure = any(
             item.get("ok") is False or item.get("success") is False or item.get("isError") is True
             for item in candidates

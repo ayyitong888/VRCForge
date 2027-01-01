@@ -141,14 +141,19 @@ def runtime_observation_status_raw(arguments):
             frame.update(next(published))
             if "additionalViews" in frame:
                 frame["additionalViews"] = [next(published) for _ in frame["additionalViews"]]
-    elif str(result.get("status") or "").casefold() in {"partial", "failed"}:
-        # A terminal Core failure/partial receipt is evidence of an incomplete
-        # observation, never a successful read-only status response.
+    elif (raw_status := str(result.get("status") or "").casefold()) in {"partial", "failed", "cancelled", "canceled"}:
+        # Terminal incomplete/cancelled observations never prove full coverage.
+        task_errors = [str(r.get("error") or "") for r in result.get("taskReceipts") or () if isinstance(r, dict) and r.get("error")]
+        errors = ([str(result["error"])] if result.get("error") else []) + task_errors
+        cancelled = raw_status in {"cancelled", "canceled"} or (bool(errors) and all(err == "cancelled_by_user" for err in errors))
         result["ok"] = False
         result["verified"] = False
         result.setdefault("mutationStarted", True)
-        result.setdefault("commitState", "partial" if result.get("status") == "partial" else "failed")
-        result.setdefault("readbackState", "failed")
+        result.setdefault("commitState", "partial" if raw_status == "partial" else ("cancelled" if cancelled else "failed"))
+        result.setdefault("readbackState", "cancelled" if cancelled else "failed")
+        if cancelled:
+            result.setdefault("cancelled", True)
+            result.setdefault("reason", "cancelled_by_user")
     for frame in result.get("frames", []):
         if isinstance(frame, dict):
             for image in (frame, *frame.get("additionalViews", [])):
