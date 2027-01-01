@@ -382,7 +382,7 @@ export function SkillPackageManagerPanel({
         <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
       </summary>
 
-      <div className="mt-5 grid gap-4">
+      <div className="mt-5 grid grid-cols-1 gap-4">
         <div className="grid gap-3">
           <div className="rounded-md border border-border/60 bg-background px-3 py-2 text-xs text-muted-foreground">
             <div>{i18n.t("package.unityProjectSelected")}: <span className="font-mono">{selectedUnityProjectPath || i18n.t("package.unityToolNeedsUnity")}</span></div>
@@ -556,7 +556,7 @@ export function SkillPackageManagerPanel({
         ) : null}
 
         <div className="divide-y divide-border/80 rounded-lg border border-border/80 bg-background/50 px-3.5">
-        <details className="group grid gap-3 py-2.5">
+        <details className="group grid grid-cols-1 gap-3 py-2.5">
           <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
             <span className="truncate">{i18n.t("package.governance")}</span>
             <Badge tone={safeModeEnabled ? "warn" : "muted"} className="h-6 shrink-0">

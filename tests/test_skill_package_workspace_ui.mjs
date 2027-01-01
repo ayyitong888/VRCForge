@@ -141,6 +141,24 @@ try {
   const [switchBox, exportBox] = await Promise.all([toggle.boundingBox(), prepare.boundingBox()]);
   assert.ok(switchBox.x + switchBox.width < exportBox.x || switchBox.y + switchBox.height < exportBox.y);
   assert.ok(await current.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  // A closed management section must not push the import controls out of the workspace.
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 760 });
+    for (const expanded of [false, true]) {
+      if (expanded) await governance.click();
+      assert.equal(await manager.getByText("fixture-fingerprint", { exact: true }).isVisible(), expanded);
+      const bounds = await manager.evaluate(panel => {
+        const frame = panel.getBoundingClientRect();
+        const outside = [...panel.querySelectorAll("button, input, [role=switch]")].filter(el => {
+          const box = el.getBoundingClientRect();
+          return el.checkVisibility() && (box.left < frame.left - 1 || box.right > frame.right + 1);
+        });
+        return { overflow: panel.scrollWidth > panel.clientWidth + 1, outside: outside.map(el => el.innerText || el.tagName) };
+      });
+      assert.deepEqual(bounds, { overflow: false, outside: [] }, "management at " + width + "px, expanded=" + expanded);
+    }
+    await governance.click();
+  }
   await page.setViewportSize({ width: 1100, height: 900 });
 
   const install = current.getByRole("button", { name: copy.installUnityTools });
