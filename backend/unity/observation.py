@@ -13,6 +13,7 @@ from backend.unity import editor as unity_editor, results as unity_results, shad
 from backend.unity.blendshape_repair import SCHEMA as BLENDSHAPE_REPAIR_SCHEMA
 from backend.workspace.connection import build_agent_connection_request
 from editor_state_completion import bound_editor_readback, fresh_play_mode_readback_arguments, verified_editor_receipt
+from editor_state_completion import connected_manager_receipt, interrupted_editor_readback
 from external_tool_result_contract import build_external_tool_error
 from prepared_shader_tuning_writes import canonical_storage_value as shader_storage_value
 from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
@@ -38,6 +39,8 @@ def world_observation_sync(params, command):
 
 def prepare_runtime_observation_request(arguments, _preview):
     from runtime_observation import core_artifact_root, prepare_request
+    if "waitForResult" in arguments:
+        raise ValueError("waitForResult requires native turn supervision. Poll the returned jobId on this interface.")
     request = prepare_request(arguments, core_artifact_root())
     prepared = {**arguments, **request}
     return prepared, {"ok": True, "request": request, "persistent": False}
@@ -67,6 +70,7 @@ def runtime_observation_start_sync(arguments):
                 "tool": "vrcforge_get_runtime_observation",
                 "arguments": {"projectPath": project_path, "jobId": result["jobId"],
                               "avatarPath": result["avatarPath"],
+                              **({"stateDetail": "inline"} if arguments.get("stateDetail") == "inline" else {}),
                               **({"executionTarget": arguments["executionTarget"]} if "executionTarget" in arguments else {})},
             }
     return result
@@ -159,6 +163,8 @@ def runtime_observation_finalize(arguments, _baseline, result):
         return result
     deadline = time.monotonic() + float(arguments["durationSeconds"]) + 10
     while time.monotonic() <= deadline:
+        if stopped := interrupted_editor_readback(result, {}):
+            return stopped
         status = runtime_observation_status_raw(arguments)
         if status.get("status") != "pending":
             completed = validate_result(status, arguments)
@@ -275,8 +281,11 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
     if not isinstance(requested, bool):
         raise ValueError("isPlaying must be boolean for independent readback.")
     deadline = time.monotonic() + GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS
+    expected = initial.get("before") if initial.get("playModePreserved") else requested
     last_status = {}
     while time.monotonic() <= deadline:
+        if stopped := interrupted_editor_readback(initial, last_status):
+            return stopped
         try:
             readback_arguments = fresh_play_mode_readback_arguments(arguments, unity_editor.list_execution_targets_sync)
             with bound_editor_readback(readback_arguments) as identity_verification:
@@ -284,8 +293,10 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
                 last_status = unity_shaders.capture_scene_view_status_direct(settings, require_play_mode=False)
         except UnityMcpError:
             last_status = {}
-        if last_status.get("ok") is not False and last_status.get("isPlayMode") is requested:
+        if last_status.get("ok") is not False and last_status.get("isPlayMode") is expected:
             facts = {"isPlayMode": last_status["isPlayMode"], "requested": requested}
+            if initial.get("playModePreserved"):
+                facts.update(playModePreserved=True, pausedAtRequest=initial.get("isPaused"))
             # Play and Edit may have different active scenes. Preserve both
             # observations without attributing an edit to the transition.
             if isinstance(initial.get("sceneDirtyBefore"), bool):
@@ -376,7 +387,8 @@ def set_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
             invoke_unity_mcp(
                 settings,
                 "vrc_set_play_mode",
-                {"isPlaying": requested},
+                {"isPlaying": requested, **({"playModeTransitionId": params["playModeTransitionId"]}
+                                         if "playModeTransitionId" in params else {})},
                 preserve_tool_error=True,
             )
         ),
@@ -512,6 +524,8 @@ def gesture_manager_enter_play_mode_finalize(
     last_status: dict[str, Any] = {}
     last_exception: UnityMcpError | None = None
     while time.monotonic() <= deadline:
+        if stopped := interrupted_editor_readback(initial, last_status):
+            return stopped
         try:
             # Entering Play Mode can domain-reload Unity and replace only the
             # Core instance identity.  Refresh the project-scoped target before
@@ -549,30 +563,9 @@ def gesture_manager_enter_play_mode_finalize(
                     raw_result=last_status,
                 ))
 
-            managers = last_status.get("managers")
-            managers = managers if isinstance(managers, list) else []
-            connected = [
-                item for item in managers
-                if isinstance(item, dict)
-                and item.get("moduleConnected") is True
-                and (
-                    not avatar_path
-                    or str(item.get("avatarPath") or "").strip("/") == avatar_path
-                )
-            ]
-            if last_status.get("ok") is not False and last_status.get("isPlayMode") is True and len(connected) == 1:
-                manager = connected[0]
-                return verified_editor_receipt({
-                    "ok": True,
-                    "isPlayMode": True,
-                    "packageDetected": bool(last_status.get("packageDetected")),
-                    "packageVersion": str(last_status.get("packageVersion") or ""),
-                    "managerCount": 1,
-                    "managerPath": str(manager.get("managerPath") or ""),
-                    "avatarPath": str(manager.get("avatarPath") or ""),
-                    "moduleConnected": True,
-                    "moduleType": str(manager.get("moduleType") or ""),
-                }, initial, identity_verification)
+            receipt = connected_manager_receipt(initial, last_status, avatar_path, identity_verification)
+            if receipt:
+                return receipt
 
         time.sleep(GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS)
 

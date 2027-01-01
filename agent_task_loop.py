@@ -1116,6 +1116,8 @@ def approval_task_context(
         )
     if checkpoint_skip_authority is not None:
         context["checkpointSkipAuthority"] = checkpoint_skip_authority
+    if seed.get("_waitForResult") is True:
+        context["_waitForResult"] = True
     if seed.get("_progressDelta"):
         context["_progressDelta"] = dict(seed["_progressDelta"])
     if isinstance(seed.get("_outputTruncation"), Mapping):
@@ -1269,7 +1271,8 @@ def prepare_approval_task_continuation(
     elif rejected:
         completion = rejected_approval_completion(context)
     else:
-        if _status(execution.get("status")) not in {
+        awaiting_result = context.get("_waitForResult") is True and _status(execution.get("status")) == "pending"
+        if not awaiting_result and _status(execution.get("status")) not in {
             "applied", "done", "failed", "needs_user_action", "partial", "unknown",
             "not_executed", "denied", "rolled_back", "rollback_failed",
         }:
@@ -1332,6 +1335,8 @@ def prepare_approval_task_continuation(
     ):
         # Preserve the failed write facts and let the owner planner decide
         # whether to diagnose or choose another action. This does not retry it.
+        terminal_plan = None
+    elif action_status == "running" and context.get("_waitForResult") is True:
         terminal_plan = None
     elif action_status != "completed":
         summary = _bounded_text(outcome.get("summary"), 600) or "The approved task needs user action."

@@ -26,6 +26,7 @@ from backend.agent import (
     turn_steering,
     visual_review,
     write_receipts,
+    write_observation,
 )
 from backend.agent.action_policy import (
     TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason,
@@ -152,7 +153,8 @@ class _TurnObservations:
             if failure := batch_write_failure(continuation_context["_batchWrites"], approved_result):
                 continuation_context["_batchFailure"] = failure
         resumed_write_id = ""
-        if (continuation_completion.get("status") == "completed"
+        if ((continuation_completion.get("status") == "completed"
+             or continuation_context.get("_waitForResult") and continuation_completion.get("status") == "running")
                 and continuation_context.get("kind") == "write"
                 and isinstance(approved_result, dict)):
             action_id = str(continuation_context.get("requestedActionId") or "")
@@ -558,36 +560,6 @@ def run_turn_body(
                 self.questions, continuation.get("pendingQuestionAnswerIds", ()),
                 session_id=session_id, project_root=project_root, task_id=task_loop.task_id,
             )
-    try:
-        native_turn = timed_preparation(turn_id, "native_restore", NativeRuntimeTurn,
-            self._runtime_session_state,
-            lambda step, **options: self.runtime_planner.projection.observe_result(step, **options),
-            session_id, turn_id,
-            native_binding, message, loop_state, continuation_context,
-            continuation_completion, continuation_observation,
-            initial_history=history, client_turn_id=client_turn_id,
-            replaces_client_turn_id=replacement,
-            source_text=(user_source["message"] if authenticated_app_input and isinstance(user_source.get("message"), str)
-                         else str(params.get("message") or "")),
-            attachments=attachments,
-            question_reference=question_reference, question_answer=native_question_answer,
-            prior_native_answer_inputs=prior_native_answer_inputs,
-            input_source=input_source,
-            project_context_active=project_context_active,
-            late_approval_id=str(continuation.get("approvalId") or "") if approval_continuation else "",
-            restore_frozen_native=restore_frozen_native,
-            subagent_batch=([*batch_continuations, continuation] if "_subAgentBatch" in continuation else None),
-        )
-    except ValueError as exc:
-        raise AgentGatewayError(str(exc), status_code=409) from exc
-
-    prior_question_answers = (
-        [row for row in self.questions.prior_answer_context(
-            session_id=session_id, project_root=project_root,
-            current_question_id=str(continuation.get("questionId") or ""),
-        ) if not any(item["id"] == row["questionId"] for item in prior_native_answer_inputs)]
-        if continuation.get("source") == "question_answered" else []
-    )
 
     def read_continuation_allowed(tool_name: str) -> bool:
         tool = self.tool_for_name(tool_name)
@@ -620,6 +592,73 @@ def run_turn_body(
             delay, cancel_requested=self._runtime_session_state.cancel_requested,
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         )
+
+    timeline: list[dict[str, Any]] = []
+    timed_preparation(turn_id, "tool_binding", self._runtime_session_state.bind_live_tool_steps,
+                      session_id, client_turn_id, turn_id, steps)
+    timeline_clock_start = time.perf_counter()
+    params["_runtimeFailureProgress"] = {"steps": steps, "timeline": timeline, "contextUsage": context_usage}
+
+    stop = runtime_stop.RuntimeLoopStop(self._runtime_session_state, {
+        "session_id": session_id, "turn_id": turn_id, "client_turn_id": client_turn_id,
+    }, continuation.get("_parentStopReason"), steps, loop_state)
+    append_timeline_event = timeline_publisher(visible=not is_child,
+        state=self._runtime_session_state, runs=self._runtime_run_ledger, publish=self._runtime_timeline_changed,
+        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, task_loop=task_loop,
+        params=params, project_root=project_root, identity=identity, timeline=timeline,
+        timeline_clock_start=timeline_clock_start, cancellation_reason=lambda: stop.reason,
+    )
+
+    turn_progress = TurnProgress(
+        state=self._runtime_session_state, notify=self._runtime_status_changed,
+        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+        timeline=timeline, append_event=append_timeline_event, context_usage=context_usage,
+    )
+
+    pages = TurnResultPages(session_id, turn_id, project_root)
+    tool_calls_used = task_loop.tool_calls_used if continuation_context else 0
+    timed_out_owned_polls: set[str] = set()
+    collect_results = partial(
+        write_observation.collect_write_results, resolve=owned_poll_route, wait=wait_for_retry,
+        timeout=REPEATED_JOB_POLL_WINDOW_SECONDS, skills=self._runtime_skill_executor, agent_name=agent_name,
+        progress=turn_progress, task_loop=task_loop, steps=steps, loop_state=loop_state, pages=pages,
+        planner=self.runtime_planner, native_binding=native_binding, poll=agent_tool_wait.await_tool_observation,
+        record_timeout=lambda tool, args: timed_out_owned_polls.add(canonical_action_id("skill", tool, args)),
+    )
+    if resumed_write_id and continuation_context.get("_waitForResult") and not stop.take():
+        tool_calls_used += collect_results(self.write_handler(continuation_context["tool"]), approved_result, resumed_write_id)
+
+    try:
+        native_turn = timed_preparation(turn_id, "native_restore", NativeRuntimeTurn,
+            self._runtime_session_state,
+            lambda step, **options: self.runtime_planner.projection.observe_result(step, **options),
+            session_id, turn_id,
+            native_binding, message, loop_state, continuation_context,
+            continuation_completion, continuation_observation,
+            initial_history=history, client_turn_id=client_turn_id,
+            replaces_client_turn_id=replacement,
+            source_text=(user_source["message"] if authenticated_app_input and isinstance(user_source.get("message"), str)
+                         else str(params.get("message") or "")),
+            attachments=attachments,
+            question_reference=question_reference, question_answer=native_question_answer,
+            prior_native_answer_inputs=prior_native_answer_inputs,
+            input_source=input_source,
+            project_context_active=project_context_active,
+            late_approval_id=str(continuation.get("approvalId") or "") if approval_continuation else "",
+            restore_frozen_native=restore_frozen_native,
+            subagent_batch=([*batch_continuations, continuation] if "_subAgentBatch" in continuation else None),
+        )
+    except ValueError as exc:
+        raise AgentGatewayError(str(exc), status_code=409) from exc
+
+    params["_runtimeFailureProgress"]["_nativeTurn"] = native_turn
+    prior_question_answers = (
+        [row for row in self.questions.prior_answer_context(
+            session_id=session_id, project_root=project_root,
+            current_question_id=str(continuation.get("questionId") or ""),
+        ) if not any(item["id"] == row["questionId"] for item in prior_native_answer_inputs)]
+        if continuation.get("source") == "question_answered" else []
+    )
 
     has_history = bool(replacement or history or native_turn.has_prior_context or prior_task or pending_task or visual_feedback)
     separate_followup = separate_input and has_history
@@ -717,28 +756,6 @@ def run_turn_body(
     observations.retain_context(self.runtime_planner.projection, observe, task_loop, project_context_active)
     from chat_display_projection import public_tool_input
 
-    timeline: list[dict[str, Any]] = []
-    timed_preparation(turn_id, "tool_binding", self._runtime_session_state.bind_live_tool_steps,
-                      session_id, client_turn_id, turn_id, steps)
-    timeline_clock_start = time.perf_counter()
-    params["_runtimeFailureProgress"] = {"steps": steps, "timeline": timeline, "contextUsage": context_usage, "_nativeTurn": native_turn}
-
-    stop = runtime_stop.RuntimeLoopStop(self._runtime_session_state, {
-        "session_id": session_id, "turn_id": turn_id, "client_turn_id": client_turn_id,
-    }, continuation.get("_parentStopReason"), steps, loop_state)
-    append_timeline_event = timeline_publisher(visible=not is_child,
-        state=self._runtime_session_state, runs=self._runtime_run_ledger, publish=self._runtime_timeline_changed,
-        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, task_loop=task_loop,
-        params=params, project_root=project_root, identity=identity, timeline=timeline,
-        timeline_clock_start=timeline_clock_start, cancellation_reason=lambda: stop.reason,
-    )
-
-    turn_progress = TurnProgress(
-        state=self._runtime_session_state, notify=self._runtime_status_changed,
-        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-        timeline=timeline, append_event=append_timeline_event, context_usage=context_usage,
-    )
-
     def emit_context_compaction(status: str) -> None:
         # Legacy candidate history is still discardable until this loop accepts it.
         if status != "started" and not native_binding and (
@@ -804,7 +821,6 @@ def run_turn_body(
         return None
 
     poll_times: dict[tuple[str, str], tuple[float, float]] = {}
-    timed_out_owned_polls: set[str] = set()
     recoverable_failure_refeeds = 0
     shell_payload: dict[str, Any] | None = None
     skill_payload: dict[str, Any] | None = None
@@ -939,7 +955,6 @@ def run_turn_body(
                 "status": "received", "result": {"count": len(items)},
             })
 
-    tool_calls_used = task_loop.tool_calls_used if continuation_context else 0
     read_only = child_read_only or task_loop.plan_mode
     runtime_exposure_layer = EXPOSURE_LAYER_PLANNING if read_only or orchestrator else task_loop.exposure_layer
     params["planMode"] = task_loop.plan_mode
@@ -1057,6 +1072,8 @@ def run_turn_body(
             provider_request_count=prior_provider_request_count + int(context_usage.get("requestCount") or 0),
             provider_usage=task_seed_provider_usage(), continue_after_approval=bool(plan.get("continueLoop")),
         )
+        if wait_for_result:
+            seed["_waitForResult"] = True
         if progress_delta:
             seed["_progressDelta"] = progress_delta
         return seed
@@ -1077,7 +1094,6 @@ def run_turn_body(
                     and self.runtime_planner.catalog_view.allows("vrcforge_shell_process")
                     and not task_loop.skill_policy_block_reason(definition))
 
-    pages = TurnResultPages(session_id, turn_id, project_root)
     read_batch = prepare_read_batch(
         timeline_clock_start=timeline_clock_start,
         tool_results=self.tool_results,
@@ -1719,6 +1735,7 @@ def run_turn_body(
                 self.progress, native_turn, session_id, project_root, action_kind, planned_definition,
                 tool=planned_tool, arguments=planned_arguments, full_permission=full_permission,
             )
+            wait_for_result = False
             play_token = ""
             if not step_payload and action_kind == "write" and play_rounds.entering(planned_tool, execution_arguments):
                 play_token = f"{turn_id}:{tool_calls_used}"
@@ -1757,6 +1774,9 @@ def run_turn_body(
                 action_arguments, argument_checkpoint_choice = turn_dispatch.bind_write_arguments(
                     step_tool, execution_arguments, general_write_roots,
                 )
+                writer = self.write_handler(step_tool)
+                if writer and writer.await_observation:
+                    wait_for_result = action_arguments.pop("waitForResult", False) is True
                 if step_tool == "vrcforge_shell_process":
                     # Use the same trusted runtime owner that launched the shell.
                     # The process service still enforces its input and ownership rules.
@@ -2113,6 +2133,8 @@ def run_turn_body(
             elif not step_failure_class:
                 repeated_failure_guard.record_success()
 
+            if wait_for_result and not step_waits_for_approval and not stop.take():
+                tool_calls_used += collect_results(writer, step_payload.get("result"), task_action["actionId"])
             # The tool receipt and its completion obligations are recorded.
             if stop.take():
                 window.discard_for_cancel()

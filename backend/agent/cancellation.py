@@ -389,18 +389,15 @@ class TurnCancellation:
         if interrupted is not None:
             continuation = ensure_dict(interrupted.get("continuationEvent"))
             project_root = continuation.get("projectRoot")
-            write_stop_requested = bool(
-                project_root and interrupted.get("unityWriteMayHaveExecuted") and stop_build_test(
-                    project_root, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-                )
-            )
+            unity_stop = (stop_build_test(project_root, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id)
+                          if project_root and interrupted.get("unityWriteMayHaveExecuted") else {"unityStopRequested": False})
             cleanup = defer_cleanup or (lambda work, **kwargs: work(**kwargs))
             receipt = cleanup(self._cancel_runtime_owned_work, session_id=session_id, turn_id=turn_id,
                               client_turn_id=client_turn_id, reason=reason, stop_event=interrupted)
             return {**(receipt if defer_cleanup is None else {}),
                     "ok": True, "status": "interrupted", "dispatchStopped": True,
                     "unityWriteMayHaveExecuted": interrupted.get("unityWriteMayHaveExecuted"),
-                    "unityStopRequested": write_stop_requested,
+                    **unity_stop,
                     "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
                     "continuationEvent": continuation}
         # Before admission the client identity reserves only its own stop.
@@ -457,6 +454,7 @@ class TurnCancellation:
                     owner["sessionId"], owner["turnId"], owner["clientTurnId"],
                 )
         runtime_scope_known = session_wide or bool(resolved_session_id and resolved_turn_id and resolved_client_turn_id)
+        unity_stop = {}
         if (stop_event and stop_event.get("event") == "runtime_turn_cancel_requested"
                 and stop_event.get("unityWriteMayHaveExecuted") and all((session_id, turn_id, client_turn_id))):
             # Stop was acknowledged before this deferred cleanup. The Core checks the active job owner.
@@ -465,7 +463,8 @@ class TurnCancellation:
                 predicate=lambda row: row.get("event") == "runtime_turn_started" and row.get("turnId") == turn_id,
             )
             if starts and starts[0].get("projectRoot"):
-                stop_build_test(starts[0]["projectRoot"], session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id)
+                unity_stop = stop_build_test(starts[0]["projectRoot"], session_id=session_id,
+                                             turn_id=turn_id, client_turn_id=client_turn_id)
         if runtime_scope_known:
             for continuation in self._runtime_run_ledger.shell_continuation_states(limit=0):
                 if continuation.get("shellContinuationState") != "pending":
@@ -546,12 +545,13 @@ class TurnCancellation:
         event.update({key: value for key, value in subagent_cancel_result.items() if value})
         if subagent_cancel_result["cancelledSubAgentTaskIds"] and not subagent_cancel_result["subAgentCancelPartialFailure"]:
             event.setdefault("dispatchStopped", True)
-        if stop_event is None or any(key.endswith("Ids") or key.startswith("subAgent") for key in event):
+        event.update(unity_stop)
+        if stop_event is None or unity_stop or any(key.endswith("Ids") or key.startswith("subAgent") for key in event):
             self._runtime_run_ledger.append(event)
         return {
             "ok": True,
             "status": "cancel_requested",
-            "event": event,
+            "event": event, **unity_stop,
             **{key: event[key] for key in ("dispatchStopped", "unityWriteMayHaveExecuted") if key in event},
             "cancelledDesktopActionIds": cancelled_desktop_action_ids,
             "cancelledShellSessionIds": cancelled_shell_session_ids,

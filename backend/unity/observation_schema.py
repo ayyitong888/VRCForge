@@ -19,7 +19,7 @@ _OBSERVATION_VIEW = {
 }
 
 OBSERVATION_SCHEMA = {
-    "x-vrcforge-directory": "Bound GM Play: stateBatch:{states:[{parameterName,value}]} captures full/upper/lower HD, restores parameters. Poll unity_get_runtime_observation.",
+    "x-vrcforge-directory": "Bound GM Play: stateBatch:{states:[{parameterName,value}]} captures full/upper/lower HD, restores parameters. Use waitForResult if available or poll unity_get_runtime_observation.",
     "type": "object", "properties": {
         "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."},
         "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1, "description": "Exact Avatar path without leading or trailing whitespace."},

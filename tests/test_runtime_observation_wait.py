@@ -1,0 +1,231 @@
+import json
+
+import pytest
+import agent_tool_wait
+
+from backend.agent import retry
+from backend.agent.planner import RuntimePlannerService
+from tests.test_dashboard_server import _TestRuntimePlannerDesktop
+from backend.host.gateway import AgentGateway
+from backend.host import composition
+from tests.test_native_approval_success import _project
+from tests.test_native_permission_modes import _set_mode
+from tests.test_native_runtime_gateway import call, run, NativeModel, NativeTurn
+from tests.test_native_call_batch import batch, batch_result
+from tests.test_runtime_observation_task_lifecycle import receipt
+
+START = "vrcforge_start_runtime_observation"
+READ = "vrcforge_get_runtime_observation"
+
+
+def target(project, job, page=0):
+    return {"tool": READ, "arguments": {"projectPath": str(project), "avatarPath": "Avatar", "jobId": job,
+        **({"detailPage": page, "stateDetail": "inline"} if page else {})}}
+
+
+@pytest.mark.parametrize("mode,batched", [("roslyn_full_auto", False), ("approval", False),
+                                            ("roslyn_full_auto", True), ("approval", True)])
+def test_native_wait_submits_once_releases_lock_and_returns_all_jobs_before_next_model_request(tmp_path, monkeypatch, mode, batched):
+    project = _project(tmp_path)
+    args = {"projectPath": str(project), "avatarPath": "Avatar", "waitForResult": True}
+    args["stateBatch"] = {"states": [{"parameterName": "Selector", "value": i} for i in range(4)]}
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    proposal = (batch({"id": "observe", "tool": START, "arguments": args},
+                      {"id": "after", "tool": "vrcforge_read_text_file", "arguments": {"path": "summary"}},
+                      call_id="observe") if batched else call("observe", START, args))
+    model = NativeModel([proposal, {"role": "assistant", "content": "Reviewed both tasks."}])
+    _set_mode(gateway, mode)
+    log = []
+    jobs = ["a"*32, "b"*32]
+    tasks = [{"jobId": job, "taskIndex": i} for i, job in enumerate(jobs)]
+    identity = {"observationRunId": jobs[0], "taskReceipts": tasks, "taskCount": len(tasks)}
+    owner = gateway.approval_transactions
+
+    def start(actual):
+        assert "waitForResult" not in actual
+        log.append("start")
+        return receipt(**identity, nextAction=target(project, jobs[0]))
+
+    def read(actual):
+        assert not any(lock.locked() for lock in owner._project_write_locks.values())
+        job, page = actual["jobId"], actual.get("detailPage", 0)
+        log.append((job, page))
+        if len(log) == 2:
+            return receipt(**identity)
+        result = receipt("completed", **identity, jobId=job, taskIndex=jobs.index(job), runStatus="completed",
+                         readback={"jobId": job}, coverageComplete=True)
+        if job == jobs[0]:
+            result.update(nextTaskRequest=target(project, jobs[1]), coverageScope="current_task_only")
+            if not page:
+                result.update(nextRequest=target(project, job, 1), hasMore=True, truncated=True)
+        return result
+
+    owner.register_write_handler(START, "Start observation.", "medium", start, pre_write_checkpoint_required=False,
+        manual_approval_resolver=lambda *_: "Confirm observation." if mode == "approval" else "",
+        batch_independent=True, await_observation=composition.AGENT_GATEWAY._write_handlers[START].await_observation)
+    gateway.register_tool("vrcforge_read_text_file", "Read summary.", "read/debug",
+                          lambda _: log.append("after") or {"text": "done"}, write=False)
+    gateway.register_tool(READ, "Read observation.", "runtime/observation", read, polling=True, write=False)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=composition.create_runtime_planner_catalog(), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=model, turn=NativeTurn(),
+    ))
+    monkeypatch.setattr(retry, "wait_for_provider_retry", lambda *_args, **_kwargs: True)
+    result = run(gateway, project, message="Observe and return the results.")
+    if mode == "approval":
+        assert not log and len(model.requests) == 1
+        pending = gateway._approvals[result["approval_id"]]
+        owner.approve(pending["id"])
+        applied = owner.apply_approved({"approval_id": pending["id"]})
+        assert log == ["start"]
+        result = gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    assert log == ["start", (jobs[0], 0), (jobs[0], 0), (jobs[1], 0), (jobs[0], 1)] + (["after"] if batched else []), str(result.get("steps"))[-900:]
+    assert len(model.requests) == 2
+    wire, = [json.loads(m["content"]) for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "observe"]
+    assert all(job in json.dumps(wire) for job in jobs)
+    rows = [s for s in result["steps"] if s["tool"] == READ]
+    assert len({s["actionId"] for s in rows}) == 3
+    assert rows[-1]["waitStatus"] == "completed"
+    assert all(s.get("resultRead") for s in rows)
+    assert len(wire["observations"]) == 4 + int(batched)
+    if batched:
+        assert wire["batch"]["committedStepIds"] == ["observe"]
+        assert wire["observations"][-1]["stepId"] == "after"
+        assert all(row.get("waitForActionId") for row in wire["observations"][1:4])
+
+
+@pytest.mark.parametrize("patch,expected", [
+    ({"coreIdentity": "other"}, "unavailable"),
+    ({"avatarPath": "Other"}, "unavailable"),
+    ({"jobId": "b"*32}, "unavailable"),
+    ({"readback": {"jobId": "b"*32}}, "incomplete"),
+    ({"coverageComplete": False}, "incomplete"),
+    ({"taskCount": 2, "coverageScope": "current_task_only"}, "incomplete"),
+    ({"truncated": True}, "incomplete"),
+    ({"hasMore": True, "nextRequest": target("Project", "a"*32, 3)}, "incomplete"),
+    ({"hasMore": True, "nextRequest": target("Other", "a"*32, 1)}, "incomplete"),
+    ({"ok": False, "status": "interrupted"}, "failed"),
+])
+def test_unrelated_missing_partial_or_interrupted_receipt_never_finishes_wait(patch, expected):
+    from backend.unity.observation_wait import await_results
+
+    route = target("Project", "a"*32)
+    calls = []
+    payload = {"result": {**receipt("completed"), **patch}}
+    row, = await_results(receipt(nextAction=route), lambda r: calls.append(r) or payload, lambda _: True, timeout=10, poll=agent_tool_wait.await_tool_observation)
+    assert calls == [route]
+    assert row[-1] == expected
+    if expected == "unavailable":
+        assert row[1]["result"]["jobId"] == "a"*32 and not row[1]["result"]["ok"]
+
+
+@pytest.mark.parametrize("stop", ["cancelled", "pending", "needs_user_action"])
+def test_wait_preserves_last_observation_on_stop_budget_or_user_input(stop):
+    from backend.unity import observation_wait
+
+    route = target("Project", "a"*32)
+    payload = {"result": receipt(), "outcome": {"status": "needs_user_action" if stop == "needs_user_action" else "pending"}}
+    seen = []
+    clock = iter([0., 0., 2.])
+    from functools import partial
+    poll = partial(agent_tool_wait.await_tool_observation, clock=lambda: next(clock))
+    row, = observation_wait.await_results(receipt(nextAction=route), lambda r: seen.append(r) or payload,
+                                          lambda delay: not delay or stop != "cancelled", timeout=1, poll=poll)
+    assert row == (route, payload, stop)
+    assert seen == [route] and payload["result"]["status"] == "pending"
+
+
+@pytest.mark.parametrize("first_pending", [False, True])
+def test_batch_reads_only_the_two_requested_jobs(tmp_path, monkeypatch, first_pending):
+    project = _project(tmp_path)
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    jobs = ["a"*32, "b"*32]
+    calls = []
+
+    def read(args):
+        job = args["jobId"]
+        calls.append(job)
+        if first_pending and job == jobs[0]:
+            return receipt(jobId=job)
+        return receipt("completed", jobId=job, readback={"jobId": job})
+
+    gateway.register_tool(READ, "Read job.", "runtime/observation", read, polling=True, write=False)
+    _set_mode(gateway, "roslyn_full_auto")
+    model = NativeModel([batch(*(target(project, job) for job in jobs)), {"role": "assistant", "content": "Read jobs."}])
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=composition.create_runtime_planner_catalog(), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=model, turn=NativeTurn(),
+    ))
+    response = run(gateway, project, message="Read both jobs.", maxAgenticTurns=2)
+    wire = batch_result(model)
+    assert calls == jobs, str(wire)[:900]
+    assert len(wire["observations"]) == 2 and not wire["batch"]["notExecuted"]
+    assert all(job in json.dumps(row) for job, row in zip(jobs, wire["observations"]))
+    if first_pending:
+        assert response["steps"][0]["result"]["status"] == "pending"
+        assert "pending" in str(wire["observations"][0]), str(wire["observations"][0])[:1200]
+
+
+def test_external_request_does_not_silently_ignore_native_wait():
+    from backend.unity.observation import prepare_runtime_observation_request
+    with pytest.raises(ValueError, match="native turn"):
+        prepare_runtime_observation_request({"waitForResult": True}, None)
+
+
+@pytest.mark.parametrize("missing_page", [False, True])
+def test_planned_cleanup_uses_original_entry_and_waits_for_complete_evidence(tmp_path, monkeypatch, missing_page):
+    from editor_state_completion import verified_editor_receipt
+
+    project = _project(tmp_path)
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    owner = gateway.approval_transactions
+    _set_mode(gateway, "roslyn_full_auto")
+    log = []
+    args = {"projectPath": str(project), "avatarPath": "Avatar"}
+    entry = "vrcforge_gesture_manager_enter_play_mode"
+    exit_play = "vrcforge_set_play_mode"
+    proposal = batch({"id": "entry", "tool": entry, "arguments": args},
+                     {"id": "sample", "tool": START, "arguments": {**args, "waitForResult": True,
+                       "stateBatch": {"states": [{"parameterName": "Selector", "value": 1}]}}},
+                     {"id": "exit", "tool": exit_play, "arguments": {"projectPath": str(project),
+                       "isPlaying": False, "playModeTransitionId": {"$from": "entry", "pointer": "/playModeTransitionId"}}})
+    model = NativeModel([proposal, {"role": "assistant", "content": "Read the available evidence."}])
+
+    def enter(_):
+        log.append("enter")
+        return verified_editor_receipt({"isPlayMode": True, "moduleConnected": True, "avatarPath": "Avatar",
+                                        "playModeTransitionId": "this-entry"}, {})
+
+    def leave(actual):
+        log.append((actual["isPlaying"], actual["playModeTransitionId"]))
+        return verified_editor_receipt({"isPlayMode": False}, {})
+
+    def start(_):
+        log.append("start")
+        return receipt(nextAction=target(project, "a"*32))
+
+    def read(_):
+        log.append("read")
+        return receipt("completed", hasMore=missing_page, truncated=missing_page)
+
+    for tool, handler in ((entry, enter), (START, start), (exit_play, leave)):
+        registered = composition.AGENT_GATEWAY._write_handlers[tool]
+        owner.register_write_handler(tool, registered.description, registered.risk_level, handler,
+            pre_write_checkpoint_required=registered.pre_write_checkpoint_required,
+            batch_independent=registered.batch_independent, await_observation=registered.await_observation)
+    gateway.register_tool(READ, "Read observation.", "runtime/observation", read, polling=True, write=False)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=composition.create_runtime_planner_catalog(), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=model, turn=NativeTurn(),
+    ))
+    run(gateway, project, message="Enter, observe and clean up only this Play session.", maxAgenticTurns=2)
+    wire = batch_result(model)
+    assert log == ["enter", "start", "read"] + ([] if missing_page else [(False, "this-entry")]), str(wire)[-1100:]
+    assert len(model.requests) == 2
+    if missing_page:
+        assert wire["batch"]["stopped"] == "incomplete" and wire["batch"]["notExecuted"] == ["exit"]
+    else:
+        assert wire["batch"]["committedStepIds"] == ["entry", "sample", "exit"]

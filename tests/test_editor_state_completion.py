@@ -201,3 +201,37 @@ def test_play_exit_reports_active_scene_dirty_from_fresh_readback(monkeypatch):
         {"projectPath": "D:/Project", "isPlaying": False}, {}, {"ok": True, "sceneDirty": False})
     assert result["sceneDirty"] is True
     assert result["readback"]["sceneDirty"] is True
+
+
+
+def test_play_cleanup_receipt_keeps_only_the_confirmed_transition(monkeypatch):
+    status = {"ok": True, "isPlayMode": True, "playModeTransition": {"id": "prior-entry"},
+              "managers": [{"avatarPath": "Avatar", "moduleConnected": True, "managerPath": "Manager"}]}
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", lambda _: status)
+    args = {"projectPath": "D:/Project", "avatarPath": "Avatar"}
+    initial = {"managerPath": "Manager", "entryState": "already_playing",
+               "projectPlayCallbacksMayPersistAssets": True, "assetRollbackClaimed": False}
+    receipt = observation.gesture_manager_enter_play_mode_finalize(args, {}, initial)
+    assert receipt["playModeTransitionId"] == "" and receipt["entryState"] == "already_playing"
+    assert receipt["projectPlayCallbacksMayPersistAssets"] and not receipt["assetRollbackClaimed"]
+    initial = {"managerPath": "Manager", "playModeTransitionId": "new-entry"}
+    monkeypatch.setattr(observation.time, "sleep", lambda _: status.update(playModeTransition={"id": "new-entry"}))
+    receipt = observation.gesture_manager_enter_play_mode_finalize(args, {}, initial)
+    assert receipt["playModeTransitionId"] == "new-entry"
+    assert status["playModeTransition"]["id"] == "new-entry"
+
+
+def test_conditional_exit_verifies_preserved_play_without_resuming_pause(monkeypatch):
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *_: None)
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *a, **k: {"isPlayMode": True})
+    receipt = observation.set_play_mode_finalize({"isPlaying": False, "playModeTransitionId": ""}, {},
+        {"before": True, "playModePreserved": True, "mutationStarted": False, "isPaused": True})
+    assert receipt["playModePreserved"] and receipt["isPlayMode"] and receipt["pausedAtRequest"]
+    assert receipt["commitState"] == "no_change" and receipt["requested"] is False
+
+
+def test_stop_during_play_reload_preserves_scheduled_entry(monkeypatch):
+    monkeypatch.setattr("editor_state_completion.runtime_stop_requested", lambda: True)
+    initial = {"enterPlayModePending": True, "playModeTransitionId": "pending"}
+    receipt = observation.gesture_manager_enter_play_mode_finalize({"avatarPath": "Avatar"}, {}, initial)
+    assert receipt["waitStatus"] == "cancelled" and receipt["enterPlayModePending"] and not receipt["verified"]

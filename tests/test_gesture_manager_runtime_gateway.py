@@ -237,6 +237,8 @@ def test_gesture_manager_enter_play_mode_finalizer_returns_only_connection_ident
     expected = {
         "ok": True,
         "isPlayMode": True,
+        "entryState": "unconfirmed",
+        "playModeTransitionId": "",
         "packageDetected": True,
         "packageVersion": "3.9.9",
         "managerCount": 1,

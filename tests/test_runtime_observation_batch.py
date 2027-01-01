@@ -99,8 +99,9 @@ def test_batch_publication_reads_each_png_once_and_rejects_missing_or_changed_vi
         observation.validate_result(receipt, request)
 
 
-def test_active_turn_stop_uses_the_owning_project_after_acknowledgement(tmp_path, monkeypatch):
-    from backend.agent import cancellation
+@pytest.mark.parametrize("acknowledged", [True, False])
+def test_active_turn_stop_uses_the_owning_project_after_acknowledgement(tmp_path, monkeypatch, acknowledged):
+    from backend.unity import build
     from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
@@ -110,9 +111,14 @@ def test_active_turn_stop_uses_the_owning_project_after_acknowledgement(tmp_path
                                      sessionId="session", turnId="turn", clientTurnId="client"))
     assert gateway.runtime_sessions.admit_core_dispatch(**owner, write=True, settlement_read=False)
     calls, cleanup = [], []
-    monkeypatch.setattr(cancellation, "stop_build_test", lambda root, **ids: calls.append((root, ids)))
+    from types import SimpleNamespace
+    monkeypatch.setattr(build, "UnityMcpCoreClient", lambda root, **_: SimpleNamespace(
+        stop_build_test=lambda **ids: calls.append((root, ids)) or acknowledged))
     result = gateway.turns.cancellation.try_signal_owned_stop(owner, defer_cleanup=lambda fn, event: cleanup.append((fn, event)))
     assert result["dispatchStopped"] and not calls
     [(fn, event)] = cleanup
     fn(event)
     assert calls == [(str(tmp_path), owner)]
+    event, = gateway.runtime_runs.read_events(session_id="session", limit=1, contains="unityStopAcknowledged")
+    assert event["unityStopRequested"] and event["unityStopAcknowledged"] is acknowledged
+    assert "restoration" not in event
