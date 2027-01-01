@@ -18,6 +18,7 @@ from backend.external.config import AgentGatewayConfig, ExternalConfigStore, ros
 from backend.tools import catalog as tool_catalog
 from backend.tools.catalog import ToolCatalog
 from backend.tools.schemas import build_sub_agent_input_schema
+from backend.unity.job_status import AsyncJobWriter
 from sub_agent_roles import ORCHESTRATOR_ROLE_NOTE
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema, canonical_unity_write_tool_input_schema
 from backend.tools.contracts import (
@@ -291,6 +292,15 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
         """Resolve the existing external direct lane for registered host tools."""
         declared_block = _external_mcp_tool_block(tool.name, write=False)
         block = self._external_mcp_tool_block_overrides.get((tool.name, False), declared_block)
+        if not block and tool.polling and tool.effective_effect is ToolEffect.READ:
+            # A registered waiting writer shares its own reader in the same block.
+            # Other polling tools do not become external through this declaration.
+            for writer in self._write_handlers.values():
+                if (writer.await_observation and isinstance(writer.handler, AsyncJobWriter)
+                        and writer.handler.status_reader is tool):
+                    block = self.write_handler_block(writer, config)
+                    if block:
+                        break
         if not block:
             return ""
         if tool.name in EXTERNAL_MCP_INTERNAL_LOOP_TOOLS:

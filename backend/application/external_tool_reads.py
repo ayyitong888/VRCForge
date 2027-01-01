@@ -13,8 +13,11 @@ from backend.common.redaction import redact_sensitive, summarize_params
 from backend.common.values import ensure_dict
 from backend.tools.contracts import _gateway_tool_admission_error, AgentTool
 from agent_question_service import AgentQuestionService
-from agent_tool_result_contract import normalize_agent_tool_result
-from external_tool_result_contract import build_external_tool_error, external_exception_details, external_exception_raw_result, is_mcp_error_status, PAGE_PROGRESS_FIELDS, strip_deleted_status_fields
+from agent_tool_result_contract import job_poll_state, normalize_agent_tool_result
+from external_tool_result_contract import (
+    build_external_tool_error, canonical_result_facts, external_exception_details, external_exception_raw_result,
+    is_mcp_error_status, PAGE_PROGRESS_FIELDS, strip_deleted_status_fields,
+)
 from backend.common.paths import authorized_path
 from tool_effect import ToolEffect
 from backend.external.catalog import external_mcp_visible_value
@@ -287,3 +290,43 @@ class ExternalToolReader:
             payload["status"] = str(payload["outcome"].get("status") or payload["status"])
             strip_deleted_status_fields(payload)
             return redact_sensitive(payload)
+
+
+def observed_receipt(receipt, rows, state):
+    """Keep the original dispatch and the reader's job facts separate from the wait outcome."""
+    result = {**receipt, "observations": rows, "waitStatus": state}
+    if state == "pending":
+        return result
+    initial = receipt["result"]
+    job = ensure_dict(ensure_dict(initial.get("nextAction")).get("arguments")).get("jobId")
+    # Only the submitted job owns this write. Later pages and sibling tasks can add
+    # evidence but a failed detail request cannot undo an earlier terminal readback.
+    terminal = next((data for row in rows if row["waitStatus"] != "unavailable"
+                     and (data := ensure_dict(row.get("result"))) and not data.get("pending")
+                     and job_poll_state(data, job) == "terminal"), None)
+    if not terminal:
+        return result
+    # Some registered readers confirm a background job only. Its commit does
+    # not establish that the enclosing write (including verification) succeeded.
+    status = "done" if state == "completed" else "partial"
+    source = initial if state == "partial" else terminal
+    facts = canonical_result_facts([source], success=status == "done", status=status, write=True,
+                                   persistent=source.get("persistent", initial.get("persistent")) is not False)
+    for key in ("mutationStarted", "mutationApplied", "committed", "persistenceState", "checkpointRecoveryRequired"):
+        if key in facts:
+            result[key] = facts[key]
+    if result.get("persistenceState") == "pending":
+        result["persistenceState"] = "unknown"
+    if source.get("cleanupState"):
+        result["cleanupState"] = source["cleanupState"]
+    for key in ("nextAction", "what", "why", "next"):
+        result.pop(key, None)
+    result.update(status=status, jobId=job, jobStatus=terminal["status"], completionKnown=True)
+    result.setdefault("gatewayContext", {"requestId": receipt.get("operationId")})
+    result["outcome"] = {
+        "schema": "vrcforge.tool_result.v1", "summary": f"Job {job}: {terminal['status']}. Observation: {state}.",
+        **{key: result[key] for key in ("status", "jobId", "jobStatus", "completionKnown", "waitStatus",
+           "operationId", "mutationStarted", "mutationApplied", "committed", "persistenceState", "cleanupState",
+           "checkpointRecoveryRequired", "retryable", "safeToRetry") if key in result},
+    }
+    return result

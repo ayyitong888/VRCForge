@@ -13,6 +13,7 @@ from time import monotonic
 from backend.agent.batch_arguments import BatchError, is_compiled_group
 from backend.agent.call_batch import CallBatch
 from backend.agent.responses import classify_queued_call
+from backend.application.external_tool_reads import observed_receipt
 from backend.common.paths import matches_saved_path
 from backend.common.values import ensure_dict
 from backend.context.selection import batch_dispatcher, single_dispatcher
@@ -71,6 +72,7 @@ def _error(reason, *, issues=None):
     return {"ok": False, "status": "not_executed", "tool": NAME, "reason": reason,
             **({"issues": issues} if issues else {})}
 
+
 def observe(service, handler, receipt, root, agent_name):
     """Read back the job returned by this writer. Never reacquire its write lane."""
     from backend.agent.tool_actions import observe_write_job
@@ -84,7 +86,10 @@ def observe(service, handler, receipt, root, agent_name):
                 or not args.get("jobId", args.get("job_id")) or not root
                 or not matches_saved_path(args.get("projectPath"), root)):
             return _error("Original job reader is unavailable in this project.")
-        return service.call_external_mcp_tool(tool, args, agent_name=agent_name)
+        try:
+            return service.call_external_mcp_tool(tool, args, agent_name=agent_name, bound_project=root)
+        except AgentGatewayError as exc:
+            return _error(str(exc))
 
     stop = service.approval_transactions.external_call_stop() or Event()
 
@@ -94,12 +99,14 @@ def observe(service, handler, receipt, root, agent_name):
     initial = ensure_dict(receipt.get("result"))
     if not initial or not handler or not handler.await_observation:
         return receipt
-    rows = []
+    rows = list(receipt.get("observations", []))
     for route, payload, status in observe_write_job(handler, initial, read, wait):
         rows.append({**payload, "waitForActionId": receipt.get("operationId"), "waitStatus": status,
                      "tool": route.get("tool")})
+    if stop.is_set() and (not rows or rows[-1]["waitStatus"] in {"reading", "pending"}):
+        return observed_receipt(receipt, rows, "cancelled")
     if rows:
-        return {**receipt, "observations": rows, "waitStatus": rows[-1]["waitStatus"]}
+        return observed_receipt(receipt, rows, rows[-1]["waitStatus"])
     return receipt
 
 
@@ -119,7 +126,13 @@ class _Request:
         rows = list(self.observations)
         summary = batch.project(rows)
         result = {"tool": NAME, "batchId": batch.call_id, "observations": rows, "batch": summary}
-        if self.pending:
+        if self.pending and self.pending.get("waitStatus"):
+            # Stopping the wait or losing the reader does not unsend the job.
+            # plan() may already have discarded its group after a scope change.
+            rows.append(dict(self.pending))
+            summary["pendingStepIds"] = self.pending["stepIds"]
+            summary["notExecuted"] = [s for s in summary["notExecuted"] if s not in self.pending["stepIds"]]
+        if self.pending and not error and not batch.stop_reason:
             current = self.pending
             state = current.get("waitStatus") or current["status"]
             result.update(status=state, operationId=current.get("operationId"),
@@ -127,9 +140,6 @@ class _Request:
             if state == "awaiting_approval":
                 result.update({k: current[k] for k in ("confirmation", "preview", "riskLevel", "reason") if k in current})
                 result["message"] = "Review the pending write in VRCForge, then continue with batchId only."
-            else:
-                rows.append({**current, **batch.active_label})
-                summary["notExecuted"] = [s.id for s in batch.steps[batch.index + len(batch.group):]]
             return result
         self.finished = True
         if error:
@@ -137,9 +147,13 @@ class _Request:
             # Earlier commits stand even when a later input is invalid.
             if rows:
                 result["status"] = "partial"
+        elif batch.stop_reason == "cancelled":
+            result["status"] = "cancelled"
         elif batch.stop_reason:
             status = (rows[-1].get("waitStatus") or rows[-1].get("status")) if rows else None
             result["status"] = status if status not in {None, "ok", "done", "completed", "success"} else "partial"
+        elif summary.get("pendingStepIds"):
+            result["status"] = "pending"
         else:
             result["status"] = "partial" if batch.incomplete or batch.blocked_steps else "done"
         return result
@@ -161,8 +175,13 @@ class _Request:
                 result[field] = False
         if not writes:
             result.update(persistenceState="not_applicable", cleanupState="not_applicable")
-        elif len({row.get("persistenceState") for row in writes}) == 1 and writes[0].get("persistenceState"):
-            result["persistenceState"] = writes[0]["persistenceState"]
+        else:
+            for field in ("persistenceState", "cleanupState"):
+                states = {row.get(field) for row in writes} - {"not_applicable"}
+                if not states:
+                    result[field] = "not_applicable"
+                elif len(states) == 1 and None not in states:
+                    result[field] = states.pop()
         return result
 
     def execute(self, service, tools, agent_name, provenance):
@@ -202,7 +221,7 @@ class _Request:
                     row = invoke(name, args)
                 self.pending = None
                 if row.get("status") == "awaiting_approval" or row.get("waitStatus") == "pending":
-                    self.pending = row
+                    self.pending = {**row, **batch.active_label}
                     return self.receipt()
             elif step.index in buffered:
                 row = buffered.pop(step.index)
