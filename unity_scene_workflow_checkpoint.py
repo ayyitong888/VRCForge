@@ -179,24 +179,40 @@ def prepare_scene_workflow_checkpoint(
     if expected_core_tool is None:
         return reject("This write is not a proven scene-only workflow.")
 
+    try:
+        calls = build_plan(checkpoint_target, arguments)
+    except Exception as exc:
+        return reject(f"The approved scene workflow plan is invalid: {exc}")
+    if (
+        not isinstance(calls, list)
+        or len(calls) != 1
+        or not isinstance(calls[0], tuple)
+        or len(calls[0]) != 2
+        or calls[0][0] != expected_core_tool
+        or not isinstance(calls[0][1], dict)
+    ):
+        return reject("The approved workflow must contain exactly one matching Core scene call.")
+    request = calls[0][1]
     target = arguments.get("executionTarget")
+    live = None
     if target is None:
+        object_id = request.get("targetGlobalObjectId") or request.get("globalObjectId")
+        if not object_id:
+            scene_path = str(arguments.get("scenePath") or arguments.get("scene_path") or "").strip()
+            if (scene_path.startswith("Assets/") and scene_path.lower().endswith(".unity")
+                    and "\\" not in scene_path and all(part not in {"", ".", ".."} for part in scene_path.split("/"))):
+                return prepare(project_root, checkpoint_files=[scene_path])
+            return prepare(project_root)
         try:
-            calls = build_plan(checkpoint_target, arguments)
-            if not calls or calls[0][0] != expected_core_tool:
-                return reject("The approved scene workflow did not match the expected Core operation.")
-        except (KeyError, TypeError, ValueError, RuntimeError) as exc:
-            return reject(str(exc))
-        scene_path = str(arguments.get("scenePath") or arguments.get("scene_path") or "").strip()
-        valid_scene = (
-            isinstance(scene_path, str) and scene_path.startswith("Assets/")
-            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
-            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
-        )
-        return (
-            prepare(project_root, checkpoint_files=[scene_path])
-            if valid_scene else prepare(project_root)
-        )
+            live = discover({"projectPath": str(project_root), "scope": "object", "objectGlobalObjectId": object_id})
+        except Exception as exc:
+            return reject(f"Fresh scene identity discovery failed: {exc}")
+        targets = live.get("targets")
+        if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
+                or not isinstance(targets[0], dict) or targets[0].get("scope") != "object"
+                or (targets[0].get("object") or {}).get("globalObjectId") != object_id):
+            return reject("Unity could not resolve the approved object in one loaded scene.")
+        target = targets[0]
     if not isinstance(target, dict) or target.get("schema") != "vrcforge.execution_target.v1":
         return reject("The approved write has no complete materialized ExecutionTarget.")
     scope = target.get("scope")
@@ -262,20 +278,6 @@ def prepare_scene_workflow_checkpoint(
     ):
         return reject("The approved write has no exact component identity.")
 
-    try:
-        calls = build_plan(checkpoint_target, arguments)
-    except Exception as exc:
-        return reject(f"The approved scene workflow plan is invalid: {exc}")
-    if (
-        not isinstance(calls, list)
-        or len(calls) != 1
-        or not isinstance(calls[0], tuple)
-        or len(calls[0]) != 2
-        or calls[0][0] != expected_core_tool
-        or not isinstance(calls[0][1], dict)
-    ):
-        return reject("The approved workflow must contain exactly one matching Core scene call.")
-    request = calls[0][1]
     if checkpoint_target == "vrcforge_create_component_feature":
         if (scope not in {"object", "component"}
                 or request.get("scenePath") != scene_path
@@ -325,10 +327,11 @@ def prepare_scene_workflow_checkpoint(
             query[query_key] = section["globalObjectId"]
     if component.get("type"):
         query["componentType"] = component["type"]
-    try:
-        live = discover(query)
-    except Exception as exc:
-        return reject(f"Fresh scene identity discovery failed: {exc}")
+    if live is None:
+        try:
+            live = discover(query)
+        except Exception as exc:
+            return reject(f"Fresh scene identity discovery failed: {exc}")
     if live.get("ok") is False or live.get("success") is False:
         return {
             **live,
@@ -361,6 +364,7 @@ def prepare_scene_workflow_checkpoint(
         return {
             **prepared,
             "checkpointStrategy": "scene_precision",
+            "executionTarget": target,
             "scenePath": "",
             "sceneGuid": str(scene.get("guid") or ""),
             "sessionToken": session_token,
@@ -381,6 +385,7 @@ def prepare_scene_workflow_checkpoint(
     return {
         **prepared,
         "checkpointStrategy": "scene_precision",
+        "executionTarget": target,
         "scenePath": archive_scene_path,
         "sceneGuid": str(scene.get("guid") or ""),
         "sessionToken": session_token,
@@ -464,6 +469,9 @@ def _selector_error(
             or request.get("avatarPath") != avatar_path
             or not outfit_path
             or not outfit_path.startswith(avatar_path + "/")
+            or (request.get("targetGlobalObjectId") and (
+                request["targetGlobalObjectId"] != obj.get("globalObjectId") or object_path != outfit_path
+            ))
         ):
             return "Setup Outfit must target one strict descendant of the bound Avatar."
         return ""
@@ -498,7 +506,8 @@ def _selector_error(
         return "Reparent must select the exact bound source and a parent in the same scene, or omit the parent for the scene root."
     if checkpoint_target == "vrcforge_unpack_prefab":
         selected_path = _hierarchy_path(request.get("gameObjectPath"))
-        if not selected_path or selected_path != (object_path or avatar_path):
+        if (not selected_path or selected_path != (object_path or avatar_path)
+                or (request.get("targetGlobalObjectId") and request["targetGlobalObjectId"] != obj.get("globalObjectId"))):
             return "Unpack Prefab must select the exact freshly bound object."
         return ""
     if checkpoint_target == "vrcforge_instantiate_prefab" and scope == "scene":

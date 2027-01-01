@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.approval.checkpoints import checkpoint_file_path
+from backend.approval.scene_precision import scene_only_restore
 from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, read_tree, snapshot_volume_cache, stable_key
 from backend.common.values import ensure_dict
 from backend.unity.footprint import checkpoint_restore_file_scope
@@ -147,6 +148,8 @@ def select_restore_mode(checkpoint, params, *, active=False):
             # Only the after-state failed. The original archive is still validated before use.
             selected["ok"] = True
         return selected
+    if scene_only_restore(checkpoint):
+        return checkpoint
     if checkpoint.get("shellOperation"):
         return checkpoint if checkpoint.get("status") == "ready" else unowned(checkpoint)
     if (checkpoint.get("assetFootprint") and checkpoint.get("executionId")

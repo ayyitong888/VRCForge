@@ -32,13 +32,6 @@ _NON_EXECUTED_STATUSES = frozenset({
     "cancelled",
     "canceled",
 })
-_UNRECORDED_NODE_STATUSES = frozenset({
-    "not_executed",
-    "denied",
-    "rejected",
-    "cancelled",
-    "canceled",
-})
 
 
 def new_checkpoint_id() -> str:
@@ -87,34 +80,32 @@ def collect_scene_journal_evidence(
             node_status = str(node.get("status") or "").strip().casefold()
             has_child_container = any(key in node for key in _CONTROLLED_RECEIPT_KEYS)
             skip_self_ids = (
-                node_status in _UNRECORDED_NODE_STATUSES
+                node_status in _NON_EXECUTED_STATUSES or node.get("pending") is True
                 or (
                     not has_child_container
                     and (node.get("mutationStarted") is False or node.get("changed") is False)
                 )
             )
             if not skip_self_ids:
-                add_journal_id(node.get("sceneMutationJournalId"))
                 raw_list = node.get("sceneMutationJournalIds")
                 if isinstance(raw_list, list):
                     for item in raw_list:
                         add_journal_id(item)
-            raw_token = node.get("sessionToken") or node.get("coreInstanceId")
-            if isinstance(raw_token, str) and raw_token.strip():
-                session_token = raw_token.strip()
-            raw_scene = node.get("scenePath")
-            if isinstance(raw_scene, str) and raw_scene.strip() and not scene_path:
-                scene_path = _normalized_scene_path(raw_scene)
-            raw_guid = node.get("sceneGuid")
-            if isinstance(raw_guid, str) and raw_guid.strip() and not scene_guid:
-                scene_guid = raw_guid.strip()
-            if node_status in _UNRECORDED_NODE_STATUSES:
-                return
+                add_journal_id(node.get("sceneMutationJournalId"))
+                raw_token = node.get("sessionToken") or node.get("coreInstanceId")
+                if isinstance(raw_token, str) and raw_token.strip():
+                    session_token = raw_token.strip()
+                raw_scene = node.get("scenePath")
+                if isinstance(raw_scene, str) and raw_scene.strip() and not scene_path:
+                    scene_path = _normalized_scene_path(raw_scene)
+                raw_guid = node.get("sceneGuid")
+                if isinstance(raw_guid, str) and raw_guid.strip() and not scene_guid:
+                    scene_guid = raw_guid.strip()
             for key in _CONTROLLED_RECEIPT_KEYS:
                 if key in node:
                     collect(node[key], depth + 1)
         elif isinstance(node, list):
-            for item in node[:32]:
+            for item in node:
                 collect(item, depth + 1)
 
     collect(result, 0)
@@ -424,7 +415,7 @@ def map_scene_precision_restore_result(
         if is_partial
         else "rolled_back_with_skips"
         if (reverted_count > 0 and skipped_count > 0)
-        else (raw_status or ("rolled_back_with_skips" if skipped_count > 0 else "rolled_back"))
+        else "restored" if raw_status in {"", "rolled_back"} else raw_status
     )
     return {
         "ok": True,
@@ -449,3 +440,109 @@ def map_scene_precision_restore_result(
         "note": save_notice,
         "unitySceneRollback": dict(rollback_result),
     }
+
+
+def bind_scene_journal(checkpoint, result, receipt, extra_sources=()):
+    """Keep the original disk baseline and bind the editor's actual mutation receipts to it."""
+    from unity_mcp_core_client import get_cached_session_token
+
+    prepared = ensure_dict(checkpoint.get("unityPrepare"))
+    evidence = collect_scene_journal_evidence(result, extra_sources=extra_sources)
+    ids = list(dict.fromkeys([*ensure_list(checkpoint.get("sceneMutationJournalIds")), *evidence["journalIds"]]))
+    scene = checkpoint.get("strategy") == "scene_precision"
+    if not ids:
+        if receipt.get("changed") is False and receipt.get("mutationStarted") is False:
+            if scene and not receipt.get("pending"):
+                return {**checkpoint, "status": "ready", "noOp": True, "journalBound": False, "boundAt": utc_now_iso()}
+        elif (scene or receipt.get("scenePath") or receipt.get("sceneSaved") is False) and (
+            receipt.get("inMemoryReadback") is True or (receipt.get("mutationStarted") and receipt.get("checkpointRecoveryRequired"))
+        ):
+            return {**checkpoint, "sceneJournalMissing": True}
+        return checkpoint
+    session = (evidence["sessionToken"] or checkpoint.get("sessionToken") or checkpoint.get("coreInstanceId")
+               or prepared.get("sessionToken") or prepared.get("coreInstanceId")
+               or get_cached_session_token(checkpoint["projectRoot"]) or "")
+    bound = {**checkpoint, "journalBound": True, "sceneMutationJournalId": ids[-1],
+             "sceneMutationJournalIds": ids, "sessionToken": session, "coreInstanceId": session,
+             "scenePath": checkpoint.get("scenePath") or evidence["scenePath"] or prepared.get("scenePath", ""),
+             "sceneGuid": checkpoint.get("sceneGuid") or evidence["sceneGuid"] or prepared.get("sceneGuid", ""),
+             "boundAt": utc_now_iso()}
+    if scene:
+        bound["status"] = "ready"
+        bound.pop("expiresAt", None)
+    return bound
+
+
+def scene_only_restore(checkpoint):
+    """An empty operation diff with journal evidence never needs a scene reload or disk publication."""
+    if checkpoint.get("restoreMode") == "history":
+        return False
+    if checkpoint.get("rollbackScope") == "scene_in_memory" and checkpoint.get("journalBound"):
+        return True
+    return checkpoint.get("strategy") == "scene_precision" or (
+        checkpoint.get("restoreMode") == "operation" and checkpoint.get("fileChanges") == {}
+        and not checkpoint.get("afterStateSkippedFiles")
+        and bool(checkpoint.get("journalBound") or checkpoint.get("sceneJournalMissing"))
+    )
+
+
+def archive_scene_preview(checkpoint):
+    if checkpoint.get("restoreMode") == "history" or not (checkpoint.get("journalBound") or checkpoint.get("sceneJournalMissing")):
+        return {}
+    return {"journalEntryIds": checkpoint.get("sceneMutationJournalIds", []), "scenePath": checkpoint.get("scenePath", ""),
+            "sceneGuid": checkpoint.get("sceneGuid", ""), "sceneJournalMissing": bool(checkpoint.get("sceneJournalMissing")),
+            "rollbackScope": "scene_and_files", "touchesDiskFiles": True}
+
+
+def merge_scene_restore(checkpoint, payload, restore):
+    """File publication has its own result. Never apply a saved scene twice."""
+    path = checkpoint.get("scenePath")
+    change = ensure_dict(ensure_dict(checkpoint.get("fileChanges")).get(path))
+    if checkpoint.get("sceneJournalSaved") or (change and change.get("before") != change.get("after")):
+        payload["sceneRestoreMode"] = "disk_reload"
+        return
+    if checkpoint.get("consumedAt"):
+        payload["sceneRestoreMode"] = "already_consumed"
+        return
+    if payload.get("unityReloadPending") or checkpoint.get("sceneJournalMissing"):
+        scene = {"ok": False, "snapshotLost": True, "errorCode": "scene_snapshot_lost",
+                 "error": "The scene journal is unavailable. Only the verified disk changes were restored."}
+    else:
+        scene = restore(checkpoint)
+    payload["sceneRestore"] = scene
+    for key in ("revertedCount", "revertedItems", "skippedCount", "skippedUserEdits", "snapshotLost", "sceneSaveNotice"):
+        if key in scene:
+            payload[key] = scene[key]
+    if scene.get("checkpoint"):
+        payload["checkpoint"] = scene["checkpoint"]
+    if not scene.get("ok") or scene.get("partialRestore") or scene.get("skippedCount"):
+        payload.update(restored=False, status="partial", partialRestore=True, committed=False, commitState="partial")
+        if scene.get("error"):
+            payload["error"] = scene["error"]
+
+
+def bind_supervised_scene(checkpoint, operation):
+    """Use only returned members. No file ownership can be inferred from an interrupted group."""
+    if operation.get("kind") != "supervised" or not operation.get("terminal") or checkpoint.get("journalBound"):
+        return checkpoint
+    rows = operation.get("receipts", [])
+    current = operation.get("current") or {}
+    journal = bind_scene_journal(checkpoint, [*rows, current], {})
+    if not journal.get("journalBound"):
+        return checkpoint
+    journal["scenePath"] = journal.get("scenePath") or operation["scope"].get("scene", "")
+    if any(row["readback"].get("sceneSaved") is True for row in rows):
+        journal["sceneJournalSaved"] = True
+    elif (all(row["persistence"] == "memory" or not row["changed"] for row in rows)
+          and (not current or current.get("notExecuted") or current.get("mutationStarted") is False
+               or current.get("inMemoryReadback") is True and current.get("sceneMutationJournalId"))):
+        journal.update(rollbackScope="scene_in_memory", touchesDiskFiles=False)
+    return journal
+
+
+def scene_restore_verified(checkpoint, payload):
+    result = ensure_dict(payload.get("unitySceneRollback"))
+    return (result.get("ok") is True and result.get("journalEntryIds") == checkpoint.get("sceneMutationJournalIds")
+            and (result.get("sessionToken") or result.get("coreInstanceId")) == checkpoint.get("sessionToken")
+            and result.get("revertedCount", 0) > 0 and result.get("skippedCount") == 0
+            and not result.get("partialRestore"))

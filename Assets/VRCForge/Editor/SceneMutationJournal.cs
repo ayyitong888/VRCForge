@@ -887,8 +887,7 @@ namespace VRCForge.Editor
             {
                 throw new InvalidOperationException("HierarchySubtree snapshot or target is missing.");
             }
-            snapshot.Committed = true;
-            return CommitSingleRecord(
+            var id = CommitSingleRecord(
                 toolId,
                 operationName,
                 scene,
@@ -902,6 +901,8 @@ namespace VRCForge.Editor
                     beforeLocalPos,
                     beforeLocalRot,
                     beforeLocalScale));
+            snapshot.Committed = true;
+            return id;
         }
 
         private static string CommitSingleRecord(string toolId, string operationName, Scene scene, MutationRecord record)

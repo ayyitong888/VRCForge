@@ -29,7 +29,9 @@ from backend.approval import (
 from backend.approval.audit import AuditService
 from backend.approval import local_state_publish
 from backend.diagnostics.dispatch_timing import tool_interval
-from backend.approval.scene_precision import map_scene_precision_restore_result
+from backend.approval.scene_precision import (
+    archive_scene_preview, map_scene_precision_restore_result, merge_scene_restore, scene_only_restore,
+)
 from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, snapshot_entry_stat, snapshot_volume_cache
 from backend.approval.operation_undo import (
     capture_operation, operation_plan, remove_created_directories, select_restore_mode, unowned,
@@ -94,6 +96,19 @@ from project_lifecycle_service import PROJECT_LIFECYCLE_RECEIPT_SCHEMA, read_pro
 from skinned_mesh_recovery import probe_remap_recovery_readback
 from unity_status_service import UnityStatusService
 from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
+
+
+def _restore_prepare_files(checkpoint):
+    # Preparing an unrelated scene would dispose the live hierarchy snapshots.
+    if (checkpoint.get("restoreMode") == "operation" and checkpoint.get("fileChanges")
+            and archive_scene_preview(checkpoint)):
+        return sorted(checkpoint["fileChanges"])
+    files = checkpoint_restore_file_scope(checkpoint)
+    operation = checkpoint.get("transactionOperation") or {}
+    if files and archive_scene_preview(checkpoint) and operation.get("verified") and not checkpoint.get("sceneJournalSaved"):
+        scene = operation["scope"]["scene"]
+        return [name for name in files if name not in (scene, scene + ".meta")]
+    return files
 
 
 def _noop_scan_invalidation(_project_root: str, _reason: str) -> None:
@@ -1554,7 +1569,7 @@ class AgentCheckpointRecoveryService:
         if "restorePublication" in checkpoint and params.get("restoreMode") == "history":
             checkpoint["interruptedPublication"] = checkpoint.pop("restorePublication")
         if (checkpoint.get("assetFootprint") and checkpoint.get("executionId") and checkpoint.get("archiveFiles")
-                and checkpoint.get("restoreMode") != "history"
+                and checkpoint.get("restoreMode") != "history" and not scene_only_restore(checkpoint)
                 and set(ensure_dict(checkpoint.get("existingAssetPostState"))) != set(checkpoint["archiveFiles"])):
             return unowned(checkpoint)
         available = self._checkpoint_available(checkpoint)
@@ -1592,8 +1607,9 @@ class AgentCheckpointRecoveryService:
         if checkpoint.get("strategy") == "archive":
             if "restorePublication" in checkpoint or checkpoint.get("restoreMode") == "history":
                 return {"checkpoint": checkpoint, **restore_publication.preview(self, checkpoint)}
-            return self._preview_archive_checkpoint(checkpoint)
-        if checkpoint.get("strategy") == "scene_precision":
+            if not scene_only_restore(checkpoint):
+                return {**self._preview_archive_checkpoint(checkpoint), **archive_scene_preview(checkpoint)}
+        if scene_only_restore(checkpoint):
             journal_ids = ensure_string_list(checkpoint.get("sceneMutationJournalIds"))
             single_id = str(checkpoint.get("sceneMutationJournalId") or "").strip()
             if single_id and single_id not in journal_ids:
@@ -1939,8 +1955,9 @@ class AgentCheckpointRecoveryService:
                     })
             return result
         local_state_restore = checkpoint.get("strategy") in {"local_state_archive", "project_chat_archive"}
-        scene_precision_restore = checkpoint.get("strategy") == "scene_precision"
-        offline_root, refusal = offline_restore.select_archive(checkpoint, params, self._checkpoint_restore_prepare_handler)
+        scene_precision_restore = scene_only_restore(checkpoint)
+        offline_root, refusal = (None, None) if scene_precision_restore else offline_restore.select_archive(
+            checkpoint, params, self._checkpoint_restore_prepare_handler)
         if refusal:
             return refusal
         skip_disk_unity_hooks = local_state_restore or scene_precision_restore or offline_root is not None
@@ -2034,7 +2051,7 @@ class AgentCheckpointRecoveryService:
                 )
             pre_restore_probe = self._invoke_restore_prepare(
                 Path(str(checkpoint.get("projectRoot") or "")),
-                checkpoint_files=checkpoint_restore_file_scope(checkpoint),
+                checkpoint_files=_restore_prepare_files(checkpoint),
                 capture_evidence_only=True,
                 request_id=request_id,
                 phase="prepare_restore",
@@ -2047,7 +2064,7 @@ class AgentCheckpointRecoveryService:
             recovery = record_unity_recovery_evidence(self, checkpoint, pre_restore_probe) or recovery
             prepared = self._invoke_restore_prepare(
                 Path(str(checkpoint.get("projectRoot") or "")),
-                checkpoint_files=checkpoint_restore_file_scope(checkpoint),
+                checkpoint_files=_restore_prepare_files(checkpoint),
                 request_id=request_id,
                 phase="prepare_restore",
             )
@@ -2055,7 +2072,7 @@ class AgentCheckpointRecoveryService:
             if not prepared.get("ok"):
                 probe_before = self._invoke_restore_prepare(
                     Path(str(checkpoint.get("projectRoot") or "")),
-                    checkpoint_files=checkpoint_restore_file_scope(checkpoint),
+                    checkpoint_files=_restore_prepare_files(checkpoint),
                     capture_evidence_only=True,
                     request_id=request_id,
                     phase="prepare_restore",
@@ -2092,7 +2109,7 @@ class AgentCheckpointRecoveryService:
             if not recovery_update.get("ok"):
                 post_backup_probe = self._invoke_restore_prepare(
                     Path(str(checkpoint.get("projectRoot") or "")),
-                    checkpoint_files=checkpoint_restore_file_scope(checkpoint),
+                    checkpoint_files=_restore_prepare_files(checkpoint),
                     capture_evidence_only=True,
                     request_id=request_id,
                     phase="safety_backup",
@@ -2159,7 +2176,7 @@ class AgentCheckpointRecoveryService:
             failure_phase = "reload" if str(result.get("status") or "").endswith("reload_failed") else "archive"
             post_restore_probe = self._invoke_restore_prepare(
                 Path(str(checkpoint.get("projectRoot") or "")),
-                checkpoint_files=checkpoint_restore_file_scope(checkpoint),
+                checkpoint_files=_restore_prepare_files(checkpoint),
                 capture_evidence_only=True,
                 request_id=request_id,
                 phase=failure_phase,
@@ -2273,7 +2290,7 @@ class AgentCheckpointRecoveryService:
         from checkpoint_unity_evidence import checkpoint_core_error, record_unity_recovery_evidence
 
         local_state_restore = checkpoint.get("strategy") in {"local_state_archive", "project_chat_archive"}
-        scene_precision_restore = checkpoint.get("strategy") == "scene_precision"
+        scene_precision_restore = scene_only_restore(checkpoint)
         pending_refresh = ensure_dict(checkpoint.get("shellPendingUnityRefresh")) if shell_plan is not None else {}
         pending_restored = ensure_string_list(pending_refresh.get("restoredFiles"))
         pending_deleted = ensure_string_list(pending_refresh.get("deletedFiles"))
@@ -2281,7 +2298,7 @@ class AgentCheckpointRecoveryService:
             shell_plan is not None and not self._shell_restore_touches_unity(checkpoint, [*shell_plan[0], *pending_restored, *pending_deleted])
         )
         prepare_files = (sorted(name for name in shell_plan[0] if name.startswith("Assets/"))
-                         if shell_plan is not None else checkpoint_restore_file_scope(checkpoint))
+                         if shell_plan is not None else _restore_prepare_files(checkpoint))
         project_root = Path(str(checkpoint.get("projectRoot") or ""))
         # This value is intentionally supplied only by _restore_checkpoint_locked
         # after invoking the real Unity prepare handler.  Never consume a
@@ -2318,6 +2335,7 @@ class AgentCheckpointRecoveryService:
         checkpoint_scenes = checkpoint_prepare.get("scenes")
         if (
             checkpoint_prepare.get("ok") is True
+            and not archive_scene_preview(checkpoint)
             and isinstance(checkpoint_scenes, list)
             and ("activeScenePath" in checkpoint_prepare or not checkpoint_scenes)
         ):
@@ -2460,6 +2478,8 @@ class AgentCheckpointRecoveryService:
                 )
         elif payload.get("ok") and local_state_restore:
             payload["status"] = "restored"
+        if payload.get("ok") and not scene_precision_restore and archive_scene_preview(checkpoint):
+            merge_scene_restore(checkpoint, payload, self._restore_scene_precision_checkpoint)
         if payload.get("ok") and not payload.get("partialRestore"):
             payload["rollbackCoverageAudit"] = self._build_checkpoint_rollback_coverage_audit(
                 checkpoint,
@@ -2981,7 +3001,10 @@ class AgentCheckpointRecoveryService:
                 return settled
             except Exception as exc:
                 # Desktop inputs and background job callbacks also settle here, outside a write request.
-                return {**checkpoint, "afterStateError": str(exc)}
+                failed = {**checkpoint, "afterStateError": str(exc)}
+                if checkpoint.get("journalBound"):
+                    self._append_checkpoint(failed)
+                return failed
             finally:
                 self.release_checkpoint(cid)
 
@@ -3239,7 +3262,9 @@ class AgentCheckpointRecoveryService:
             }
         if rollback_result.get("ok") is True:
             consumed_at = utc_now_iso()
-            consumed_record = {**checkpoint, "consumedAt": consumed_at, "status": "consumed"}
+            consumed_record = {**checkpoint, "consumedAt": consumed_at}
+            if checkpoint.get("strategy") == "scene_precision":
+                consumed_record["status"] = "consumed"
             self._append_checkpoint(consumed_record)
             return map_scene_precision_restore_result(checkpoint, consumed_record, rollback_result, notice)
         error_code = str(rollback_result.get("errorCode") or rollback_result.get("code") or "scene_snapshot_lost")
@@ -4337,7 +4362,7 @@ class AgentCheckpointRecoveryService:
             return self._build_local_state_rollback_coverage_audit(checkpoint, phase, restore_payload)
         if checkpoint.get("strategy") == "project_chat_archive":
             return self._build_project_chat_rollback_coverage_audit(checkpoint, phase, restore_payload)
-        if checkpoint.get("strategy") == "scene_precision":
+        if scene_only_restore(checkpoint):
             return self._build_scene_precision_rollback_coverage_audit(checkpoint, phase, restore_payload)
         touches_assets = self._checkpoint_touches_top_level(checkpoint, "Assets")
         touches_packages = self._checkpoint_touches_top_level(checkpoint, "Packages")
@@ -5022,7 +5047,7 @@ class AgentCheckpointRecoveryService:
                 reason_code="shell_checkpoint_not_settled",
                 next_action="Wait for the exact process tree to settle before restoring this operation.",
             )
-        if checkpoint.get("strategy") == "scene_precision":
+        if scene_only_restore(checkpoint):
             if str(checkpoint.get("consumedAt") or "").strip():
                 return {
                     **self._checkpoint_unavailable(

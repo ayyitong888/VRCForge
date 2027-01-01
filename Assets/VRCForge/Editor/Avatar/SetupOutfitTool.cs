@@ -45,6 +45,8 @@ namespace VRCForge.Editor
             public string outfitGlobalObjectId { get; set; } = "";
             public bool saveScene { get; set; }
             public bool mutationStarted { get; set; }
+            public string sceneMutationJournalId { get; set; } = "";
+            public string scenePath { get; set; } = "";
             public string status { get; set; } = "pending";
             public JObject result { get; set; }
             public DateTime createdUtc { get; set; } = DateTime.UtcNow;
@@ -231,6 +233,11 @@ namespace VRCForge.Editor
                     ["avatarPath"] = job.avatarPath,
                     ["outfitPath"] = job.outfitPath,
                     ["outfitGlobalObjectId"] = job.outfitGlobalObjectId,
+                    ["mutationStarted"] = recoveryRequired,
+                    ["sceneSaved"] = false,
+                    ["scenePath"] = job.scenePath,
+                    ["sceneMutationJournalId"] = job.sceneMutationJournalId,
+                    ["coreInstanceId"] = SceneMutationJournal.EffectiveInstanceId,
                     ["committed"] = recoveryRequired,
                     ["commitState"] = recoveryRequired ? "unknown" : "not_started",
                     ["checkpointRecoveryRequired"] = recoveryRequired,
@@ -268,8 +275,6 @@ namespace VRCForge.Editor
             {
                 throw new InvalidOperationException("Setup Outfit target identity drifted after approval.");
             }
-            job.mutationStarted = true;
-            PersistJob(job);
             TransformPreservationSnapshot.Report transformPreservation = null;
             var setupEntryPoint = "";
             var targetScene = outfit.gameObject.scene;
@@ -282,6 +287,9 @@ namespace VRCForge.Editor
             var beforeLocalScale = outfit.localScale;
             using (var journalSnapshot = SceneMutationJournal.CaptureHierarchySnapshot(outfit.gameObject))
             {
+                job.scenePath = targetScene.path;
+                job.mutationStarted = true;
+                PersistJob(job);
                 Undo.IncrementCurrentGroup();
                 var undoGroup = Undo.GetCurrentGroup();
                 Undo.SetCurrentGroupName("VRCForge: Setup Outfit");
@@ -291,10 +299,25 @@ namespace VRCForge.Editor
                 }
                 finally
                 {
-                    transformPreservation = transformSnapshot.Restore(
-                        "Preserve avatar transforms during Modular Avatar Setup Outfit");
-                    EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene);
-                    Undo.CollapseUndoOperations(undoGroup);
+                    try
+                    {
+                        transformPreservation = transformSnapshot.Restore(
+                            "Preserve avatar transforms during Modular Avatar Setup Outfit");
+                        EditorSceneManager.MarkSceneDirty(targetScene);
+                        Undo.CollapseUndoOperations(undoGroup);
+                    }
+                    finally
+                    {
+                        // A plug-in exception or a failed postcondition may follow real changes.
+                        // Transfer the live snapshot before leaving its using scope in either case.
+                        if (outfit != null)
+                        {
+                            job.sceneMutationJournalId = SceneMutationJournal.RecordHierarchySubtreeSnapshot(
+                                ToolName, "Setup Outfit", targetScene, journalSnapshot, outfit.gameObject,
+                                beforeParent, beforeSiblingIndex, beforeName, beforeActiveSelf,
+                                beforeLocalPos, beforeLocalRot, beforeLocalScale);
+                        }
+                    }
                 }
 
                 var mergeAfter = outfit.GetComponentsInChildren(mergeArmatureType, true).Length;
@@ -318,20 +341,6 @@ namespace VRCForge.Editor
                         "The outfit armature could not be matched to the avatar.");
                 }
 
-                var journalEntryId = SceneMutationJournal.RecordHierarchySubtreeSnapshot(
-                    ToolName,
-                    "Setup Outfit",
-                    targetScene,
-                    journalSnapshot,
-                    outfit.gameObject,
-                    beforeParent,
-                    beforeSiblingIndex,
-                    beforeName,
-                    beforeActiveSelf,
-                    beforeLocalPos,
-                    beforeLocalRot,
-                    beforeLocalScale);
-
                 payload["confirmed"] = true;
                 payload["setupEntryPoint"] = setupEntryPoint;
                 payload["transformPreservation"] = new JObject
@@ -354,7 +363,8 @@ namespace VRCForge.Editor
                 payload["persistedReadback"] = false;
                 payload["persistenceState"] = "in_memory";
                 payload["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice;
-                payload["sceneMutationJournalId"] = journalEntryId;
+                payload["scenePath"] = job.scenePath;
+                payload["sceneMutationJournalId"] = job.sceneMutationJournalId;
                 payload["coreInstanceId"] = SceneMutationJournal.EffectiveInstanceId;
                 payload["outfitGlobalObjectId"] = postOutfitGlobalObjectId;
                 payload["committed"] = true;

@@ -103,7 +103,7 @@ from backend.approval.policy import (
 )
 from backend.approval.scene_precision import (
     attach_scene_undo_receipt_fields,
-    collect_scene_journal_evidence,
+    bind_supervised_scene,
     record_unity_undo_scene_precision,
     should_record_write_return_on_error,
 )
@@ -4062,6 +4062,10 @@ class AgentApprovalTransactionService:
                 append_audit=self._ports.append_audit,
             )
         if recovery and recovery.get("transactionOperation"):
+            bound = bind_supervised_scene(recovery["checkpoint"], recovery["transactionOperation"])
+            if bound is not recovery["checkpoint"]:
+                self._ports.checkpoint.append_checkpoint(bound)
+                recovery["checkpoint"] = bound
             # A timeout, cancellation or failed edit cannot confer ownership of current bytes.
             if checkpoint.get("status") == "pending_operation":
                 self._ports.checkpoint.release_checkpoint(checkpoint["id"])
@@ -4083,68 +4087,20 @@ class AgentApprovalTransactionService:
         return checkpoint
 
     def _finish_operation_checkpoint(self, checkpoint: Any, result: Any, *, extra_sources: Any = ()) -> Any:
-        if isinstance(checkpoint, dict) and (checkpoint.get("restoreMode") == "operation" or checkpoint.get("assetFootprint")):
-            receipt = ensure_dict(_domain_write_receipt(result))
-            if checkpoint.get("postStatePending") or (receipt.get("schema") == "vrcforge.udonsharp.v1"
-                    and receipt.get("status") == "pending" and receipt.get("waitEnded")
-                    and not receipt.get("sourceWriteConfirmed")):
-                return checkpoint
-            writer = self._ports.state.write_handlers.get(checkpoint.get("targetTool"))
-            if not receipt.get("sourceWriteConfirmed") and self.write_jobs.defer(checkpoint, result, writer):
-                return checkpoint
-            return self.write_jobs.capture(checkpoint, receipt)
-        if not isinstance(checkpoint, dict) or checkpoint.get("strategy") != "scene_precision":
-            return checkpoint
-        from unity_mcp_core_client import get_cached_session_token
-
-        fallback_token = str(
-            checkpoint.get("sessionToken")
-            or checkpoint.get("coreInstanceId")
-            or get_cached_session_token(str(checkpoint.get("projectRoot") or ""))
-            or ""
-        ).strip()
-        evidence = collect_scene_journal_evidence(
-            result,
-            fallback_session_token=fallback_token,
-            fallback_scene_path=str(checkpoint.get("scenePath") or ""),
-            fallback_scene_guid=str(checkpoint.get("sceneGuid") or ""),
-            extra_sources=extra_sources,
-        )
-        if evidence["journalIds"]:
-            updated = {
-                **checkpoint,
-                "status": "ready",
-                "journalBound": True,
-                "sceneMutationJournalId": evidence["journalIds"][-1],
-                "sceneMutationJournalIds": evidence["journalIds"],
-                "sessionToken": evidence["sessionToken"],
-                "coreInstanceId": evidence["sessionToken"],
-                "scenePath": evidence["scenePath"],
-                "boundAt": utc_now_iso(),
-            }
-            if evidence["sceneGuid"] and not updated.get("sceneGuid"):
-                updated["sceneGuid"] = evidence["sceneGuid"]
-            updated.pop("expiresAt", None)
-            self._ports.checkpoint.append_checkpoint(updated)
-            return updated
-        receipt = _domain_write_receipt(result)
-        if (
-            isinstance(receipt, Mapping)
-            and receipt.get("changed") is False
-            and receipt.get("mutationStarted") is False
-            and pending_execution_receipt(result) is None
+        if not isinstance(checkpoint, dict) or not (
+            checkpoint.get("restoreMode") == "operation" or checkpoint.get("assetFootprint")
+            or checkpoint.get("strategy") == "scene_precision"
         ):
-            updated = {
-                **checkpoint,
-                "status": "ready",
-                "noOp": True,
-                "journalBound": False,
-                "boundAt": utc_now_iso(),
-            }
-            updated.pop("expiresAt", None)
-            self._ports.checkpoint.append_checkpoint(updated)
-            return updated
-        return checkpoint
+            return checkpoint
+        receipt = ensure_dict(_domain_write_receipt(result))
+        if checkpoint.get("postStatePending") or (receipt.get("schema") == "vrcforge.udonsharp.v1"
+                and receipt.get("status") == "pending" and receipt.get("waitEnded")
+                and not receipt.get("sourceWriteConfirmed")):
+            return checkpoint
+        writer = self._ports.state.write_handlers.get(checkpoint.get("targetTool"))
+        if not receipt.get("sourceWriteConfirmed") and self.write_jobs.defer(checkpoint, result, writer, extra_sources):
+            return checkpoint
+        return self.write_jobs.capture(checkpoint, receipt, result=result, extra_sources=extra_sources)
 
     @tool_interval("checkpoint")
     def _create_pre_write_checkpoint(self, approval: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any] | None:
@@ -4427,6 +4383,8 @@ class AgentApprovalTransactionService:
                     or ensure_dict(ensure_dict(arguments.get("executionTarget")).get("editor")).get("coreInstanceId")
                     or ""
                 ).strip()
+                if not record["executionTarget"] and prepare_result.get("executionTarget"):
+                    record["executionTarget"] = prepare_result["executionTarget"]
                 record["scenePath"] = str(prepare_result.get("scenePath") or "")
                 record["sceneGuid"] = str(prepare_result.get("sceneGuid") or "")
                 record["sessionToken"] = session_token
@@ -5227,6 +5185,10 @@ class AgentApprovalTransactionService:
                               "lastRecheck": check, "transactionObservation": proof, "needsUserAttention": True}
                     if proof["readback"].get("terminal"):
                         update["transactionOperation"] = groups.stopped_operation(recovery, proof["readback"])
+                        bound = bind_supervised_scene(checkpoint, update["transactionOperation"])
+                        if bound is not checkpoint:
+                            self._ports.checkpoint.append_checkpoint(bound)
+                            update["checkpoint"] = bound
                     saved = self._ports.checkpoint.append_apply_recovery_entry(update, expected=recovery)
                     if saved:
                         saved = {**recovery, **saved}
