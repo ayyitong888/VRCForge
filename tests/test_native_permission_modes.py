@@ -455,8 +455,11 @@ def test_native_question_stop_is_exact_and_blocks_only_that_continuation(
 
 
 @pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
-@pytest.mark.parametrize("evidence", [None, "invoke", "inspect"])
-def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_completion(tmp_path, monkeypatch, mode, evidence):
+@pytest.mark.parametrize("evidence,tail", [
+    (None, ""), ("invoke", ""), ("inspect", ""),
+    (None, "write"), ("inspect", "write"), (None, "dependency"), (None, "first_dependency"), (None, "stop"),
+])
+def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_completion(tmp_path, monkeypatch, mode, evidence, tail):
     from tests.test_native_call_batch import batch
     from tests.test_native_operation_projection import DELTA, create_todo
     from tests.test_native_runtime_continuations import _binding
@@ -466,9 +469,21 @@ def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_compl
     menu = "vrcforge_execute_unity_editor_menu"
     inspect = "vrcforge_inspect_editor_capabilities"
     args = {"projectPath": str(project), "menuItemPath": "Window/Test", "selectionGlobalObjectIds": []}
-    proposal = batch({"id": "invoke", "tool": menu, "arguments": args},
-                     {"id": "inspect", "tool": inspect, "arguments": {"projectPath": str(project), "kind": "windows"}},
-                     progressDelta={**DELTA, "stepId": evidence} if evidence else DELTA)
+    observe = {"id": "inspect", "tool": inspect, "arguments": {"projectPath": str(project), "kind": "windows"}}
+    steps = [{"id": "invoke", "tool": menu, "arguments": args}]
+    if tail != "first_dependency":
+        steps.append(observe)
+    skipped = []
+    if tail in {"dependency", "first_dependency"}:
+        skipped.extend([
+            {**observe, "id": "dependent", "arguments": {**observe["arguments"],
+                                                       "kind": {"$from": "invoke", "pointer": "/state"}}},
+            {**observe, "id": "later"},
+        ])
+    if tail:
+        skipped.extend([{"id": "edit", "tool": menu, "arguments": {**args, "menuItemPath": "Window/Other"}},
+                        {**observe, "id": "after"}])
+    proposal = batch(*steps, *skipped, progressDelta={**DELTA, "stepId": evidence} if evidence else DELTA)
     model = NativeModel([proposal, finish])
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     todo = create_todo(gateway, project)
@@ -485,8 +500,13 @@ def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_compl
     owner.register_write_handler(menu, handler.description, "medium", invoke, pre_write_checkpoint_required=False,
         manual_approval_resolver=lambda *_: "Confirm dispatch." if mode == "approval" else "",
         batch_independent=handler.batch_independent)
-    gateway.register_tool(inspect, "Inspect windows.", "read/debug",
-        lambda _: calls.append("inspect") or {"items": [{"title": "Test"}]}, write=False)
+    def inspect_windows(_):
+        calls.append("inspect")
+        if tail == "stop":
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session"})
+        return {"items": [{"title": "Test"}]}
+
+    gateway.register_tool(inspect, "Inspect windows.", "read/debug", inspect_windows, write=False)
     monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     gateway.bind_runtime_planner(RuntimePlannerService(catalog=composition.create_runtime_planner_catalog(),
         desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn()))
@@ -498,7 +518,15 @@ def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_compl
         gateway.continuations.resume_runtime_task_after_approval(pending, applied)
     history = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(project))
     wire, = [json.loads(row["content"]) for row in history["messages"] if row.get("tool_call_id") == "group"]
-    assert calls == ["invoke", "inspect"], str(wire)[:480]
+    assert calls == [step["id"] for step in steps], str(wire)[:480]
+    assert len(wire["observations"]) == len(steps)
+    assert wire["batch"]["notExecuted"] == [step["id"] for step in skipped]
+    if tail:
+        assert wire["batch"]["stopped"] == ("cancelled" if tail == "stop" else "pending")
+    if tail in {"dependency", "first_dependency"}:
+        assert wire["batch"]["sourceReceipt"]["stepId"] == "invoke"
+        assert wire["batch"]["blockedInputs"] == [f"steps[{len(steps)}].arguments.kind"]
+        assert "failedStepIds" not in wire["batch"]
     assert wire["batch"]["pendingStepIds"] == ["invoke"] and not wire["batch"].get("committedStepIds")
     assert "invoked" in str(wire["observations"]) and "Test" in str(wire["observations"])
     assert todo() == ("completed" if evidence == "inspect" else "pending")

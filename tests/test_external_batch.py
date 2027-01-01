@@ -7,6 +7,7 @@ from backend.application.external_batch import NAME
 from backend.host import composition
 from tests.test_batch_scene_operations import editor, props
 from tests.test_batch_writes import group
+from tests.test_editor_menu_dispatch_lifecycle import MENU, dispatch_case
 from tests.test_native_permission_modes import _set_mode
 from tests.test_supervised_batch import supervised
 from tests.test_unity_edit_transaction import transaction_service
@@ -358,32 +359,70 @@ def test_resumed_wait_keeps_original_dispatch_without_reapproval_or_repetition(g
     assert call(gateway, batchId=batch_id) == result
 
 
-def test_finished_inspection_cannot_settle_pending_invocation(group):
-    import json
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+@pytest.mark.parametrize("tail", ["", "write", "dependency", "stop", "stop_before_write"])
+def test_finished_inspection_cannot_settle_pending_invocation(dispatch_case, mode, tail):
+    from threading import Event
 
-    from backend.agent.call_batch import CallBatch
-    from backend.application.external_batch import _Request, _tools
-    from tests.test_editor_menu_dispatch_lifecycle import MENU, _invoked_menu
+    gateway, owner, args, _, calls, checkpoints = dispatch_case
+    connect({"gateway": gateway, "project": args["projectPath"]}, mode)
+    stop = Event()
 
-    gateway = connect(group, "roslyn_full_auto")
-    writer = composition.AGENT_GATEWAY._write_handlers[MENU]
-    gateway._write_handlers[MENU] = replace(writer, batch_independent=True)
-    gateway._tools[READ] = composition.AGENT_GATEWAY._tools[READ]
-    steps = [{"id": "invoke", "tool": MENU, "arguments": {"menuItemPath": "GameObject/Plugin/Setup",
-                                                          "selectionGlobalObjectIds": []}},
-             {"id": "inspect", "tool": READ, "arguments": {}}]
-    batch = CallBatch("request", json.dumps({"steps": steps}), _tools(gateway.external_tools, steps),
-                      None, project_root=str(group["project"]))
-    # The shared dispatcher permits a pure inspection after this invoked command.
-    batch.index = len(steps)
-    batch.pending_step_ids = ["invoke"]
-    request = _Request(batch, steps, 0, observations=[
-        {"tool": MENU, "status": "pending", "result": _invoked_menu(), "stepIds": ["invoke"]},
-        {"tool": READ, "status": "ok", "result": {"ok": True}, "stepId": "inspect"}])
-    request.last = request.receipt()
-    result = request.public_receipt()
-    assert result["batch"]["pendingStepIds"] == ["invoke"] and "stopped" not in result["batch"]
-    assert result["status"] == result["outcome"]["status"] == "pending" and not result.get("committed")
+    def inspect(values):
+        calls.append(values.get("offset", 0))
+        if tail == "stop" or (tail == "stop_before_write" and values.get("offset") == 1):
+            stop.set()
+        return {"ok": True, "offset": 1}
+
+    gateway._tools[READ] = replace(composition.AGENT_GATEWAY._tools[READ], handler=inspect)
+    steps = [{"id": "invoke", "tool": MENU, "arguments": args},
+             {"id": "inspect", "tool": READ, "arguments": {}},
+             {"id": "page", "tool": READ, "arguments": {"offset": {"$from": "inspect", "pointer": "/offset"}}}]
+    skipped = []
+    if tail == "dependency":
+        skipped.extend([
+            {"id": "unverified", "tool": READ, "arguments": {"offset": {"$from": "invoke", "pointer": "/offset"}}},
+            {"id": "later", "tool": READ, "arguments": {}},
+        ])
+    if tail:
+        skipped.extend([{"id": "edit", "tool": MENU, "arguments": {**args, "menuItemPath": "Window/Other"}},
+                        {"id": "after", "tool": READ, "arguments": {}}])
+    with owner.external_call_cancellation(stop):
+        result = call(gateway, steps=steps + skipped)
+        if mode == "approval":
+            assert result["status"] == "awaiting_approval", str(result)[:600]
+            gateway.decide_external_mcp_confirmation(result["operationId"], "approve",
+                                                     expected_project_root=args["projectPath"], global_only=False)
+            result = call(gateway, batchId=result["batchId"])
+    expected = "cancelled" if tail in {"stop", "stop_before_write"} else "pending"
+    if tail == "stop":
+        skipped.insert(0, steps[-1])
+    assert len(checkpoints) == 1
+    assert result["batch"]["pendingStepIds"] == ["invoke"] and not result["batch"].get("committedStepIds")
+    assert result["batch"]["notExecuted"] == [step["id"] for step in skipped]
+    assert result["batch"].get("stopped") == (expected if tail else None)
+    assert result["status"] == result["outcome"]["status"] == expected and not result.get("committed")
+    assert call(gateway, batchId=result["batchId"]) == result
+    assert calls == ([MENU, 0] if tail == "stop" else [MENU, 0, 1])
+
+
+def test_pending_invocation_allows_real_preview_but_not_a_templated_apply(dispatch_case, monkeypatch):
+    from pathlib import Path
+    from tests.test_supervised_batch import asset
+
+    gateway, owner, args, _, calls, checkpoints = dispatch_case
+    state = {"gateway": gateway, "owner": owner, "project": Path(args["projectPath"])}
+    connect(state, "roslyn_full_auto")
+    editor(state, monkeypatch)
+    preview, apply, _ = props()
+    asset(state["project"], preview["arguments"]["assetPath"], "a" * 32)
+    preview["arguments"]["preview"] = True
+    apply["arguments"]["name"] = {"$from": preview["id"], "pointer": "/name"}
+    result = call(gateway, steps=[{"id": "invoke", "tool": MENU, "arguments": args}, preview, apply])
+    assert result["batch"]["notExecuted"] == [apply["id"]], str(result)[:800]
+    assert result["observations"][-1]["result"]["preview"] is True
+    assert result["status"] == "pending" and result["batch"]["pendingStepIds"] == ["invoke"]
+    assert calls == [MENU] and len(checkpoints) == 1 and not state["calls"]
 
 
 @pytest.mark.parametrize("stop_during_readback", [False, True])

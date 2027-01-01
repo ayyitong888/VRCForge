@@ -156,8 +156,8 @@ class _Request:
             # Earlier commits stand even when a later input is invalid.
             if rows:
                 result["status"] = "partial"
-        elif batch.stop_reason == "cancelled":
-            result["status"] = "cancelled"
+        elif batch.stop_reason in {"cancelled", "pending"}:
+            result["status"] = batch.stop_reason
         elif batch.stop_reason:
             status = (rows[-1].get("waitStatus") or rows[-1].get("status")) if rows else None
             result["status"] = status if status not in {None, "ok", "done", "completed", "success"} else "partial"
@@ -246,7 +246,8 @@ class _Request:
             followups = row.pop("observations", []) if row.get("waitStatus") else []
             self.observations.append(row)
             self.observations.extend(followups)
-            if not batch.advance(self.observations, None):
+            terminal = {"nextStep": "cancelled"} if stop is not None and stop.is_set() else None
+            if not batch.advance(self.observations, terminal):
                 break
         for index, row in buffered.items():
             batch.index = index + 1

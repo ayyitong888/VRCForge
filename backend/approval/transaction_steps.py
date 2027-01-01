@@ -94,9 +94,16 @@ def native_write_receipt(context, observations, *, raw_observations=()):
         result["incompleteStepIds"] = incomplete
     if status in {"ok", "done", "completed", "success"}:
         committed.extend(ids)
-    elif (remaining and not any(row["write"] for row in remaining) and raw_observations
-          and inspect_invocation(status, raw_observations[0].get("result"))):
+    elif remaining and raw_observations and inspect_invocation(status, raw_observations[0].get("result")):
         result["pendingStepIds"] = ids
+        # A blocked first read has no dispatch or argument failure to resume.
+        dependencies = resume.get("nextDependencies", {})
+        source = next((key for key in dependencies if key in ids), None)
+        if source or remaining[0]["write"]:
+            result.update(stopped=status, notExecuted=tail)
+        if source:
+            result.update(blockedInputs=dependencies[source],
+                          sourceReceipt={"executionId": resume["callId"], "stepId": source})
     else:
         result["stopped"] = status
         raw = raw_observations[0].get("result") if raw_observations else None
