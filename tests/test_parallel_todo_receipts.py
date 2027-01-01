@@ -64,14 +64,14 @@ def test_registration_respects_previous_ownership_and_user_checks(tmp_path):
     assert domain.find("b", SCOPE)["completionEvidence"] == {"0": "fresh"}
 
 
-def test_visual_rejection_reopens_each_reviewed_card_without_blocking_others(tmp_path):
+def test_visual_rejection_does_not_reopen_todos_without_a_rejected_receipt(tmp_path):
     domain = _domain(tmp_path)
     _seed(domain, [{"id": key, "title": key, "status": "completed" if key != "c" else "running"}
                    for key in ("a", "b", "c")])
-    assert domain.reopen_visual_feedback({**SCOPE, "questionId": "reject", "reviewedTodoIds": ["a", "b"],
+    assert not domain.record_visual_rejection({**SCOPE, "questionId": "reject", "reviewedTodoIds": ["a", "b"],
                                           "resolution": "fail"})
     assert {row["progressId"]: row["status"] for row in domain.project().values()} == {
-        "a": "in_progress", "b": "in_progress", "c": "running",
+        "a": "completed", "b": "completed", "c": "running",
     }
 
 
@@ -119,8 +119,9 @@ def test_same_visual_question_cannot_reopen_a_different_completed_item(tmp_path)
     domain.advance(*SCOPE.values(), [{"id": "accepted-coat", "tool": "vrcforge_call_user", "arguments": {},
         "result": {"question": "OK?", "resolution": "pass"}, "source": "authenticated_question_answer",
         "visualAcceptance": True, "reviewedTodoIds": ["coat"]}])
-    assert domain.find("coat", SCOPE)["status"] == "completed"
+    assert domain.find("coat", SCOPE)["completionEvidence"] == {"0": "accepted-coat"}
+    domain.update("coat", {**SCOPE, "status": "completed"}, ProgressEvidence())
     declined = {**SCOPE, "questionId": "shoes", "question": "OK?", "visualEvidenceTarget": "Avatar/shoes",
                 "resolution": "fail", "runtimeTaskSeed": {"requestedTool": "vrcforge_call_user"}}
-    assert not domain.reopen_visual_feedback(declined)
+    assert not domain.record_visual_rejection(declined)
     assert domain.find("coat", SCOPE)["completionEvidence"] == {"0": "accepted-coat"}

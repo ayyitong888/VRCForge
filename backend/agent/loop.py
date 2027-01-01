@@ -1812,7 +1812,7 @@ def run_turn_body(
                         legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
                         progress_steps=todo_gate_hooks.progress_scope_steps(step_tool, step_params, task_loop, steps),
                         progress_epoch=native_turn.compaction_epoch() if step_tool in {"vrcforge_progress_update", "vrcforge_progress_replace"} else 0,
-                    ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts, user_inputs, current_request), (
+                    ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts, user_inputs), (
                         bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()
                     ), (
                         result_context(session_id, turn_id, project_root, [*model_context_steps, *steps], self.tool_results,
@@ -1974,6 +1974,8 @@ def run_turn_body(
                 if progress_delta and not native_turn.cancelled():
                     delta_result = self.settle_progress_delta(session_id, project_root, progress_delta, receipt)
                     steps[-1]["progressDelta"] = loop_state[-1]["progressDelta"] = delta_result
+            if step_tool == "vrcforge_visual_feedback" and step_params.get("status"):
+                visual_feedback = self._runtime_visual_feedback(session_id, project_root)
             if step_tool in todo_gate_hooks.PROGRESS_MUTATIONS and step_timeline_outcome.get("status") == "ok":
                 if visual_feedback and ("scopeChanges" in step_params or step_params.get("status") == "cancelled"):
                     visual_feedback = self._runtime_visual_feedback(session_id, project_root)

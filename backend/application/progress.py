@@ -232,7 +232,7 @@ class ProgressWrites:
             milestone_facts=milestone_facts, publish=bool(question.get("reviewedTodoIds")),
         )
 
-    def reopen_visual(self, question: Mapping[str, Any], questions) -> None:
+    def record_visual_rejection(self, question: Mapping[str, Any], questions) -> None:
         session_id = str(question.get("sessionId") or "")
         project_root = str(question.get("projectRoot") or "")
         question_id = str(question.get("questionId") or "")
@@ -242,6 +242,6 @@ class ProgressWrites:
             if question_id not in {issue["questionId"] for issue in questions.unresolved_visual_feedback(
                     session_id=session_id, project_root=project_root)}:
                 return
-            changed = self.progress.reopen_visual_feedback(question)
+            changed = self.progress.record_visual_rejection(question)
         if changed:
             self.progress.publish(session_id, project_root)

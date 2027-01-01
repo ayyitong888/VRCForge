@@ -308,6 +308,7 @@ _CORE_TOOLS = frozenset(
         "vrcforge_progress_create",
         "vrcforge_progress_update",
         "vrcforge_progress_delete",
+        "vrcforge_visual_feedback",
         "vrcforge_ask_user",
         "vrcforge_agent_desktop_action",
         "vrcforge_call_user",

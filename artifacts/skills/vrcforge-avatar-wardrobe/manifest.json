@@ -2,10 +2,10 @@
   "id": "com.vrcforge.skills.avatar_wardrobe",
   "name": "VRChat 衣柜制作",
   "skill_name": "vrcforge-avatar-wardrobe",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "检查、搭建或扩展 VRChat 衣柜，定位换装串衣、穿模和体型残留。单独改菜单或仅修一条曲线时用对应专门知识。",
+  "description": "检查、搭建或扩展 VRChat 衣柜。衣服原本适配且没动素体时，通常用 MA 和形态键即可。换装看露肤区是否缺失、原装缩体及配件是否残留、衣料是否穿模。单独改菜单或曲线时用对应专门知识。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [

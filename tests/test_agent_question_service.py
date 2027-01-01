@@ -92,6 +92,7 @@ def test_question_projection_only_replays_new_records(tmp_path: Path, monkeypatc
     writer = _service(tmp_path, lock, [])
     reader = _service(tmp_path, lock, [])
     first = writer.create({"question": "First", "options": ["One", "Two"]})["question"]
+    assert first["purpose"] == "decision"
     original_loads = json.loads
     parsed = []
 
@@ -501,7 +502,7 @@ def test_visual_fail_and_uncertain_close_question_without_acceptance(tmp_path: P
     assert duplicate["idempotent"] is True
     assert len(dispatched) == 1
     assert dispatched[0][1]["_authenticatedQuestionFeedbackPending"] is True
-    assert ("Wait for details before editing" if resolution == "fail" else "unassessed, not rejected") in dispatched[0][2]
+    assert ("No specific defect was described." if resolution == "fail" else "unassessed, not rejected") in dispatched[0][2]
 
 
 def test_question_schema_exposes_structured_visual_resolution() -> None:
@@ -654,7 +655,7 @@ def test_visual_feedback_attachment_reaches_runtime_without_resolving_acceptance
     assert feedback["question"]["status"] == "answered"
     assert feedback["question"]["runtimeQuestionFeedbackPending"] is True
     assert dispatched[0][1]["_authenticatedUserAttachments"][0]["payloadHash"] == "a" * 64
-    assert not dispatched[0][1]["_visualClarification"]
+    assert "_visualClarification" not in dispatched[0][1]
     assert '"event": "question_answered"' in (tmp_path / "agent-questions.jsonl").read_text(encoding="utf-8")
     replayed: list[dict] = []
     restarted = AgentQuestionService(
@@ -1003,12 +1004,16 @@ def test_recheck_requires_an_open_issue_exact_owner_and_remaining_todos(tmp_path
     other = ask(rechecksQuestionId=first, reviewedTodoIds=["trim"])
     service.answer(other, {"selectedOptionId": "fail"})
     open_issues = service.unresolved_visual_feedback(session_id="s", project_root="P")
-    assert {i["questionId"]: i["reviewedTodoIds"] for i in open_issues} == {first: ["coat"], other: ["trim"]}
-    with pytest.raises(AgentQuestionServiceError):
-        ask(rechecksQuestionId=first, reviewedTodoIds=["trim"])
+    assert {i["questionId"]: i["reviewedTodoIds"] for i in open_issues} == {first: ["coat", "trim"], other: ["trim"]}
+    # A follow-up can cover only part of the original concern.
+    service.visual_feedback({"sessionId": "s", "projectRoot": "P", "questionId": first, "status": "partial",
+                             "summary": "Trim now has its own review.", "remaining": "Coat",
+                             "evidenceQuestionIds": [other]})
     passed = ask(rechecksQuestionId=first, reviewedTodoIds=["coat"])
     stale = ask(rechecksQuestionId=first, reviewedTodoIds=["coat"])
     service.answer(passed, {"selectedOptionId": "pass"})
+    service.visual_feedback({"sessionId": "s", "projectRoot": "P", "questionId": first, "status": "resolved",
+                             "summary": "Coat confirmed.", "evidenceQuestionIds": [passed]})
     with pytest.raises(AgentQuestionServiceError):
         service.answer(stale, {"selectedOptionId": "pass"})
     with pytest.raises(AgentQuestionServiceError):

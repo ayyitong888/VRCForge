@@ -212,7 +212,7 @@ def test_rejected_visual_review_appends_only_its_invalidation(tmp_path):
         "id": "question-pass", "tool": "vrcforge_ask_user", "arguments": {},
         "result": {"resolution": "pass"}, "reviewedTodoIds": ["appearance"],
     }], milestone_facts={"appearance": [accepted]})
-    assert domain.reopen_visual_feedback({
+    assert domain.record_visual_rejection({
         **SCOPE, "questionId": "question-fail", "resolution": "fail", "rechecksQuestionId": "question-pass",
         "reviewedTodoIds": ["appearance"], "answeredAt": "2026-12-12T10:00:00+00:00",
     })

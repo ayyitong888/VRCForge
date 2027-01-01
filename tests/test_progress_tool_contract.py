@@ -343,8 +343,11 @@ def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp
         })["question"]
         previous = question["questionId"]
         gateway.questions.answer(question["questionId"], {**scope, "answer": resolution, "resolution": resolution, "settleOnly": True})
-        status = gateway.progress.list(session_id="owner")["items"][0]["status"]
-        assert status == ("completed" if resolution == "pass" else "in_progress")
+        progress = gateway.progress.list(session_id="owner")["items"][0]
+        assert progress["status"] == "in_progress"
+        assert progress["completionEvidence"].get("2") == (previous if resolution == "pass" else None)
+    gateway.progress_writes.update("inspect", {**scope, "status": "completed"})
+    assert gateway.progress.find("inspect", scope)["status"] == "completed"
     assert gateway.progress.list(session_id="other")["items"][0]["status"] == "pending"
 
 

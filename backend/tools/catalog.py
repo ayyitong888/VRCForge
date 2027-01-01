@@ -25,6 +25,7 @@ EXTERNAL_AGENT_INTERNAL_TOOLS = {
     "vrcforge_agent_message",
     "vrcforge_browser",
     "vrcforge_apply_approved",
+    "vrcforge_visual_feedback",
     "vrcforge_execute_approved_shell",
     "vrcforge_vision_audit_multi",
 } | MEMORY_TOOL_NAMES | CONVERSATION_TOOL_NAMES

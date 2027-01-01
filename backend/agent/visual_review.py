@@ -9,13 +9,13 @@ from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from chat_resource_image import public_capture_previews
 
 
-def _history(ledger, session_id, project_root, chat_id, child_turn_sessions):
+def _history(ledger, session_id, project_root, chat_id, child_turn_sessions, *, client_turn_id=""):
     owners = child_turn_sessions(chat_id, session_id, project_root) if child_turn_sessions and chat_id else {}
     history = []
     project = normalize_filesystem_path(project_root)
     for source in dict.fromkeys([session_id, *owners.values()]):
         rows = ledger.read_events(
-            session_id=source, contains='"steps"', limit=0,
+            session_id=source, client_turn_id=client_turn_id, contains='"steps"', limit=0,
             predicate=lambda row: row.get("event") in {
                 "runtime_turn_completed", "runtime_turn_parked", "runtime_turn_waiting_user",
             } and row.get("projectRoot") and normalize_filesystem_path(str(row["projectRoot"])) == project,
@@ -62,6 +62,41 @@ def _changed(step):
                            result.get("commitState") == "committed"))
     return (result.get("persistent") is not False and result.get("preview") is not True
             and (committed is True or result.get("mutationApplied") is True or result.get("restored") is True))
+
+
+def frame_requests(ledger, question):
+    """Map displayed positions to retained observations without reading image bytes."""
+    from backend.agent.runtime_review import READ
+
+    session = question["sessionId"]
+    frames = question.get("reviewedCaptures", ())
+    refs = set(question.get("reviewedVisualReceiptIds") or question.get("reviewedActionIds") or ())
+    turns = dict.fromkeys(frame.get("clientTurnId") for frame in frames if frame.get("sessionId", session) == session)
+    by_uri = {}
+    for turn in filter(None, turns):
+        for step in _history(ledger, session, question["projectRoot"], "", None, client_turn_id=turn):
+            if step.get("tool") != READ or step.get("historical"):
+                continue
+            receipt = step.get("receiptId") or step.get("actionId")
+            if receipt not in refs and step.get("actionId") not in refs:
+                continue
+            for row in public_capture_previews(step.get("result")):
+                preview = row["preview"]
+                key = turn, preview["resourceUri"]
+                # The same immutable frame can appear in more than one receipt.
+                by_uri.setdefault(key, {}).setdefault(preview["captureId"], {})[receipt] = None
+    reads = []
+    for index, frame in enumerate(frames, 1):
+        matches = by_uri.get((frame.get("clientTurnId"), frame.get("resourceUri")))
+        if frame.get("sessionId", session) != session or not matches or len(matches) != 1:
+            reads.append({"imageIndex": index, "reason": "No unique original runtime observation in this session."})
+            continue
+        capture, receipts = next(iter(matches.items()))
+        reads.append({"imageIndex": index, **({"matchingReceiptIds": list(receipts)} if len(receipts) > 1 else {}),
+                      "nextRequest": {"tool": "vrcforge_read_tool_result", "arguments": {
+                          "source": "observation", "receiptId": next(iter(receipts)), "captureId": capture,
+                      }}})
+    return reads
 
 
 def current(question, ledger, child_turn_sessions):

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 
-from agent_question_service import QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION
+from backend.tasks.question_guidance import QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION
 from backend.tools.contracts import resolve_catalog_tool
 from backend.tools.modes import mode_schema
 from internal_tool_blocks import CANONICAL_TOOL_BLOCKS

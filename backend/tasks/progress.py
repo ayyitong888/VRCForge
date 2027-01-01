@@ -41,7 +41,6 @@ class ProgressTurn:
     completion_receipts: tuple[dict[str, Any], ...] = ()
     user_inputs: tuple[tuple[str, str], ...] = ()
     task_id: str = ""
-    decision_work: tuple[tuple[str, str], ...] = ()
 
     def binding_for(self, session_id: str, project_root: str) -> str:
         if bool(project_root) != bool(self.project_root):
@@ -456,13 +455,13 @@ class AgentProgressDomain:
                 previous_pages = ensure_dict(item.get("completionPages"))
                 pages = dict(previous_pages)
                 evidence = matched_checks(checks, previous, fresh_receipts, page_coverage=pages,
-                                          rechecked_questions=rechecked_questions if review_settled else ())
+                                          rechecked_questions=rechecked_questions)
                 todo_milestones.settle_checks(checks, evidence, added_milestones,
                                               received={receipt["id"] for receipt in fresh_receipts})
                 if evidence == previous and pages == previous_pages and not review_settled and not milestones_changed:
                     continue
                 reviewed = any(receipt.get("visualAcceptance") for receipt in fresh_receipts)
-                complete = (checks or reviewed) and len(evidence) == len(checks) and not remaining_reviews
+                complete = checks and not reviewed and len(evidence) == len(checks) and not remaining_reviews
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated",
                     "progressId": item["progressId"],
@@ -489,7 +488,7 @@ class AgentProgressDomain:
             # The existing progress endpoint can recover the durable update.
             pass
 
-    def reopen_visual_feedback(self, question: Mapping[str, Any]) -> bool:
+    def record_visual_rejection(self, question: Mapping[str, Any]) -> bool:
         session_id = str(question.get("sessionId") or "")
         project_root = str(question.get("projectRoot") or "")
         question_id = str(question.get("questionId") or "")
@@ -498,7 +497,7 @@ class AgentProgressDomain:
         publish = False
         with self._lock:
             items = self.scoped_todos(session_id, project_root)
-            for event in visual_feedback.reopen_updates(items, question):
+            for event in visual_feedback.rejection_updates(items, question):
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", event)
                 publish = True
         return publish

@@ -123,17 +123,16 @@ def test_visual_answer_route_after_origin_returns(tmp_path, monkeypatch, choice,
             assert completed.wait(5)
             assert results[0]["sessionId"] == first["sessionId"]
             assert results[0]["turnId"] != first["turnId"]
-            if bare_rejection:
-                assert len(prompts) == 1
-                assert results[0]["plan"]["completionGate"]["reason"] == "visual_feedback_required"
-            elif choice == "later":
+            if choice == "later":
                 assert len(prompts) == 1
                 assert results[0]["plan"]["completionGate"]["reason"] == "user_deferred"
             else:
-                assert text in prompts[1]
+                assert result["question"]["answer"] in prompts[1]
         assert gateway.questions.list(session_id="runtime-session")["questions"] == []
         states = {todo["progressId"]: todo["status"] for todo in gateway.progress.list(session_id="runtime-session")["items"]}
-        assert states == {"review": "completed" if linked and choice == "pass" else "pending", "another": "pending"}
+        assert states == {"review": "pending", "another": "pending"}
+        current = gateway.progress.find("review", {"sessionId": "runtime-session", "projectRoot": str(tmp_path)})
+        assert current["completionEvidence"].get("0") == (question["questionId"] if linked and choice == "pass" else None)
         repeated = asyncio.run(server.question_routes.app_answer_agent_question(question["questionId"], request))
         assert repeated["idempotent"] is True
     finally:
