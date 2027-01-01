@@ -5,7 +5,7 @@ from pathlib import Path
 from backend.approval.import_scope import journal_import_call, require_journal_job
 from backend.approval.restore_readback import bound_checkpoint
 from backend.common.values import ensure_dict
-from backend.unity.import_receipts import completed_import, require_matching_observation
+from backend.unity.import_receipts import completed_import, matches_refresh, require_matching_observation
 
 
 def applying_import(recovery):
@@ -186,13 +186,7 @@ def refresh_progress(journal):
     _require(job, "Refresh delivery is unknown. Do not submit another refresh.")
     if refresh is None:
         refresh = import_jobs.get_refresh_asset_database_status_sync({"projectPath": project, "jobId": job})
-    # Core's poll payload carries the project in the snapshot. Only the
-    # dispatch response also has a top-level projectPath.
-    roots = [refresh.get("projectPath"), ensure_dict(refresh.get("before")).get("project_path"),
-             ensure_dict(refresh.get("after")).get("project_path")]
-    _require(refresh.get("job_id") == job and refresh.get("tool") == "vrc_refresh_asset_database"
-             and any(roots) and all(Path(root) == Path(project) for root in roots if root),
-             "Refresh belongs to a different job or project.")
+    _require(matches_refresh(refresh, job, project), "Refresh belongs to a different job or project.")
     complete = (refresh.get("status") == "done" and refresh.get("ok") is True
                 and refresh.get("completionKnown") is True and refresh.get("readbackState") == "complete")
     return {"refreshJobId": job, "assetDatabaseRefresh": refresh, "workflowComplete": complete,

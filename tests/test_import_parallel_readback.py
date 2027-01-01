@@ -1,6 +1,7 @@
 """Only immutable package data may cross the wait for the approved Unity job."""
 
 import io
+import json
 import tarfile
 import zipfile
 from dataclasses import replace
@@ -11,9 +12,109 @@ from types import SimpleNamespace
 import pytest
 
 from backend.diagnostics.dispatch_timing import dispatch_clock
+from approved_unity_execution import current_approved_unity_execution
+from tests.test_batch_writes import group
+from tests.test_native_batch_approval import setup_group
+from tests.test_native_call_batch import batch_result
+from tests.test_unity_edit_transaction import transaction_service
+from tests.test_native_runtime_gateway import run
 from tests.test_prepared_outfit_import_writes import (
     _approved, _completed_import, _pending_import, _prepare, _project, build_outfit_import_plan, composition,
 )
+
+
+@pytest.mark.parametrize("scenario", ["manual", "stop", "failure", "shared", "late"])
+def test_imports_keep_their_own_authority_and_checkpoint(group, tmp_path, monkeypatch, scenario):
+    project, owner = group["project"], group["owner"]
+    requests, events = [], []
+    for name in ("first", "second"):
+        package = tmp_path / (name + ".unitypackage")
+        guid = ("f" if name == "first" else "a") * 32
+        with tarfile.open(package, "w:gz") as archive:
+            for leaf, data in (("pathname", f"Assets/{name}.cs"), ("asset", name), ("asset.meta", f"guid: {guid}\n")):
+                member = tarfile.TarInfo(guid + "/" + leaf)
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data.encode()))
+        requests.append({"id": name, "tool": "unity_import_outfit_package",
+                         "arguments": {"packagePath": str(package), "projectPath": str(project)}})
+        if scenario == "shared":
+            requests[-1]["atomicityGroup"] = "combined"
+    if scenario == "late":
+        requests[0]["arguments"]["waitForResult"] = True
+
+    def prepare(args, _):
+        assert "waitForResult" not in args
+        path = Path(args["packagePath"])
+        events.append(("prepare", path.stem, (project / "Assets/first.cs").exists()))
+        return _prepare(tmp_path, build_outfit_import_plan(path, project_path=project), args)
+
+    def invoke(_, name, args, **kwargs):
+        current_approved_unity_execution().claim(name, args, project).complete()
+        if name == "vrc_refresh_asset_database":
+            events.append(("refresh",))
+            return composition.backend_values.McpResult(0, "", "", {"ok": True})
+        path = Path(args["unityPackagePath"])
+        events.append(("dispatch", path.stem))
+        if scenario == "failure":
+            raise RuntimeError("Lost the response after dispatch")
+        if scenario == "late":
+            submitted.update(args)
+            return _pending_import(args, "e" * 32)
+        (project / args["expectedAssetPaths"][0]).write_text(path.stem, encoding="utf8")
+        if scenario == "stop":
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session"})
+        return _completed_import(args, ("a" if path.stem == "first" else "b") * 32)
+
+    submitted = {}
+
+    def read(args):
+        assert not any(lock.locked() for lock in owner._project_write_locks.values())
+        assert args == {"jobId": "e" * 32, "projectPath": str(project)}
+        events.append(("read", args["jobId"]))
+        return _completed_import(submitted, args["jobId"]).payload
+
+    key = "vrcforge_import_outfit_package"
+    registered = composition.AGENT_GATEWAY.approval_transactions.registered_write_handler(key)
+    owner._ports.state.write_handlers[key] = replace(
+        registered, handler=_approved(timeout_seconds=0).execute, request_preparer=prepare, verification_profile="",
+        verification_finalize_handler=None, checkpoint_prepare_handler=lambda *_: {"ok": True},
+    )
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    mode = "approval" if scenario == "manual" else "roslyn_full_auto"
+
+    def propose(steps):
+        steps[:] = requests
+
+    gateway, model = setup_group(group, monkeypatch, mode, propose=propose)
+    gateway.register_tool("vrcforge_get_unitypackage_import_status", "Read the submitted job.", "read/debug",
+                          read, write=False, polling=True)
+    run(gateway, project, message="Import both selected packages in order.", maxAgenticTurns=3)
+    if scenario == "shared":
+        assert not events and not gateway._approvals
+        assert "invalid_group" in str(batch_result(model))
+        return
+    if scenario == "manual":
+        for index in range(2):
+            pending, = [a for a in gateway._approvals.values() if a["status"] == "pending"]
+            assert sum(e[0] == "dispatch" for e in events) == index
+            owner.approve(pending["id"])
+            applied = owner.apply_approved({"approval_id": pending["id"]})
+            gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+        assert len({a["checkpoint"]["id"] for a in gateway._approvals.values()}) == 2
+        assert batch_result(model)["batch"]["committedStepIds"] == ["first", "second"]
+    expected = [("prepare", "first", False), ("dispatch", "first")]
+    if scenario == "late":
+        expected.append(("read", "e" * 32))
+        receipt = batch_result(model, call_id="group")
+        assert receipt["batch"]["notExecuted"] == ["second"]
+        assert not any("batch" in json.loads(message["content"]) for message in model.requests[-1]["messages"]
+                       if message.get("tool_call_id") == "final")
+    elif scenario != "failure":
+        expected.append(("refresh",))
+    if scenario == "manual":
+        expected.extend([("prepare", "second", True), ("dispatch", "second"), ("refresh",)])
+    assert events == expected
 
 
 @pytest.mark.parametrize("outcome", ["complete", "nested", "changed", "poll_failure"])

@@ -10,6 +10,23 @@ from backend.common import values as backend_values
 from backend.host import composition
 
 
+def test_late_refresh_reads_only_the_original_job_and_cannot_certify_import_content(tmp_path):
+    from agent_tool_wait import await_tool_observation
+
+    job = "a" * 32
+    route = import_jobs._refresh_job_next_action(str(tmp_path), job)
+    initial = {"assetDatabaseRefresh": {"job_id": job}, "nextAction": route}
+    for project, expected in ((tmp_path, "partial"), (tmp_path / "other", "unavailable")):
+        def read(target):
+            assert target == route
+            return {"result": {"tool": "vrc_refresh_asset_database", "job_id": job, "status": "done",
+                               "before": {"project_path": str(project)}, "ok": True}}
+
+        (_, _, state), = import_jobs.await_import_observation(
+            initial, read, lambda _: True, timeout=1, poll=await_tool_observation)
+        assert state == expected
+
+
 def _settings():
     return SimpleNamespace(unity_mcp_timeout_seconds=30)
 
