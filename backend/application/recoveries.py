@@ -39,7 +39,7 @@ def recheck_interrupted_apply_recovery_sync(
     def probe(recovery: dict[str, Any]) -> dict[str, Any]:
         if recovery.get("importOperation") or recovery.get("targetTool") == "vrcforge_import_outfit_package":
             result = probe_import(recovery)
-            if result.get("resolution") == "verified_partial_import":
+            if result.get("resolution") in {"verified_partial_import", "verified_import"}:
                 return {"status": "verified", "reason": result["why"], "evidence": result["readback"]}
             if result.get("status") == "job_unavailable":
                 return {

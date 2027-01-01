@@ -171,3 +171,47 @@ def match_readback(journal, status, source):
         _require(_time(terminal["completedUtc"]) == _time(status["completedUtc"])
                  and terminal["expectedAssets"] == status["expectedAssets"],
                  "Persisted and observed import completions disagree.")
+
+
+def refresh_progress(journal):
+    """Follow only the refresh submitted by this import. Recovery never dispatches a write."""
+    if not journal or not journal.get("refreshRequested"):
+        return {"workflowComplete": False, "remainingPostImportSteps": [
+            "asset_database_refresh", "temporary_materialization_cleanup_if_present"]}
+    from backend.unity import import_jobs
+
+    project = journal["projectRoot"]
+    refresh = journal.get("refreshTerminal")
+    job = journal.get("refreshJobId") or (refresh or {}).get("job_id")
+    _require(job, "Refresh delivery is unknown. Do not submit another refresh.")
+    if refresh is None:
+        refresh = import_jobs.get_refresh_asset_database_status_sync({"projectPath": project, "jobId": job})
+    # Core's poll payload carries the project in the snapshot. Only the
+    # dispatch response also has a top-level projectPath.
+    roots = [refresh.get("projectPath"), ensure_dict(refresh.get("before")).get("project_path"),
+             ensure_dict(refresh.get("after")).get("project_path")]
+    _require(refresh.get("job_id") == job and refresh.get("tool") == "vrc_refresh_asset_database"
+             and any(roots) and all(Path(root) == Path(project) for root in roots if root),
+             "Refresh belongs to a different job or project.")
+    complete = (refresh.get("status") == "done" and refresh.get("ok") is True
+                and refresh.get("completionKnown") is True and refresh.get("readbackState") == "complete")
+    return {"refreshJobId": job, "assetDatabaseRefresh": refresh, "workflowComplete": complete,
+            "remainingPostImportSteps": ["temporary_materialization_cleanup_if_present"]
+            if journal.get("materializations") else []}
+
+
+def import_outcome(proof):
+    if proof.get("workflowComplete"):
+        return {"status": "done", "resolution": "verified_import", "readback": proof,
+                "what": "Verified the original package import and its refresh.",
+                "why": "The original refresh completed and the imported assets were verified on disk and in Unity.",
+                "next": "No additional import or refresh is required."}
+    refresh = proof.get("assetDatabaseRefresh")
+    if refresh and refresh.get("completionKnown") is not True:
+        return {"status": "pending", "jobId": proof["jobId"], "readback": proof,
+                "reason": "Awaiting the original refresh result."}
+    return {"status": "partial", "resolution": "verified_partial_import", "readback": proof,
+            "what": "Verified partial UnityPackage import after Unity reconnected.",
+            "why": "The package commit is verified on disk and in Unity. Post-import steps are incomplete.",
+            "next": "Inspect the original refresh failure." if refresh else
+                    "Run refresh or continue remaining workflow steps if needed."}

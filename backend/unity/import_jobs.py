@@ -425,7 +425,9 @@ def _wait_out_unity_core_reload(call, *, write=False, ready=None):
         time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
 
-def _refresh_assets_after_outfit_import(settings: Settings, arguments: dict[str, Any]) -> dict[str, Any]:
+def _refresh_assets_after_outfit_import(
+    settings: Settings, arguments: dict[str, Any], progress: Callable | None = None,
+) -> dict[str, Any]:
     initial = ensure_dict_payload(
         backend_values.extract_tool_result_payload(_wait_out_unity_core_reload(
             lambda: invoke_unity_mcp(settings, "vrc_refresh_asset_database", arguments),
@@ -433,6 +435,8 @@ def _refresh_assets_after_outfit_import(settings: Settings, arguments: dict[str,
         )),
         "prepared outfit import refresh",
     )
+    if progress and initial.get("job_id"):
+        progress(refreshJobId=initial["job_id"])
     result = poll_unity_async_job_sync(
         settings, initial, label="refresh asset database", timeout_seconds=180.0,
     )

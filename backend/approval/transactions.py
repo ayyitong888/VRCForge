@@ -4864,7 +4864,7 @@ class AgentApprovalTransactionService:
                 source_cleanup = {"performed": False, "required": True, "errors": [str(exc)[:400]]}
             if source_cleanup is not None:
                 saved = self._ports.checkpoint.append_apply_recovery_entry({**saved, "sourceCleanup": source_cleanup})
-        elif saved.get("importOperation") and resolution == "verified_partial_import":
+        elif saved.get("importOperation") and resolution in {"verified_partial_import", "verified_import"}:
             from unity_import_recovery import release_verified_import_sources
             import tarfile
 
@@ -5025,6 +5025,7 @@ class AgentApprovalTransactionService:
         self, arguments: Mapping[str, Any], status: Mapping[str, Any],
     ) -> list[dict[str, Any]]:
         """Resolve only a host-witnessed, independently read-back single import."""
+        from backend.approval.import_recovery_reconcile import import_outcome
         from unity_import_recovery import verify_interrupted_package_import
         import tarfile
 
@@ -5056,15 +5057,15 @@ class AgentApprovalTransactionService:
                     self._ports.append_audit({"event": "unitypackage_import_recovery_not_reconciled",
                                               "recoveryId": recovery.get("id"), "reason": str(exc)[:400]})
                     continue
+                outcome = import_outcome(proof)
+                if outcome["status"] == "pending":
+                    continue
                 saved = self._finish_apply_recovery(
-                    recovery, status="partial", resolution="verified_partial_import", result_summary=proof, job_id=proof["jobId"],
-                    note="The single package commit was independently verified. The original execution remains incomplete; refresh requires normal approval.",
-                    readback=proof,
-                    what="Verified partial UnityPackage import after interruption.",
-                    why="Package assets were imported and verified on disk/Unity, while post-import workflow steps did not finish.",
-                    next_step="Continue with refresh or remaining workflow steps if needed.",
+                    recovery, status=outcome["status"], resolution=outcome["resolution"], result_summary=proof,
+                    job_id=proof["jobId"], readback=proof,
+                    what=outcome["what"], why=outcome["why"], next_step=outcome["next"],
                     needs_user_attention=False,
-                    auto_reconcile_status="partial",
+                    auto_reconcile_status=outcome["status"],
                     auto_reconcile_reason="",
                     expected=recovery,
                 )
@@ -5363,7 +5364,7 @@ class AgentApprovalTransactionService:
                 error="",
                 note=str(probe.get("note") or ""),
                 result_summary=summarize_params(readback_payload or dict(probe)),
-                job_id=readback_payload["jobId"] if probe.get("resolution") == "verified_partial_import" else "",
+                job_id=readback_payload["jobId"] if probe.get("resolution") in {"verified_partial_import", "verified_import"} else "",
                 readback=readback_payload,
                 what=str(probe.get("what") or f"Auto-readback confirmed '{probe_status}' for {target_label}."),
                 why=str(probe.get("why") or "Unity reconnected and readback matched a terminal state."),
@@ -5515,11 +5516,14 @@ class AgentApprovalTransactionService:
             check = {"checkedAt": checked_at, **result}
             update = {"id": recovery_id, "createdAt": recovery.get("createdAt"), "lastRecheck": check}
             proof = ensure_dict(result.get("evidence"))
-            if verified and proof.get("schema") == "vrcforge.verified_partial_import.v1":
+            if verified and proof.get("schema") in {"vrcforge.verified_partial_import.v1", "vrcforge.verified_import.v1"}:
+                from backend.approval.import_recovery_reconcile import import_outcome
+                outcome = import_outcome(proof)
                 saved = self._finish_apply_recovery(
-                    {**recovery, "lastRecheck": check}, status="partial", resolution="verified_partial_import",
+                    {**recovery, "lastRecheck": check}, status=outcome["status"], resolution=outcome["resolution"],
+                    what=outcome["what"], why=outcome["why"], next_step=outcome["next"],
                     result_summary=proof, readback=proof, job_id=proof["jobId"], needs_user_attention=False,
-                    auto_reconcile_status="partial", auto_reconcile_reason="", expected=recovery,
+                    auto_reconcile_status=outcome["status"], auto_reconcile_reason="", expected=recovery,
                 )
             else:
                 if result.get("importJobUnavailable") is True or result.get("reason") == "unitypackage_import_job_not_found":
