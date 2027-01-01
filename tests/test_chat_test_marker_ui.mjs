@@ -1,63 +1,60 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { createRequire } from "node:module";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace, unity } from "./test_sidebar_project_navigation_ui.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const menu = fs.readFileSync(path.join(root, "src/components/sidebar/sidebar-menus.tsx"), "utf8");
-const sessions = fs.readFileSync(path.join(root, "src/hooks/use-chat-sessions.ts"), "utf8");
-const sidebar = fs.readFileSync(path.join(root, "src/components/sidebar/sidebar.tsx"), "utf8");
-const appSidebar = fs.readFileSync(path.join(root, "src/components/sidebar/app-sidebar.tsx"), "utf8");
-const runController = fs.readFileSync(path.join(root, "src/features/chat/turns/use-chat-run-controller.ts"), "utf8");
-const localeFiles = ["en-US.json", "zh-CN.json", "zh-TW.json", "ja-JP.json"];
-
-assert.match(menu, /onToggleTestChat: \(chatId: string\) => void/);
-assert.match(menu, /chat\.isTestChat\s*\?/);
-assert.match(menu, /markTestChat/);
-assert.match(menu, /unmarkTestChat/);
-assert.match(sessions, /function toggleTestChat\(chatId: string\)/);
-assert.match(sessions, /isTestChat: !chat\.isTestChat/);
-assert.match(fs.readFileSync(path.join(root, "src/features/chat/history/stored-chat.ts"), "utf8"), /isTestChat: chat\.isTestChat === true/);
-assert.match(sidebar, /data-vrcforge-chat-id/);
-assert.doesNotMatch(sidebar, /isTestChat/, "the Test Chats group owns the marker, so no extra row badge is rendered");
-assert.match(appSidebar, /chatSidebar\.testChats/);
-assert.match(appSidebar, /sidebar\.testChats/);
-for (const localeFile of localeFiles) {
-  const locale = JSON.parse(fs.readFileSync(path.join(root, "src/locales", localeFile), "utf8"));
-  assert.equal(typeof locale.sidebar?.testChats, "string");
-  assert.equal(typeof locale.contextMenu?.markTestChat, "string");
-  assert.equal(typeof locale.contextMenu?.unmarkTestChat, "string");
+const require = createRequire(import.meta.url);
+for (const localeName of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
+  const locale = require("../src/locales/" + localeName + ".json");
+  assert.ok(locale.sidebar.testChats.trim());
+  assert.ok(locale.contextMenu.markTestChat.trim());
+  assert.ok(locale.contextMenu.unmarkTestChat.trim());
 }
-// Test classification is display/storage metadata only; it must not enter the
-// provider request construction path.
-assert.doesNotMatch(runController, /isTestChat/);
 
-// The request helper uses the browser global even when running the isolated
-// payload contract check under Node. Keep this shim local to the test; it does
-// not alter the production request path.
-globalThis.window = {
-  setTimeout: globalThis.setTimeout,
-  clearTimeout: globalThis.clearTimeout,
-};
+const fixture = await createStartupBrowserFixture();
+try {
+  const chat = history("sample", unity);
+  const { page, errors } = await openWorkspace(fixture.openStartup, { chats: [chat] });
+  const row = page.locator('[data-vrcforge-chat-id="sample"]');
+  const group = page.getByText(en.sidebar.testChats, { exact: true });
+  await row.click();
+  await page.getByText(chat.items[0].text, { exact: true }).first().waitFor();
+  const originalText = await row.textContent();
+  assert.equal(await group.count(), 0);
+  const changeMarker = async (label, expected) => {
+    await row.click({ button: "right" });
+    const save = page.waitForRequest(request => request.url().endsWith("/api/app/chats/single") &&
+      request.postDataJSON().chatPatch?.metadataPatch?.some(change => change.path === "/isTestChat" && change.value === expected));
+    await page.getByText(label, { exact: true }).click();
+    const saved = (await save).postDataJSON();
+    assert.equal(saved.chatId, chat.id);
+    assert.deepEqual(saved.chatPatch.itemOrder, [chat.items[0].id]);
+    assert.deepEqual(saved.chatPatch.itemPatches, {});
+    await group.waitFor({ state: expected ? "visible" : "hidden" });
+    assert.equal(await row.textContent(), originalText, "the group conveys test status without a duplicate badge");
+  };
+  await changeMarker(en.contextMenu.markTestChat, true);
+  await changeMarker(en.contextMenu.unmarkTestChat, false);
+  await page.close();
+  assert.deepEqual(errors, []);
 
-const runtimeBundle = await build({ entryPoints: ["src/lib/api/agent-runtime.ts"], bundle: true, write: false, format: "esm", platform: "node" });
-const { sendAgentMessage } = await import(`data:text/javascript;base64,${Buffer.from(runtimeBundle.outputFiles[0].text).toString("base64")}`);
-let sentPayload;
-globalThis.fetch = async (_url, options) => {
-  sentPayload = JSON.parse(options.body);
-  return new Response(JSON.stringify({ ok: true, status: "completed" }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-};
-await sendAgentMessage("http://127.0.0.1:1", "Please inspect this avatar.", undefined, [], undefined, {
-  chatId: "acceptance-chat",
-  projectPath: "D:/AvatarProject",
-  projectType: "unity",
-});
-assert.equal(sentPayload.projectPath, "D:/AvatarProject");
-assert.equal(sentPayload.message, "Please inspect this avatar.");
-assert.equal(Object.hasOwn(sentPayload, "isTestChat"), false);
-
-console.log("explicit test-chat marker UI/storage wiring passed");
+  const restored = await openWorkspace(fixture.openStartup, { chats: [{ ...chat, isTestChat: true }] });
+  const marker = restored.page.getByText(en.sidebar.testChats, { exact: true });
+  await marker.waitFor();
+  await restored.page.locator('[data-vrcforge-chat-id="sample"]').click();
+  await restored.page.getByText(chat.items[0].text, { exact: true }).first().waitFor();
+  const message = "Please inspect the current project.";
+  await restored.composer.fill(message);
+  const sent = restored.page.waitForRequest("**/api/app/agent/message");
+  await restored.composer.press("Enter");
+  const body = (await sent).postDataJSON();
+  assert.equal(body.chatId, chat.id);
+  assert.equal(body.projectPath, unity.path);
+  assert.equal(body.projectType, "unity");
+  assert.equal(body.message, message);
+  assert.equal(Object.hasOwn(body, "isTestChat"), false);
+  assert.deepEqual(restored.errors, []);
+  console.log("PASS: marking, unmarking and restoring a test chat affect storage and grouping only.");
+} finally {
+  await fixture.close();
+}

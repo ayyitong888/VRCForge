@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { createServer } from "vite";
@@ -22,9 +25,19 @@ async function checkStartupReads(page, retry) {
 }
 
 export async function createStartupBrowserFixture() {
-  const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false } });
-  let browser;
+  const cacheDir = await mkdtemp(join(tmpdir(), "vrcforge-browser-"));
+  let browser, server;
+  async function close() {
+    try {
+      await Promise.all([browser?.close(), server?.close()]);
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
   try {
+    server = await createServer({ cacheDir, configLoader: "runner",
+      server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false },
+    });
     await server.listen();
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
     browser = await chromium.launch({
@@ -120,16 +133,9 @@ export async function createStartupBrowserFixture() {
       return page;
     }
 
-    return {
-      openStartup,
-      async close() {
-        await browser.close();
-        await server.close();
-      },
-    };
+    return { openStartup, close };
   } catch (error) {
-    await browser?.close();
-    await server.close();
+    await close();
     throw error;
   }
 }
