@@ -7,6 +7,7 @@ from backend.agent.runtime_review import (
     START, diagnostic, observation_evidence, observation_index, original_observation, record_seen,
 )
 from backend.tasks.todo_gates import CAPTURE_TOOLS
+from backend.unity.observation_series import sample_position
 from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from chat_resource_image import public_capture_previews
 
@@ -138,13 +139,27 @@ def resolve(arguments, session_id, project_root, steps, client_turn_id, chat_id,
     shown = reviewed_visual_observations(current, observations, requested_ids, order)
     selected = [row for row in observations if row["actionId"] in requested_ids]
     frames = {}
+    positions = {}
     for row in shown:
         if not (uri := row.get("resourceUri")):
             continue
-        owner = current[row["occurrence"]].get("captureSessionId")
+        step = current[row["occurrence"]]
+        owner = step.get("captureSessionId")
+        if row.get("runtimeObservation") and row["occurrence"] not in positions:
+            result = step["result"]
+            source = {key: result[key] for key in ("avatarPath", "avatarInstanceId", "observationRunId", "taskIndex")
+                      if key in result}
+            positions[row["occurrence"]] = {
+                view["resourceUri"]: {**source, **sample_position(result, frame, view)}
+                for frame in ensure_list(result.get("frames")) if isinstance(frame, dict)
+                for view in (frame, *ensure_list(frame.get("additionalViews")))
+                if isinstance(view, dict) and view.get("resourceUri")
+            }
+        observed = positions.get(row["occurrence"], {}).get(uri)
         frames[row["captureId"]] = {
             "resourceUri": uri, "label": row["angle"], "clientTurnId": row.get("clientTurnId") or client_turn_id,
             **({"sessionId": owner} if owner and owner != session_id else {}),
+            **({"observation": observed} if observed else {}),
         }
     # The question's comparisons refer to its own order, not the ledger's chronology.
     images = {"reviewedCaptures": [frames[key] for key in order or frames if key in frames]}
@@ -197,7 +212,7 @@ def _review_facts(ordered, shown, images, issue):
             facts["incomplete"] = True
         facts["observations"] = [{key: group[key] for key in (
             "observationRunId", "avatarPath", "stateIndex", "coverageComplete",
-            "confirmedFindings", "unreadTaskIndices", "uncoveredRegions",
+            "confirmedFindings", "transientFindings", "unreadTaskIndices", "uncoveredRegions",
         )} for group in groups]
     if any(row.get("clipping") for row in shown) or any(
             group["confirmedFindings"] for group in facts.get("observations", ())):

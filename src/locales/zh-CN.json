@@ -2717,6 +2717,11 @@
       "unread": "未读取的子任务编号 {{tasks}}",
       "uncovered": "未测区域 {{regions}}",
       "preference": "此处通过只记录外观偏好，技术验收仍待完成。",
+      "camera": "机位 {{index}}",
+      "baseline": "基准",
+      "switch": "刚切换",
+      "follow_up": "稍后复查",
+      "transient": "稳定性未确认时，采样 {{samples}} 测到 {{count}} 个穿出顶点。",
       "additionalCaptures": "其他实拍"
     },
     "label": "智能体提问",

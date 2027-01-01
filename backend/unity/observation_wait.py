@@ -19,6 +19,7 @@ def await_results(initial, read, wait, *, timeout, poll):
     identity = {key: start[key] for key in ("schema", "avatarPath", "coreIdentity", "avatarInstanceId",
                 "animatorInstanceId", "managerPath", "scenePath", "observationRunId") if key in start}
     pending = [(first, 0, 0)]
+    complete = True
     while pending:
         route, index, page = pending.pop(0)
         if not wait(0):
@@ -37,44 +38,56 @@ def await_results(initial, read, wait, *, timeout, poll):
             and (item.get("outcome") or {}).get("status") not in {"needs_user_action", "awaiting_approval"},
         )
         result = ensure_dict(payload.get("result"))
-        if not matches(payload):
+        outcome = (payload.get("outcome") or {}).get("status")
+        if outcome in {"needs_user_action", "awaiting_approval"}:
+            state = outcome
+        elif (pending and result.get("ok") is False and not result.get("jobId")
+              and not result.get("status") and payload.get("status") != "blocked"):
+            # This reader has no job to return. Only other, already supplied cursors remain usable.
+            complete = False
+            state = "reading"
+        elif not matches(payload):
             # Never associate an unrelated job (or its images) with this start.
             if result.get("schema") == start.get("schema") and result.get("jobId"):
                 payload = {"status": "failed", "result": {"ok": False, "jobId": jobs[index],
                            "error": "Observation target or job changed during readback."},
                            "outcome": {"status": "failed", "summary": "Observation identity changed."}}
             state = "unavailable"
-        elif (payload.get("outcome") or {}).get("status") in {"needs_user_action", "awaiting_approval"}:
-            state = payload["outcome"]["status"]
         elif result.get("status") == "pending":
             state = "pending" if expired else "cancelled"
         elif result.get("ok") is False or result.get("status") in {"partial", "failed", "interrupted", "cancelled"}:
             state = "failed"
         elif (result.get("status") != "completed" or result.get("verified") is not True
               or ensure_dict(result.get("readback")).get("jobId") != jobs[index]
-              or result.get("coverageComplete") is False or result.get("undersampled")
               or result.get("taskIndex", index) != index or result.get("taskCount", len(jobs)) != len(jobs)
               or start.get("taskCount", len(jobs)) != len(jobs) or len(set(jobs)) != len(jobs)):
             state = "incomplete"
         else:
-            state = "completed"
+            # A verified but undersampled job can still point to other requested evidence.
+            complete &= result.get("coverageComplete") is not False and not result.get("undersampled")
             if not page and index + 1 < len(jobs):
                 pending.insert(0, (result.get("nextTaskRequest"), index + 1, 0))
             if result.get("hasMore") or result.get("detailTruncated") or result.get("truncated"):
                 pending.append((result.get("nextRequest"), index, page + 1))
-            if pending:
+            state = "reading"
+        if state == "reading":
+            while pending:
                 following, next_index, next_page = pending[0]
-                cursor = (following or {}).get("arguments") or {}
+                following = ensure_dict(following)
+                cursor = ensure_dict(following.get("arguments"))
                 if (not following or following.get("tool") != first["tool"]
                         or cursor.get("jobId") != jobs[next_index] or cursor.get("detailPage", 0) != next_page
                         or any(cursor.get(k) != origin.get(k) for k in ("projectPath", "avatarPath", "executionTarget"))):
-                    state = "incomplete"
-                elif not wait(0):
+                    complete = False
+                    pending.pop(0)
+                    continue
+                if not wait(0):
                     state = "cancelled"
                 elif monotonic() >= deadline:
                     state = "pending"
-                else:
-                    state = "reading"
+                break
+            else:
+                state = "completed" if complete else "incomplete"
         yield route, payload, state
         if state != "reading":
             return

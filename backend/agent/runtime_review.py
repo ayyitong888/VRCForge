@@ -75,7 +75,7 @@ def observation_index(steps, receipt_id, capture_id):
             page["views"].append({"captureId": preview["captureId"], "angle": row["angle"]})
             if capture_id:
                 page["preview"] = {**preview, **_preview_dimensions(result, preview["resourceUri"])}
-    if not page["views"]:
+    if not page["views"] and (capture_id or "sourceStatus" not in page):
         raise ValueError("This captureId does not belong to the selected observation.")
     return page
 
@@ -90,17 +90,24 @@ def _preview_dimensions(result, uri):
 
 
 def _runtime_views(page, steps, step, result, capture_id):
-    if (result.get("schema") != "vrcforge.runtime_observation.v1" or result.get("ok") is not True
-            or result.get("verified") is not True or result.get("status") != "completed"):
-        raise ValueError("This receipt has no verified completed observation. Read its original text for details.")
-    seen = _delivered_capture_ids(steps, step)
+    if result.get("schema") != "vrcforge.runtime_observation.v1" or not result.get("jobId"):
+        raise ValueError("This receipt has no runtime observation. Read its original text for details.")
     job = result["jobId"]
     start = next((s for s in steps if s.get("tool") == START
                   and ensure_dict(s.get("result")).get("jobId") == (result.get("observationRunId") or job)), {})
-    page.update(jobId=job, avatarPath=result["avatarPath"],
+    page.update({key: result[key] for key in (*observation_sheets.SOURCE_FIELDS, "taskCount", "requestedFrameCount",
+                 "sampledFrameCount", "undersampled", "detailPage", "detailTruncated") if key in result})
+    page.update(sourceStatus=result.get("status"), sourceVerified=result.get("verified"),
                 startObservedAt=start.get("harnessObservedAt") or start.get("observedAt"),
                 sourceHasMore=result.get("hasMore"), sourceTruncated=result.get("truncated"),
                 sourceCoverageComplete=result.get("coverageComplete"))
+    if result.get("ok") is not True or result.get("verified") is not True or result.get("status") != "completed":
+        if capture_id:
+            raise ValueError("This receipt has no verified completed observation. Read its original text for details.")
+        if result.get("error"):
+            page["sourceError"] = summarize_text(result["error"], 400)
+        return
+    seen = _delivered_capture_ids(steps, step)
     for group in observation_sheets.groups(result, MAX_SHEETS):
         if "error" in group:
             raise ValueError(group["error"])
@@ -109,7 +116,8 @@ def _runtime_views(page, steps, step, result, capture_id):
             if capture_id and capture_id != identity:
                 continue
             page["views"].append({"captureId": identity, "deliveryRecorded": identity in seen,
-                **{key: cell[key] for key in ("sampleIndex", "viewIndex", "viewRegion") if key in cell}})
+                "resourcePublished": bool(cell["resourceUri"]),
+                **{key: cell[key] for key in observation_sheets.POSITION_FIELDS if key in cell}})
             if capture_id:
                 page["historicalFrame"] = cell
 
@@ -150,11 +158,11 @@ def record_seen(steps, media):
                 file_indices = {view.get("fileIndex") for view in views
                                 if isinstance(view, dict) and type(view.get("fileIndex")) is int
                                 and 0 <= view["fileIndex"] < 33}
-                key = (tool, job, None if tool == READ else source.get("actionId"))
+                key = (tool, job, source.get("actionId"))
                 jobs.setdefault(key, set()).update(f"{job}:{index}" for index in file_indices)
     for step in pending:
-        key = (step["tool"], step["result"].get("jobId"), None if step["tool"] == READ else step.get("actionId"))
-        if ids := jobs.get(key):
+        key = (step["tool"], step["result"].get("jobId"), step.get("actionId"))
+        if key[2] and (ids := jobs.get(key)):
             step["modelSeenCaptureIds"] = sorted(ids)
 
 
@@ -219,7 +227,8 @@ def observation_evidence(steps):
                     "stateIndex": state_index, "parameters": [dict(p) for p in params],
                     "captureIds": set(), "modelSeenCaptureIds": set(), "diagnosticCaptureIds": set(),
                     "temporaryHiddenCaptureIds": set(),
-                    "confirmedFindings": {}, "unreadTaskIndices": set(), "uncoveredRegions": set(),
+                    "confirmedFindings": {}, "transientFindings": {},
+                    "unreadTaskIndices": set(), "uncoveredRegions": set(),
                     "taskIndices": set(), "validTaskIndices": set(), "expectedTaskIndices": set(),
                     "coverageComplete": True, "startedAt": (start.get("startedAt")
                         or starts[run_id].get("harnessObservedAt") or starts[run_id].get("visualObservedAt")
@@ -231,12 +240,13 @@ def observation_evidence(steps):
                 group["expectedTaskIndices"].update(row["taskIndex"] for row in receipts
                     if state_index in ensure_list(row.get("stateIndices")) and type(row.get("taskIndex")) is int)
                 # Visibility and restoration affect clearance, not a protrusion measured in this state.
-                measurement_valid = (
+                measurement_bound = (
                     identity_verified and (timed or (task_receipt.get("status") == "completed" and state_index in task_states))
-                    and result.get("verified") is True and sample_index in settled
+                    and result.get("verified") is True and type(sample_index) is int and sample_index >= 0
                     and all(p.get("matches") is True and p.get("expected") is not None
                             and p.get("expected") == p.get("actual") for p in params)
                 )
+                measurement_valid = measurement_bound and sample_index in settled
                 sample_valid = (
                     measurement_valid and result.get("status") == "completed"
                     and (timed or result.get("runStatus") == "completed")
@@ -276,24 +286,26 @@ def observation_evidence(steps):
                 elif sample_index in settled:
                     group["coverageComplete"] = False
                     group["uncoveredRegions"].add(f"task:{task_index}:state:{state_index}")
-                if not measurement_valid:
+                if not measurement_bound:
                     continue
+                # Keep measured switch-time evidence separate from delayed review findings.
+                findings = group["confirmedFindings" if measurement_valid else "transientFindings"]
                 regions = list(rows(frame, "regions"))
-                if not regions:
+                if measurement_valid and not regions:
                     group["uncoveredRegions"].add(f"state:{state_index}")
                 for region_index, region in enumerate(regions):
                     measurement = ensure_dict(region.get("measurement"))
                     mesh = ensure_dict(measurement.get("meshCoverage"))
                     region_name = str(region.get("region") or frame.get("viewRegion")
                                       or f"sample:{sample_index}:region:{region_index}")
-                    if not mesh or mesh.get("complete") is not True or mesh.get("unmeasuredPairs"):
+                    if measurement_valid and (not mesh or mesh.get("complete") is not True or mesh.get("unmeasuredPairs")):
                         group["uncoveredRegions"].add(region_name)
                     for pair in rows(mesh, "pairs"):
                         count = pair.get("confirmedProtrudingCount")
                         if type(count) is not int or count <= 0:
                             continue
                         finding_key = (region_name, pair.get("innerPath"), pair.get("outerPath"))
-                        finding = group["confirmedFindings"].setdefault(finding_key, {
+                        finding = findings.setdefault(finding_key, {
                             "region": region_name, "innerPath": pair.get("innerPath"),
                             "outerPath": pair.get("outerPath"), "confirmedProtrudingCount": count,
                             "taskIndices": set(), "sampleIndices": set(),
@@ -317,8 +329,9 @@ def observation_evidence(steps):
             group["temporaryHiddenCaptureIds"] = sorted(group["temporaryHiddenCaptureIds"])
             group["unreadTaskIndices"] = sorted(group["unreadTaskIndices"])
             group["uncoveredRegions"] = sorted(group["uncoveredRegions"])
-            group["confirmedFindings"] = [{**finding, "taskIndices": sorted(finding["taskIndices"]),
-                "sampleIndices": sorted(finding["sampleIndices"])} for finding in group["confirmedFindings"].values()]
+            for kind in ("confirmedFindings", "transientFindings"):
+                group[kind] = [{**finding, "taskIndices": sorted(finding["taskIndices"]),
+                    "sampleIndices": sorted(finding["sampleIndices"])} for finding in group[kind].values()]
             for key in ("taskIndices", "validTaskIndices", "expectedTaskIndices"):
                 group.pop(key)
             output.append(group)

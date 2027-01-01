@@ -272,3 +272,39 @@ def test_direct_control_and_menu_click_are_independent_steps_in_one_running_play
     wire = batch_result(model)
     assert calls == requests, str(wire)[-1100:]
     assert wire["batch"]["committedStepIds"] == ["1", "2"]
+
+
+@pytest.mark.parametrize("gap", ["undersampled", "coverage", "missing_next_task", "missing_page", "expired_sibling"])
+def test_incomplete_task_keeps_other_returned_cursors_without_claiming_complete(gap):
+    from backend.unity.observation_wait import await_results
+
+    a, b = "a" * 32, "b" * 32
+    first, sibling = target("Project", a), target("Project", b)
+    detail, other_detail = target("Project", a, 1), target("Project", b, 1)
+    start = receipt(nextAction=first, taskReceipts=[{"jobId": a}, {"jobId": b}])
+    calls = []
+
+    def read(route):
+        calls.append(route)
+        job = route["arguments"]["jobId"]
+        result = receipt("completed", jobId=job, readback={"jobId": job}, taskIndex=int(job == b))
+        if route == first:
+            result.update(coverageComplete=gap != "coverage", undersampled=gap == "undersampled",
+                          hasMore=True, nextRequest=None if gap == "missing_page" else detail,
+                          nextTaskRequest=None if gap == "missing_next_task" else sibling)
+        elif route == sibling:
+            if gap == "expired_sibling":
+                return {"result": {"ok": False, "error": "Job no longer available"}}
+            result.update(hasMore=True, nextRequest=other_detail)
+        return {"result": result}
+
+    results = list(await_results(start, read, lambda _: True, timeout=10, poll=agent_tool_wait.await_tool_observation))
+    expected = [first]
+    if gap != "missing_next_task":
+        expected.append(sibling)
+    if gap != "missing_page":
+        expected.append(detail)
+    if gap not in ("missing_next_task", "expired_sibling"):
+        expected.append(other_detail)
+    assert calls == expected
+    assert results[-1][-1] == "incomplete"

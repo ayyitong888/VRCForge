@@ -69,7 +69,12 @@ def test_switch_frames_are_diagnostic_even_when_the_animator_reports_no_transiti
     assert "states" not in projected["frames"][0]
     parts = collect_tool_images([step], reader, str(tmp_path))
     views = [v for p in parts[::2] for v in json.loads(p["text"].partition(": ")[2])["views"]]
-    assert views == [dict(sampleIndex=i // 2 - 1, viewIndex=i % 2, fileIndex=i) for i in range(14)]
+    for i, view in enumerate(views):
+        frame = raw["frames"][i // 2]
+        assert view == dict(sampleIndex=i // 2 - 1, viewIndex=i % 2, fileIndex=i,
+                            actualElapsedSeconds=frame["actualElapsedSeconds"], parameterValue=frame["parameterValue"],
+                            stability=frame["stability"], **({"sampleRole": "baseline"} if i < 2 else {}))
+    assert len(views) == 14
 
 
 def test_timed_observation_needs_a_later_matching_sample_after_each_change():
@@ -110,8 +115,8 @@ def test_four_ordered_sheets_reuse_only_current_owned_pixels(tmp_path, monkeypat
     images = pixels(parts)
     assert [im.size for im in images] == [(1024, 1024)] * 3 + [(1024, 512)]
     labels = [v for p in parts[::2] for v in json.loads(p["text"].partition(": ")[2])["views"]]
-    assert labels == [dict(sampleIndex=i // 2 - 1, viewIndex=i % 2, fileIndex=i)
-                      for i in range(14)]
+    assert labels == [dict(sampleIndex=i // 2 - 1, viewIndex=i % 2, fileIndex=i, actualElapsedSeconds=0,
+                           **({"sampleRole": "baseline"} if i < 2 else {})) for i in range(14)]
     for i in range(14):
         x, y = i % 2 * 512, i // 2 % 2 * 512
         tile = images[i // 4].crop((x, y, x + 512, y + 512))
@@ -130,7 +135,7 @@ def test_four_ordered_sheets_reuse_only_current_owned_pixels(tmp_path, monkeypat
     Path(other["imagePath"]).write_bytes(b"changed")
     missing = project()
     assert len(pixels(missing)) == 3
-    assert "sample -1, view 1" in missing[0]["text"] and "image unavailable" in missing[0]["text"]
+    assert "baseline, view 1" in missing[0]["text"] and "image unavailable" in missing[0]["text"]
 
 
 def test_incomplete_or_oversized_observation_is_not_a_complete_image(tmp_path):

@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { build } from "esbuild";
 
 const root = process.cwd();
+const reviewLabels = JSON.parse(await fs.readFile(path.join(root, "src/locales/en-US.json"), "utf8")).questionCard.visualCheckpoint;
 const replay = process.env.VRCFORGE_OBSERVATION_REPLAY
   ? JSON.parse(await fs.readFile(process.env.VRCFORGE_OBSERVATION_REPLAY, "utf8")) : null;
 const temp = await fs.mkdtemp(path.join(root, "tests", ".visual-checkpoint-question-"));
@@ -46,10 +47,13 @@ function Fixture() {
     reviewedCaptures: [...current.reviewedCaptures, ...Array.from({ length: 14 }, (_, index) => {
       const uri = new URL(${JSON.stringify(observation)});
       uri.pathname = "/" + "a".repeat(32) + "/frames/" + (index + 4);
-      return { resourceUri: uri.href, label: "detail " + index, clientTurnId: "turn-first" };
+      return { resourceUri: uri.href, label: "detail " + index, clientTurnId: "turn-first",
+        observation: { avatarPath: "Test avatar", avatarInstanceId: 713, viewIndex: 0, sourceViewIndex: 3,
+          sampleIndex: index - 1, sampleRole: index === 0 ? "baseline" : "sample", actualElapsedSeconds: index / 4 } };
     })],
     reviewFacts: { status: "clipping", incomplete: true, observations: [{
       avatarPath: "Avatar", confirmedFindings: [{ region: "sleeve", confirmedProtrudingCount: 3 }],
+      transientFindings: [{ region: "elbow", sampleIndices: [0], confirmedProtrudingCount: 2 }],
       unreadTaskIndices: [1], uncoveredRegions: ["shoes"],
     }] },
   }));
@@ -90,7 +94,7 @@ await build({
   plugins: [{ name: "visual-checkpoint-mocks", setup(plugin) {
     plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "translation", namespace: "checkpoint" }));
     plugin.onLoad({ filter: /.*/, namespace: "checkpoint" }, () => ({
-    contents: 'export const initReactI18next={type:"3rdParty",init(){}}; export const useTranslation=()=>({i18n:{language:"en-US",resolvedLanguage:"en-US"},t:(key,fallback,vars)=>String({"chat.imageUnavailable":"Image unavailable","questionCard.title":"Visual review","questionCard.label":"Agent question","questionCard.visualCheckpoint.options.pass":"Approve","questionCard.visualCheckpoint.options.fail":"Needs changes","questionCard.visualCheckpoint.notePlaceholder":"Describe what needs changing...","questionCard.visualCheckpoint.clipping":"Clipping detected","questionCard.visualCheckpoint.incomplete":"Coverage incomplete","questionCard.visualCheckpoint.preference":"Appearance only","questionCard.customPlaceholder":"Type another answer...","questionCard.replyInChat":"Reply in chat","common.cancel":"Cancel","common.expand":"Details","chat.send":"Send","questionCard.skip":"Skip","questionCard.skipAnswer":"Skipped"}[key]|| (typeof fallback==="string"?fallback:key)).replace(/{{(\\w+)}}/g,(_,name)=>vars?.[name]??"{{"+name+"}}")});',
+    contents: "const labels = " + JSON.stringify(reviewLabels) + "; " + 'export const initReactI18next={type:"3rdParty",init(){}}; export const useTranslation=()=>({i18n:{language:"en-US",resolvedLanguage:"en-US"},t:(key,fallback,vars)=>String({"chat.imageUnavailable":"Image unavailable","questionCard.title":"Visual review","questionCard.label":"Agent question","questionCard.visualCheckpoint.options.pass":"Approve","questionCard.visualCheckpoint.options.fail":"Needs changes","questionCard.visualCheckpoint.notePlaceholder":"Describe what needs changing...","questionCard.visualCheckpoint.clipping":"Clipping detected","questionCard.visualCheckpoint.incomplete":"Coverage incomplete","questionCard.visualCheckpoint.preference":"Appearance only","questionCard.customPlaceholder":"Type another answer...","questionCard.replyInChat":"Reply in chat","common.cancel":"Cancel","common.expand":"Details","chat.send":"Send","questionCard.skip":"Skip","questionCard.skipAnswer":"Skipped"}[key]|| labels[key.split(".").at(-1)] || (typeof fallback==="string"?fallback:key)).replace(/{{(\\w+)}}/g,(_,name)=>(vars ?? fallback)?.[name]??"{{"+name+"}}")});',
       loader: "js",
     }));
   } }],
@@ -261,10 +265,13 @@ try {
   await page.waitForFunction(() => Array.from(document.querySelectorAll("button")).some(button =>
     button.textContent.includes("Keep design") && !button.disabled));
   assert.equal(await gallery.locator("img").count(), 16);
+  assert.match(await gallery.innerText(), /Test avatar.*713[\s\S]*detail 0[\s\S]*View 4[\s\S]*Baseline/);
+  assert.match(await gallery.innerText(), /detail 1[\s\S]*0\.25/);
   assert.ok(await gallery.locator("img").evaluateAll(images =>
     images.every(image => image.naturalWidth > 0 && image.loading === "eager")));
   assert.ok(await gallery.locator("img").last().evaluate(img => img.getBoundingClientRect().left > window.innerWidth),
     "an offscreen original has loaded without scrolling the thumbnail strip");
+  assert.match(await page.locator("[data-review-facts]").innerText(), /elbow.*samples 0 measured 2 protruding vertices/);
   assert.match(await page.locator("[data-review-facts]").innerText(), /Clipping detected[\s\S]*Coverage incomplete[\s\S]*Appearance only/);
   await approveDesign.click();
   const selected = JSON.parse(await page.locator("[data-answer]").textContent());
@@ -343,6 +350,11 @@ try {
       Array.from(document.querySelectorAll("[data-question-capture-previews] img")).every(img => img.naturalWidth > 0));
     await page.waitForFunction(() => Array.from(document.querySelectorAll("button")).some(b => b.textContent.includes("Approve") && !b.disabled));
     assert.ok(reviewedCaptures.every(c => reads.some(([uri]) => uri === c.resourceUri)));
+    if (reviewedCaptures[0].observation) {
+      const captions = await page.locator("[data-question-capture-previews]").innerText();
+      assert.ok(captions.includes(reviewedCaptures[0].observation.avatarPath));
+      if (reviewedCaptures.some(c => c.observation?.sampleRole === "baseline")) assert.ok(captions.includes(reviewLabels.baseline));
+    }
     assert.equal(await page.locator("[data-answer]").textContent(), "", "display replay never submits an answer");
     if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "diagnostic-restored.png"), fullPage: true });
     console.log(replay.pendingQuestion ? "Pending card" : "Diagnostic replay", "loaded", reviewedCaptures.length,
