@@ -1204,7 +1204,10 @@ def test_external_catalogue_shares_only_explicit_unity_tools_and_blocks(tmp_path
     core_names = {tool["name"] for tool in core}
     all_names = {tool["name"] for tool in all_tools}
 
-    assert core_names == {"vrcforge_get_compile_errors"}
+    assert core_names == {"vrcforge_get_compile_errors", "vrcforge_call_batch"}
+    assert "vrcforge_call_batch" not in {row["name"] for row in gateway.build_external_mcp_tools("planning", ["*"])}
+    batch = next(row for row in core if row["name"] == "vrcforge_call_batch")
+    assert "progressDelta" not in batch["inputSchema"]["properties"]
     assert "vrcforge_create_gameobject" in all_names
     assert {"vrcforge_skill_manifest", "vrcforge_write_file"}.isdisjoint(all_names)
     with pytest.raises(AgentGatewayError, match="Unknown or unavailable MCP tool"):

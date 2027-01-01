@@ -9,6 +9,7 @@ from backend.tools.contracts import EXPOSURE_LAYER_PLANNING, EXPOSURE_LAYER_EXEC
 from agent_shell_service import SHELL_RUNNER_NATIVE as SHELL_OWNER_RUNNER_NATIVE, SHELL_RUNNER_POWERSHELL as SHELL_OWNER_RUNNER_POWERSHELL
 from tool_effect import ToolEffect
 from backend.external.catalog import external_mcp_activity_status
+from backend.application import external_batch
 from backend.external.gateway_catalog import normalize_external_mcp_tool_blocks, project_external_descriptors
 
 
@@ -133,10 +134,13 @@ class GatewayRegistry:
         layer = normalize_exposure_layer(exposure_layer)
         blocks = normalize_external_mcp_tool_blocks(tool_blocks)
         config = self.external_config.ensure_config()
+        selected = list(self.external_catalog.selected_entries(layer, blocks, config))
         entries = [
             (self.external_catalog.shared_agent_tool_descriptor(name, write=write, config=config, exposure_layer=layer, block=block), write, block)
-            for name, write, block in self.external_catalog.selected_entries(layer, blocks, config)
+            for name, write, block in selected
         ]
+        if layer == EXPOSURE_LAYER_EXECUTION and "core" in blocks:
+            entries.append((external_batch.descriptor(self.external_catalog, selected), True, "core"))
         return project_external_descriptors(entries)
 
     def build_health(self) -> dict[str, Any]:

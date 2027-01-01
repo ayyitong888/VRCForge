@@ -120,6 +120,7 @@ class ExternalMcpApproval:
         confirmation: Mapping[str, Any],
         *,
         agent_name: str,
+        batch_id: str | None = None,
     ) -> dict[str, Any]:
         from backend.tools.contracts import AgentGatewayError
 
@@ -132,6 +133,10 @@ class ExternalMcpApproval:
                     "The confirmation operation is missing or already consumed.",
                 )
             expected_target = str(record.get("targetTool") or "")
+            prepared = ensure_dict(record.get("prepared"))
+            if prepared.get("_externalBatchId") != batch_id or (
+                    batch_id and prepared.get("_externalBatchOwner") != self.workspace_guard.execution_target_session_context()):
+                return self._invalid_external_mcp_confirmation(target_tool, "Continue the original batch in its MCP client.")
             checkpoint_policy = ensure_dict(ensure_dict(record.get("prepared")).get("checkpointUserPolicy"))
             if checkpoint_policy and checkpoint_policy.get("sessionId") != self.workspace_guard.execution_target_session_context():
                 return self._invalid_external_mcp_confirmation(
@@ -212,6 +217,8 @@ class ExternalMcpApproval:
             applied,
         )
         result["operationId"] = operation_id
+        if stored_prepared.get("_waitForResult"):
+            result["_waitForResult"] = True
         return result
 
     @staticmethod
@@ -645,11 +652,14 @@ def create_agent_mcp_app(
 
     async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
-        if name not in gateway._write_handlers:
+        from backend.application.external_batch import NAME as batch_name
+        from unity_mcp_core_client import bind_runtime_core_dispatch
+        if name != batch_name and name not in gateway._write_handlers:
             return await asyncio.to_thread(settled_call, name, arguments, loop)
         transactions = gateway.approval_transactions
         stop = Event()
-        with transactions.external_call_cancellation(stop):
+        with transactions.external_call_cancellation(stop), bind_runtime_core_dispatch(
+                lambda *, write, settlement_read: settlement_read or not stop.is_set()):
             try:
                 return await asyncio.to_thread(settled_call, name, arguments, loop)
             except asyncio.CancelledError:

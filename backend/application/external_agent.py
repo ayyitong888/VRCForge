@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 from typing import Any, TYPE_CHECKING
 
+from backend.application import external_batch
 from backend.common import redaction
 from backend.common.values import ensure_dict
 from backend.external.config import AgentGatewayConfig, ExternalConfigStore, normalize_checkpoint_archive_max_size_mb
@@ -71,6 +72,7 @@ class ExternalAgentTools:
     write_result: Callable
     read_confirmation_context: Callable[[str, str], tuple[str, dict[str, Any]] | None]
     remember_confirmation_context: Callable[[str, str], None]
+    batches: external_batch.ExternalBatches = field(default_factory=external_batch.ExternalBatches)
 
     def call_external_mcp_tool(
         self,
@@ -78,6 +80,7 @@ class ExternalAgentTools:
         params: dict[str, Any] | None = None,
         *,
         agent_name: str = "mcp-agent",
+        batch=None, bound_project="",
     ) -> dict[str, Any]:
         """Dispatch a real external tool without running VRCForge's Agent loop."""
 
@@ -92,6 +95,8 @@ class ExternalAgentTools:
         arguments = dict(params or {})
         context_id = arguments.get("contextId") if name == KNOWLEDGE_TOOL else arguments.pop("contextId", None)
         prompt_skill_provenance = reported_prompt_provenance(arguments.pop("promptSkillProvenance", None))
+        if name == external_batch.NAME:
+            return self.batches.call(self, arguments, agent_name, prompt_skill_provenance)
         external_question_project_bound = False
         if name == "vrcforge_call_user":
             if "_externalQuestionProjectBound" in arguments or "_externalQuestionAuthority" in arguments:
@@ -114,7 +119,9 @@ class ExternalAgentTools:
             else canonical_unity_read_tool_input_schema(name)
         )
         confirmation = ensure_dict(arguments.get("confirmation"))
-        prepared_project = ""
+        prepared_project = str(bound_project or "")
+        if bound_project and "projectPath" in schema.get("properties", {}):
+            arguments.setdefault("projectPath", str(bound_project))
         if write_handler is not None and isinstance(operation_id := confirmation.get("operationId"), str):
             context = self.read_confirmation_context(operation_id, name)
             if context is not None:
@@ -130,8 +137,10 @@ class ExternalAgentTools:
         with project_context:
             observation_arguments = dict(arguments)
             result = self._call_scoped_external_mcp_tool(
-                name, requested_name, arguments, schema, write_handler, config, prompt_skill_provenance, agent_name,
+                name, requested_name, arguments, schema, write_handler, config, prompt_skill_provenance, agent_name, batch,
             )
+            if result.pop("_waitForResult", False):
+                result = external_batch.observe(self, write_handler, result, project_root, agent_name)
             if project_root:
                 result["projectPath"] = project_root
             if self.resources.registry is not None and self.resources.context.get():
@@ -172,6 +181,7 @@ class ExternalAgentTools:
         config: AgentGatewayConfig,
         prompt_skill_provenance: Any,
         agent_name: str,
+        batch=None,
     ) -> dict[str, Any]:
         if write_handler is None:
             tool = self.find_tool(name)
@@ -201,7 +211,8 @@ class ExternalAgentTools:
                 cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
             )
 
-        if "confirmation" not in arguments:
+        group = external_batch.compiled_group(batch, name, arguments)
+        if "confirmation" not in arguments and not group:
             invalid = self.reject_invalid_arguments(name, arguments, schema, write=True)
             if invalid:
                 return invalid
@@ -217,6 +228,7 @@ class ExternalAgentTools:
                 name,
                 dict(confirmation),
                 agent_name=agent_name,
+                **({"batch_id": batch.call_id} if batch else {}),
             )
             result["canonicalToolName"] = canonical_tool_name(name)
             result["legacyAliasUsed"] = requested_name != name
@@ -224,6 +236,8 @@ class ExternalAgentTools:
                 result["promptSkillProvenance"] = prompt_skill_provenance
             return result
 
+        wait = write_handler.await_observation and arguments.pop(
+            "waitForResult", getattr(write_handler.handler, "wait_by_default", False))
         preparation_arguments = dict(arguments)
         checkpoint_session = self.resources.context.get()
         checkpoint_choice = arguments.get("checkpointChoice")
@@ -238,7 +252,7 @@ class ExternalAgentTools:
                 return self.no_write_error(name, "write_preparation",
                     AgentGatewayError("checkpointChoice requires mode=skip or require and the user's explicit instruction quote.", status_code=400))
             checkpoint_session = self.workspace_guard.execution_target_session_context()
-        elif checkpoint_session:
+        elif checkpoint_session and not batch:
             checkpoint_choice = self.runtime_session_state.checkpoint_choice(checkpoint_session)
         if "checkpointChoice" in arguments:
             self.runtime_session_state.set_checkpoint_choice(checkpoint_session, {
@@ -256,8 +270,9 @@ class ExternalAgentTools:
         try:
             prepared = self.approval_transactions.prepare_external_mcp_write(
                 name, preparation_arguments,
+                **({"batch_group": group} if group else {}),
                 **({"external_session_id": self.workspace_guard.execution_target_session_context()}
-                   if "checkpointChoice" in preparation_arguments else {}),
+                   if batch or "checkpointChoice" in preparation_arguments else {}),
             )
         except AgentGatewayError as exc:
             return self.no_write_error(name, "write_preparation", exc)
@@ -268,6 +283,11 @@ class ExternalAgentTools:
                 exc,
             )
         prepared = dict(prepared)
+        if batch:
+            prepared["_externalBatchId"] = batch.call_id
+            prepared["_externalBatchOwner"] = self.workspace_guard.execution_target_session_context()
+        if wait:
+            prepared["_waitForResult"] = True
         if prepared.get("requiresUserConfirmation"):
             try:
                 proposal = self.propose_write(prepared)
@@ -289,7 +309,18 @@ class ExternalAgentTools:
             )
         except AgentGatewayError as exc:
             return self.no_write_error(name, "transaction_start", exc)
-        result = self.write_result(name, applied)
+        if batch and prepared.get("authoritativePreviewOnly") and applied.get("status") == "preview" and (
+                ensure_dict(applied.get("result")).get("preview") is True
+                and ensure_dict(applied.get("result")).get("ok") is not False):
+            result = {**applied, "tool": name, "status": "ok", "mutationStarted": False, "committed": False,
+                      "mutationApplied": False, "persistenceState": "not_applicable",
+                      "gatewayContext": {"requestId": applied["operationId"]},
+                      "outcome": {"schema": "vrcforge.tool_result.v1", "status": "ok",
+                                  "summary": "Preview returned. No write was requested or committed."}}
+        else:
+            result = self.write_result(name, applied)
+        if wait:
+            result["_waitForResult"] = True
         result["canonicalToolName"] = canonical_tool_name(name)
         result["legacyAliasUsed"] = requested_name != name
         if prompt_skill_provenance is not None:

@@ -119,7 +119,7 @@ from tool_effect import ToolEffect
 from background_goal_runtime import RepeatedFailureGuard
 
 
-REPEATED_JOB_POLL_WINDOW_SECONDS = 180.0
+REPEATED_JOB_POLL_WINDOW_SECONDS = tool_actions.JOB_POLL_WINDOW_SECONDS
 
 
 _NO_EFFECT_STATUSES = frozenset({"not_executed", "unknown", "denied", "failed", "rolled_back", "rollback_failed"})
@@ -622,7 +622,7 @@ def run_turn_body(
         write_observation.collect_write_results, resolve=owned_poll_route, wait=wait_for_retry,
         timeout=REPEATED_JOB_POLL_WINDOW_SECONDS, skills=self._runtime_skill_executor, agent_name=agent_name,
         progress=turn_progress, task_loop=task_loop, steps=steps, loop_state=loop_state, pages=pages,
-        planner=self.runtime_planner, native_binding=native_binding, poll=agent_tool_wait.await_tool_observation,
+        planner=self.runtime_planner, native_binding=native_binding, observe=tool_actions.observe_write_job,
         record_timeout=lambda tool, args: timed_out_owned_polls.add(canonical_action_id("skill", tool, args)),
     )
     if resumed_write_id and continuation_context.get("_waitForResult") and not stop.take():

@@ -17,6 +17,22 @@ namespace VRCForge.Tests.EditMode
 {
     public sealed class CoreStartupEditModeTests
     {
+        [TestCase(InstantiatePrefabTool.ToolName)]
+        [TestCase(DeleteGameObjectTool.ToolName)]
+        public void SceneMemberCanPreviewWithoutAuthorizingItsWrite(string name)
+        {
+            VRCForgeMcpCoreServer.Start();
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var server = typeof(VRCForgeMcpCoreServer);
+            var descriptor = server.GetMethod("FindTool", flags).Invoke(null, new object[] { name });
+            var preview = server.GetMethod("HasAllowedPreviewRequest", flags);
+            var args = new JObject { ["preview"] = true };
+            Assert.That(preview.Invoke(null, new[] { descriptor, args }), Is.True);
+            args["preview"] = false;
+            Assert.That(preview.Invoke(null, new[] { descriptor, args }), Is.False);
+        }
+
         [Test]
         public void CoreCatalogueUsesOwnedDeclarationsAndReportsLiveCount()
         {

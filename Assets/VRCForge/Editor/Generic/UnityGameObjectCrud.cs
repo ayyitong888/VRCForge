@@ -849,6 +849,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_delete_gameobject",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview or delete one exact loaded scene GameObject and its children through approval, selected by globalObjectId or hierarchy path and scenePath. when-NOT-to-use: do not guess among ambiguous objects or delete project assets. Negative example: do not remove every object named Body in all loaded scenes."
     )]

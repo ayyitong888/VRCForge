@@ -1,5 +1,6 @@
 """Prepare a one-use Unity plan and register its recovery before dispatch."""
 from collections.abc import Mapping
+from typing import Any
 from pathlib import Path
 
 from backend.approval import transaction_recovery as groups
@@ -8,7 +9,7 @@ from backend.unity.footprint import created_asset_hashes
 from backend.approval.write_preparation import _write_rejection, check_import_scope
 from backend.common.values import ensure_dict, utc_now_iso
 from backend.diagnostics.dispatch_timing import included_cost
-from backend.tools.contracts import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError, AgentWriteHandler
 from backend.unity import transaction
 from backend.unity.batch_writes import write_owners
 from backend.unity.transaction_contract import CORE, NAME
@@ -61,6 +62,47 @@ def approved_context(tool, approval_id, checkpoint, required, arguments, task):
             context["requestedActionId" if key == "actionId" else key] = value
     return context
 
+
+def external_planned_calls(
+    write_handler: AgentWriteHandler,
+    arguments: Mapping[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Build the exact Core calls for the external handler invocation.
+
+    Internal approved-write builders intentionally canonicalize their plan
+    to the apply form (``preview=false``). External MCP may legitimately
+    invoke the same atomic tool with ``preview=true``. Preserve that
+    caller-selected no-write form without widening any other Core argument.
+    """
+
+    if write_handler.approved_execution_plan_builder is None:
+        raise AgentGatewayError(
+            f"Unity write target is not yet bound to an exact Core execution plan: {write_handler.name}",
+            status_code=409,
+            cause_code="external_mcp_execution_plan_missing",
+            failure_layer="external_mcp_write_preparation",
+            failure_phase="execution_plan_binding",
+            operation_kind="write",
+            tool=write_handler.name,
+            tool_routing_started=False,
+            mutation_started=False,
+            committed=False,
+            commit_state="not_started",
+        )
+    plan_arguments = dict(arguments)
+    plan_arguments.pop("executionTarget", None)
+    planned_calls = list(
+        write_handler.approved_execution_plan_builder(plan_arguments)
+    )
+    if arguments.get("preview") is True:
+        adjusted_calls: list[tuple[str, dict[str, Any]]] = []
+        for tool_name, core_arguments in planned_calls:
+            adjusted_arguments = dict(core_arguments)
+            if "preview" in adjusted_arguments:
+                adjusted_arguments["preview"] = True
+            adjusted_calls.append((tool_name, adjusted_arguments))
+        planned_calls = adjusted_calls
+    return planned_calls
 
 def external_context(tool, operation_id, arguments):
     root = extract_project_root(arguments)
@@ -172,7 +214,7 @@ def register(approval, arguments, checkpoint, frozen, validate, create, start, r
     try:
         context = (external_context(NAME, approval["id"], arguments) if external else
                    approved_context(NAME, approval["id"], checkpoint, True, arguments, approval.get("taskContext") or {}))
-        if not external and "members" in arguments["_authoring"]:
+        if "members" in arguments["_authoring"]:
             execution, baseline = None, {}
             operation = _supervised_operation(approval, arguments, checkpoint)
         else:

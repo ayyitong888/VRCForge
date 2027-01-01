@@ -220,6 +220,12 @@ class AgentWriteHandler:
     batch_independent: bool = False
     await_observation: Callable | None = None
 
+    @property
+    def shared_batch_boundary(self) -> str:
+        if self.batch_boundary or self.batch_member and self.batch_verify:
+            return self.batch_boundary
+        return "No bounded preview, readback and durable recovery contract. Use a separate top-level call."
+
 
 EXPOSURE_LAYER_PLANNING = "planning"
 EXPOSURE_LAYER_EXECUTION = "execution"
@@ -258,6 +264,7 @@ class PlannerTool:
     server_id: str = ""
     original_name: str = ""
     preview_for: str = ""
+    preview_parameter: str = ""
     mode_targets: tuple[PlannerTool, ...] = ()
     batch_boundary: str = "No registered shared recovery contract. Use a separate top-level call."
     batch_independent: bool = False

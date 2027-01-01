@@ -21,7 +21,7 @@ from backend.tools.schemas import build_sub_agent_input_schema
 from sub_agent_roles import ORCHESTRATOR_ROLE_NOTE
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema, canonical_unity_write_tool_input_schema
 from backend.tools.contracts import (
-    AgentGatewayError, AgentTool, AgentWriteHandler, EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING,
+    AgentGatewayError, AgentTool, AgentWriteHandler, PlannerTool, EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING,
     WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer,
 )
 from tool_effect import ToolEffect
@@ -426,3 +426,39 @@ def project_external_descriptors(entries: list[tuple[dict[str, Any], bool, str]]
         descriptor["inputSchema"] = {**schema, "properties": {**schema.get("properties", {}), "contextId": CONTEXT_PROPERTY}}
         tools.append(descriptor)
     return sorted(tools, key=lambda item: str(item.get("name") or ""))
+
+
+def batch_operations(catalog, entries, wanted=None):
+    # Project only the requested contracts. Authorization still comes from the
+    # current external catalog, never the native conversation's selection.
+    for name, write, block in entries:
+        if wanted is not None and name not in wanted:
+            continue
+        definition = catalog.write_handler_by_name(name) if write else catalog.tool_by_name(name)
+        if write:
+            schema = _external_project_input_schema(name, catalog.write_input_schema(name))
+            properties = dict(schema.get("properties", {}))
+            properties.pop("checkpointChoice", None)
+            preview = properties.get("preview")
+            yield PlannerTool(name, definition.description, "supervised-write", write=True, block=block,
+                              preview_parameter="preview" if (definition.batch_member and preview
+                                                               and preview.get("const") is not False) else "",
+                              batch_boundary=definition.shared_batch_boundary,
+                              batch_independent=definition.batch_independent,
+                              input_schema={**schema, "properties": properties})
+        elif not definition.write:
+            schema = canonical_unity_read_tool_input_schema(name)
+            yield PlannerTool(name, definition.description, definition.category, write=False, block=block,
+                              capabilities=definition.capabilities, effect=definition.effective_effect,
+                              advanced=definition.advanced, requires_user_activation=definition.requires_user_activation,
+                              input_schema=_external_project_input_schema(name, schema))
+
+
+def batch_descriptor(name, batch, schema):
+    return standardize_tool_descriptor({
+        "name": name, "write": True,
+        "description": batch.description + " Use the visible external tool names. Supply a batchId before sending to "
+            "look up the same request after disconnect. Continue with batchId alone after App review or while waiting. "
+            "Do not resend steps. Each write uses the normal external approval and checkpoint policy.",
+        "inputSchema": schema, "_meta": {"permission": "Write", "toolBlock": "core"},
+    }, write=True, block="core", exposure_layer="execution")

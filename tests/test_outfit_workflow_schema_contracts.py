@@ -24,10 +24,16 @@ def test_public_outfit_fields_and_internal_parity(catalog,suffix):
 
 @pytest.mark.parametrize('suffix',['setup_outfit','add_outfit'])
 def test_preview_and_write_are_exact_pairs(catalog,suffix):
-    _,tools=catalog
-    assert_preview_matches_write_inputs(
-        tools["vrcforge_preview_" + suffix]["inputSchema"], tools["vrcforge_" + suffix]["inputSchema"],
-    )
+    gateway, tools = catalog
+    name = "vrcforge_" + suffix
+    write = tools[name]["inputSchema"]
+    preview = tools["vrcforge_preview_" + suffix]["inputSchema"]
+    properties = dict(write["properties"])
+    if gateway._write_handlers[name].await_observation:
+        wait = properties.pop("waitForResult")
+        assert wait["type"] == "boolean" and wait["default"] is True
+        assert "waitForResult" not in preview["properties"]
+    assert_preview_matches_write_inputs(preview, {**write, "properties": properties})
 
 def test_setup_existing_bool_conversion_and_optional_avatar(catalog):
     from wardrobe_outfit_workflow_service import build_setup_outfit_request
