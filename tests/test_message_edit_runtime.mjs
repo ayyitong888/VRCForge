@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "typescript";
 import { build } from "esbuild";
 
-const relay = await build({ entryPoints: ["src/lib/chat-relay-presentation.ts"], bundle: true, write: false, format: "esm" });
-const { replayInputIdentity } = await import(`data:text/javascript;base64,${Buffer.from(relay.outputFiles[0].contents).toString("base64")}`);
+// Exercise the complete hook, including its draft snapshot, busy state and retry ownership.
+// The browser test supplies React and the HTTP client. Here state changes and receipts are synchronous to control races.
+const bundled = await build({
+  entryPoints: ["src/hooks/use-message-edit.ts"], bundle: true, write: false, platform: "node", format: "esm",
+  plugins: [{ name: "edit-ports", setup(plugin) {
+    plugin.onResolve({ filter: /^(react|react-i18next|\.\.\/lib\/api)$/ }, ({ path }) => ({ path, namespace: "ports" }));
+    plugin.onLoad({ filter: /.*/, namespace: "ports" }, ({ path }) => {
+      if (path === "react-i18next") return { contents: "export const useTranslation=()=>({ t:key=>key });" };
+      if (path === "react") return { contents: 'export const useState=x=>globalThis.editPorts.state(x), useRef=x=>globalThis.editPorts.ref(x), useEffect=fn=>globalThis.editPorts.effects.push(fn), createContext=x=>({value:x});' };
+      return { contents: "export const fetchAgentTurnResponse=(...args)=>globalThis.editPorts.read(...args);" };
+    });
+  }}],
+});
+const { useMessageEdit } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`);
 
-// Execute the production edit handlers against controlled runtime receipts.
-const source = readFileSync("src/hooks/use-message-edit.ts", "utf8");
-const handlers = source.slice(source.indexOf("  async function editConversationMessage("), source.indexOf("  return {\n    editingMessage,"));
-const compiled = ts.transpileModule(handlers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function fixture() {
   const chat = { id: "chat", sessionId: "session", title: "title", updatedAt: "2026-01-01T00:00:00Z", items: [
     { id: "old", type: "user", text: "old" },
@@ -20,31 +27,42 @@ function fixture() {
   const scope = {
     chat, activeChatId: "chat", editingMessage: null, input: "unsent draft", attachments: [],
     running: false, compacting: false, hasQueue: false, unresolved: false,
-    messageEditSaveInFlightRef: { current: false }, messageEditSnapshotRef: { current: null },
-    isChatRunActive: () => scope.running,
-    hasUnresolvedRuntimeState: () => scope.unresolved,
-    getChatById: (id) => id === chat.id ? chat : null,
-    readContextChat: async () => chat, retryStateRef: { current: { chatId: "chat", busy: false, runs: [], tasks: [] } },
-    pendingConversationRetry: () => false,
-    readComposerInput: () => scope.input, readComposerAttachments: () => scope.attachments,
-    displayedUserMessageText: item => item.text, validateMessageAttachmentCounts: () => true,
-    actionErrorMessage: (_key, cause) => String(cause), replayInputIdentity,
-    normalizeSubAgentRoute: value => value, resolveAgentMode: value => value || "build",
-    latestConversationItemId: (items, predicate) => [...items].reverse().find(predicate)?.id,
-    isRetryableConversationItem: (item) => item.type === "user",
-    cloneChatAttachments: (items) => structuredClone(items),
-    setEditingMessage: (value) => { scope.editingMessage = typeof value === "function" ? value(scope.editingMessage) : value; sync(); },
-    setInput: (value) => { scope.input = value; }, setAttachments: (value) => { scope.attachments = value; },
-    setRuntimeNotice: () => {}, setError: (value) => scope.errors.push(value),
-    setSavingMessageEdit: () => {}, t: (key) => key,
-    resolveContextLimit: () => ({ known: false }), providerSnapshot: {}, currentModelInfo: null, apiConfig: null,
-    endpoint: "http://fixture", fetchAgentRuns: async () => ({ ok: true, runs: [], count: 0 }),
+    runtimeRuns: [], subAgentTasks: [], providerSnapshot: {}, errors: [], sent: [], returned: [],
+    endpoint: "http://fixture", isChatRunActive: () => scope.running, hasUnresolvedRuntimeState: () => scope.unresolved,
+    getChatById: (id) => id === chat.id ? chat : undefined,
+    readContextChat: async () => chat, loadChatOwner: async () => chat, editQueuedTurn: async () => null,
+    returnQueuedDraft: (id, draft) => {
+      scope.returned.push(id);
+      scope.input = draft.text;
+      scope.attachments = draft.attachments;
+    },
+    validateMessageAttachmentCounts: () => true,
+    setRuntimeNotice: () => {}, setError: value => scope.errors.push(value), actionErrorMessage: (_key, cause) => String(cause),
     fetchAgentTurnResponse: async () => ({ ok: true, sessionId: "session", clientTurnId: "turn", status: "completed" }),
-    runTurnNow: async (...args) => { scope.sent.push(args); }, errors: [], sent: [],
+    runTurnNow: async (...args) => { scope.sent.push(args); return true; },
   };
-  function sync() { scope.messageEditSnapshotRef.current = { draft: scope.editingMessage, chatId: scope.activeChatId, busy: scope.running || scope.compacting || scope.hasQueue || scope.unresolved }; }
+  const handlers = {}, slots = [];
+  let cursor;
+  const ports = {
+    effects: [],
+    ref(initial) { return slots[cursor++] ??= { current: initial }; },
+    state(initial) {
+      const cell = this.ref(initial);
+      return [cell.current, value => {
+        cell.current = typeof value === "function" ? value(cell.current) : value;
+        sync();
+      }];
+    },
+    read: (...args) => scope.fetchAgentTurnResponse(...args),
+  };
+  function sync() {
+    cursor = 0;
+    globalThis.editPorts = ports;
+    Object.assign(handlers, useMessageEdit({ ...scope, sending: scope.running }));
+    scope.editingMessage = handlers.editingMessage;
+    ports.effects.splice(0).forEach(effect => effect());
+  }
   sync();
-  const handlers = new Function("scope", `with(scope) { ${compiled}; return {editConversationMessage, saveMessageEdit, cancelMessageEdit, retryConversationItem}; }`)(scope);
   return { scope, handlers, sync };
 }
 
@@ -92,7 +110,6 @@ test("save waits for local work, compaction, queue and unresolved runtime state"
 
 test("active exact turn prevents resend even after local sending is false", async () => {
   const { scope, handlers } = fixture(); await handlers.editConversationMessage("user");
-  scope.fetchAgentRuns = async () => ({ ok: true, runs: [{ status: "cancelling", sessionId: "session" }], count: 1 });
   scope.fetchAgentTurnResponse = async () => ({ ok: true, sessionId: "session", clientTurnId: "turn", status: "running" });
   await handlers.saveMessageEdit();
   assert.equal(scope.sent.length, 0);
@@ -102,8 +119,9 @@ test("active exact turn prevents resend even after local sending is false", asyn
 test("one explicit save starts one rerun; changed chat or cancelled draft cannot resume it", async () => {
   for (const change of ["none", "chat", "cancel", "latest", "runtime"]) {
     const { scope, handlers, sync } = fixture(); await handlers.editConversationMessage("user");
-    let finish; scope.fetchAgentTurnResponse = scope.fetchAgentRuns = () => new Promise(resolve => { finish = resolve; });
+    let finish; scope.fetchAgentTurnResponse = () => new Promise(resolve => { finish = resolve; });
     const first = handlers.saveMessageEdit();
+    assert.ok(handlers.editSaveDisabledReason);
     const second = handlers.saveMessageEdit();
     await Promise.resolve();
     if (change === "chat") scope.activeChatId = "other";
@@ -115,20 +133,22 @@ test("one explicit save starts one rerun; changed chat or cancelled draft cannot
     finish({ ok: true, sessionId: "session", clientTurnId: "turn", status: "completed", runs: [{ status: "completed", sessionId: "session" }], count: 1 });
     await Promise.all([first, second]);
     assert.equal(scope.sent.length, change === "none" ? 1 : 0, change);
-    assert.equal(scope.messageEditSaveInFlightRef.current, false);
+    scope.running = false; sync();
+    assert.equal(handlers.editSaveDisabledReason, "");
+    if (change === "chat") assert.equal(handlers.editingMessage, null);
   }
 });
 
 test("failed runtime read preserves the editable draft without sending", async () => {
   const { scope, handlers } = fixture(); await handlers.editConversationMessage("user");
-  scope.fetchAgentTurnResponse = scope.fetchAgentRuns = async () => { throw new Error("offline"); };
+  scope.fetchAgentTurnResponse = async () => { throw new Error("offline"); };
   await handlers.saveMessageEdit();
   assert.equal(scope.sent.length, 0);
   assert.ok(scope.editingMessage);
 });
 
 test("historical approval events cannot permanently block a settled edit", async () => {
-  const { scope, handlers } = fixture();
+  const { scope, handlers, sync } = fixture();
   if (process.env.VRCFORGE_MESSAGE_EDIT_TURN_RECEIPT) {
     const receipt = JSON.parse(readFileSync(process.env.VRCFORGE_MESSAGE_EDIT_TURN_RECEIPT, "utf8"));
     scope.chat.sessionId = receipt.sessionId;
@@ -143,7 +163,7 @@ test("historical approval events cannot permanently block a settled edit", async
       ...["approved", "applying", "applied"].map(status => ({ event: "approval_status", status })),
     ] };
   assert.ok(ledger.runs.some(run => ["approved", "applying", "applied"].includes(run.status)));
-  scope.fetchAgentRuns = async () => ledger;
+  scope.runtimeRuns = ledger.runs; sync();
   await handlers.saveMessageEdit();
   assert.equal(scope.sent.length, 1);
   assert.equal(scope.sent[0][2].sessionId, scope.chat.sessionId);
@@ -169,6 +189,7 @@ test("finishing an inline edit preserves newer composer text and attachments", a
     scope.input = "new draft";
     scope.attachments = [{ id: "new-file" }];
     await handlers[action]();
+    assert.deepEqual(scope.returned, [], action);
     assert.equal(scope.input, "new draft", action);
     assert.deepEqual(scope.attachments, [{ id: "new-file" }], action);
   }
@@ -185,4 +206,24 @@ test("a changed history revision cannot be replayed from a stale edit", async ()
   await handlers.saveMessageEdit();
   assert.equal(scope.sent.length, 0);
   assert.ok(scope.editingMessage);
+});
+
+test("a completed receipt for another turn does not clear this draft", async () => {
+  const { scope, handlers } = fixture();
+  await handlers.editConversationMessage("user");
+  handlers.updateEditingMessageText("edited");
+  scope.fetchAgentTurnResponse = async () => ({ ok: true, sessionId: "session", clientTurnId: "different", status: "completed" });
+  await handlers.saveMessageEdit();
+  assert.equal(scope.sent.length, 0);
+  assert.equal(handlers.editingMessage.draftText, "edited");
+});
+
+test("retry uses ownership of the active run, even when the sender is idle", async () => {
+  for (const clientTurnId of ["turn", "other"]) {
+    const { scope, handlers, sync } = fixture();
+    scope.runtimeRuns = [{ sessionId: scope.chat.sessionId, clientTurnId, status: "running" }];
+    sync();
+    await handlers.retryConversationItem("user");
+    assert.equal(scope.sent.length, clientTurnId === "turn" ? 0 : 1);
+  }
 });
