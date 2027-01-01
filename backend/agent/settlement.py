@@ -13,6 +13,7 @@ from backend.agent import completion_feedback, events as runtime_events, menu_re
 from backend.agent.cancellation import cancelled_runtime_plan
 from backend.sessions.turn_history import without_dialogue
 from backend.tasks import goal_recovery
+from backend.unity import parameter_budget
 from backend.common import values as backend_values
 from backend.common.redaction import summarize_params
 from backend.common.values import ensure_dict, summarize_text, utc_now_iso
@@ -515,7 +516,10 @@ def settle_public_reply(
     )
     if not delegated_wait and not user_action_wait and top_plan.get("nextStep") == "done":
         # Delivery warnings belong to the runtime, never to the model's transcript or completion claim.
-        notices = [menu_receipts.unverified_notice(task_loop.snapshot()["actions"])]
+        notices = [
+            menu_receipts.unverified_notice(task_loop.snapshot()["actions"]),
+            parameter_budget.over_budget_notice(top_plan.get("steps"), top_plan["reply"]),
+        ]
         if reported := ensure_dict(top_plan.get("task")).get("unconfirmedActions"):
             notices.append(unconfirmed.notice(reported, top_plan["task"]["actions"]))
         for notice in notices:

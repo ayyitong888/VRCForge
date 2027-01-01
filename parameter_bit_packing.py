@@ -6,6 +6,8 @@ from copy import deepcopy
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from backend.unity.parameter_budget import MAX_PARAMETER_COST
+
 
 RESULT_SCHEMA = "vrcforge.parameter_bit_packing.v2"
 APPROVAL_SCHEMA = "vrcforge.parameter_bit_packing_approval.v1"
@@ -22,7 +24,6 @@ CACHE_BACKUP_MAX_ENTRIES = 100000
 CACHE_BACKUP_MAX_BYTES = 536870912
 DESKTOP_BUILD_TARGET = "StandaloneWindows64"
 PLATFORM_SCOPE = "current-target-only"
-MAX_PARAMETER_COST = 256
 
 PACKAGE_ID = "com.vrcfury.vrcfury"
 CALLBACK_TYPE = "VRC.SDKBase.Editor.BuildPipeline.VRCBuildPipelineCallbacks"

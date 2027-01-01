@@ -18,6 +18,7 @@ from backend.context.receipt_lookup import archive_record, batch_member, child_s
 from backend.context.result_schema import DEFAULT_RESULT_SOURCE as _DEFAULT_RESULT_SOURCE, INPUT_SCHEMA, MAX_PAGE_ITEMS
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, removed_check_page_root
 from backend.tools.scan_weight_receipts import scan_weight_fields
+from backend.unity import parameter_budget
 from backend.unity.transaction_contract import public_scope
 from planner_structured_tool_evidence import _identity_key, _key, _private_or_opaque, project_structured_tool_evidence
 
@@ -28,7 +29,6 @@ MAX_SCAN_SUMMARY_CHARS = 6000
 MAX_INLINE_SCAN_CHARS = 4000
 from backend.sessions.history_format import RECEIPT_ID_PATTERN
 DEFAULT_PAGE_ITEMS = 6
-_VRCHAT_SYNCED_PARAMETER_LIMIT_BITS = 256
 _SCAN_PAGING_FIELDS = ("paging", "pagination", "nextRequest", "nextKeyRequest",
                        "nextOffset", "hasMore", "total", "totalCount", "returned", "complete", "readHints")
 
@@ -242,16 +242,10 @@ def observation_result_continuation(step: Mapping[str, Any], visible_result: obj
 
 
 def ndmf_merged_parameter_budget_summary(step: Mapping[str, Any]) -> dict[str, Any]:
-    if step.get("tool") != "vrcforge_scan_parameters":
+    total = parameter_budget.merged_bits(parameter_budget.parameter_scan(step))
+    if total is None:
         return {}
-    result = step.get("result")
-    merged = result.get("mergedParameterUsage") if isinstance(result, Mapping) else None
-    if not isinstance(merged, Mapping) or merged.get("available") is not True:
-        return {}
-    total = merged.get("totalBitUsage")
-    if type(total) is not int or total < 0:
-        return {}
-    limit = _VRCHAT_SYNCED_PARAMETER_LIMIT_BITS
+    limit = parameter_budget.MAX_PARAMETER_COST
     over = max(0, total - limit)
     status = f"over limit by {over} bits" if over else "within limit"
     return {
