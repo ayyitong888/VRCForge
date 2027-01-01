@@ -31,7 +31,9 @@ def register(state, tool):
 
 def assert_group_committed(state, result, tool_name):
     assert result["status"] == "done", str(result.get("error") or result.get("reason") or result)[:700]
-    assert len(state["review"]) == len(state["checkpoint"]) == 1
+    approval, = state["owner"]._ports.state.approvals.values()
+    assert approval["permissionMode"] == "roslyn_full_auto" and not state["review"]
+    assert state["checkpoint"] == [approval["checkpoint"]["id"]]
     assert [name for name, _ in state["calls"]] == [tool_name]
     assert not state["owner"]._ports.checkpoint.active_apply_recoveries()
     members = result["result"]["readback"]["members"]

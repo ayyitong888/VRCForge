@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from backend.approval import group_plan, transaction_dispatch, transaction_recovery
+from backend.approval.transaction_results import member_outcome, step_results
 from backend.approval.write_preparation import _prepare_write_arguments, _write_policy
 from backend.common.values import ensure_dict
 from backend.unity.transaction_contract import NAME
@@ -56,36 +57,44 @@ def _call(ports, approval, recovery, operation, member, handler, call, receipt, 
     binding = execution.diagnostic_context()
     child = {"id": member["id"], "tool": handler.name, "executionId": binding["executionId"],
              "unityToolName": binding["unityToolName"]}
+    _journal(ports, recovery, {**operation, "current": child})
     operation["current"] = child
-    _journal(ports, recovery, operation)
-    raw = call(handler, handler.name, approval["id"], recovery["checkpoint"], args, "",
-               member["executionPlan"], baseline, task, approval=approval, execution_plan=execution)
+    try:
+        raw = call(handler, handler.name, approval["id"], recovery["checkpoint"], args, "",
+                   member["executionPlan"], baseline, task, approval=approval, execution_plan=execution)
+    finally:
+        if execution.consumed:
+            child["dispatched"] = True
     facts = ensure_dict(raw)
     if (execution.consumed and not facts.get("pending")
             and facts.get("status") not in {"pending", "running", "queued", "unknown"}):
-        child["returned"] = True
+        child.update(returned=True, **member_outcome(facts))
         if transaction_dispatch._confirmed_no_write_failure(facts):
             child["notExecuted"] = True
     if handler.verification_finalize_handler:
         raw = handler.verification_finalize_handler(dict(args), baseline, raw)
     verified = _verified(member, handler, raw, execution, receipt)
     outputs = {**member["outputs"], **verified.pop("outputs", {})}
+    unchanged = facts.get("cleanNoChange") or facts.get("commitState") == "no_change" or facts.get("changed") is False
     return {**child, "readback": verified, "outputs": outputs, "persistence": member.get("persistence", "disk"),
-            "changed": not (facts.get("cleanNoChange") or facts.get("commitState") == "no_change")}
+            "changed": not unchanged}
 
 
 def _committed(ports, recovery, operation):
-    rows, scope = operation["receipts"], operation["scope"]
+    rows = operation["receipts"]
     files = {key: value for row in rows for key, value in row["readback"].get("persistedFiles", {}).items()}
     operation["terminal"] = True
     recovery["transactionOperation"] = operation
     recovery["checkpoint"] = transaction_recovery.commit_supervised(ports.checkpoint, recovery, files)
-    memory = any(row["persistence"] == "memory" for row in rows) and not scope["saveScene"]
+    recovery["transactionOperation"] = recovery["checkpoint"]["transactionOperation"]
+    results = step_results(operation, committed=True)
+    memory = any(row["persistenceState"] == "in_memory" for row in results)
     changed = any(row["changed"] for row in rows)
     return {
         "ok": True, "verified": True, "readbackVerified": True, "committed": changed, "changed": changed,
         "commitState": "committed" if changed else "no_change", "mutationStarted": changed,
         "checkpointRecoveryRequired": False, "executionId": operation["executionId"],
+        "stepResults": results, "checkpointId": recovery["checkpointId"],
         "stepsCompleted": len(rows), "verifiedSteps": [row["id"] for row in rows],
         "outputs": {row["id"]: row["outputs"] for row in rows},
         "persistenceState": "in_memory" if memory else "persisted",
@@ -116,17 +125,19 @@ def dispatch(ports, approval, recovery, call, receipt, freeze, validate, create)
         return _committed(ports, recovery, operation)
     except Exception as exc:
         current = operation.get("current")
-        submitted = bool(current and not current.get("notExecuted"))
-        started = bool(receipts or submitted)
         operation["terminal"] = not current or current.get("returned") is True
         operation["failure"] = {"failedStep": key, "error": str(exc)}
         recovery["transactionOperation"] = operation
+        results = step_results(operation)
+        started = any(row["recoveryRequired"] for row in results)
+        mutated = any(row["mutationStarted"] is True for row in results)
         return {
             "ok": False, "status": "unknown" if started else "not_executed", "error": str(exc),
-            "failedStep": key, "verifiedSteps": [r["id"] for r in receipts],
-            "notExecuted": [m["id"] for m in members[len(receipts) + int(submitted):]],
+            "stepResults": results, "checkpointId": recovery["checkpointId"],
+            "failedStep": key, "verifiedSteps": [r["id"] for r in results if r["readbackVerified"]],
+            "notExecuted": [row["id"] for row in results if row["dispatched"] is False],
             "readback": {"members": receipts}, "executionId": operation["executionId"],
-            "mutationStarted": True if receipts else None if submitted else False,
+            "mutationStarted": True if mutated else None if started else False,
             "committed": None if started else False, "commitState": "unknown" if started else "not_started",
             "checkpointRecoveryRequired": started, "recoveryRequired": started, "recoveryVerified": False,
             "transactionReadback": {"terminal": operation["terminal"], "executionId": operation["executionId"]},

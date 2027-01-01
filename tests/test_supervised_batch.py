@@ -95,6 +95,8 @@ def supervised(group, monkeypatch):
         active, = owner._ports.checkpoint.active_apply_recoveries()
         assert active["transactionOperation"]["current"]["id"] == path.split("/")[-1]
         group["checkpoint"].append(active["checkpointId"])
+        if group.get("disconnectAt") == len(group["apply"]):
+            raise ConnectionError("lost after submission")
         if group.get("failAt") == len(group["apply"]):
             return _mcp({"ok": False, "error": "editor refused", "status": "not_executed",
                          "mutationStarted": False, "committed": False})
@@ -265,6 +267,9 @@ def test_failed_group_requires_separate_restore_and_verified_reopen(supervised, 
     assert applied["status"] == ("done" if reload_verified else "rollback_failed")
     payload = applied["result"]
     assert payload["recoveryVerified"] is reload_verified, str(payload.get("transactionReadback"))[:610]
+    rows = payload["transactionReadback"]["readback"]["stepResults"]
+    assert [row["recoveryVerified"] for row in rows] == [reload_verified, reload_verified, False]
+    assert [row["changed"] for row in rows] == [True, True, False]
     assert bool(owner._ports.checkpoint.active_apply_recoveries()) is not reload_verified
     assert len(state["apply"]) == 3
 
@@ -334,5 +339,77 @@ def test_invalidation_after_first_child_stops_the_remaining_group(supervised, mo
     result = state["run"]()
     assert state["apply"] == ["Root/part0"], str(result)[:420]
     assert result["result"]["notExecuted"] == ["part1", "part2"]
+    assert [row["dispatched"] for row in result["result"]["stepResults"]] == [True, False, False]
     active, = owner._ports.checkpoint.active_apply_recoveries()
     assert result["result"]["recoveryRequired"] and active["checkpointId"] == state["checkpoint"][0]
+
+
+@pytest.mark.parametrize("mode", ["roslyn_full_auto", "auto", "approval"])
+def test_second_member_refused_is_distinct_from_the_unsent_tail(supervised, mode):
+    state, owner = supervised, supervised["owner"]
+    state["failAt"] = 2
+    result = state["run"](mode)
+    if mode == "approval":
+        assert not state["apply"]
+        owner.approve(result["approvalId"])
+        result = owner.apply_approved({"approval_id": result["approvalId"]})
+    assert state["apply"] == ["Root/part0", "Root/part1"] and list(state["created"]) == ["Root/part0"]
+    assert len(state["review"]) == int(mode == "auto") and len(set(state["checkpoint"])) == 1
+    receipt = result["result"]
+    assert receipt["notExecuted"] == ["part2"] and receipt["failedStep"] == "part1"
+    rows = receipt["stepResults"]
+    assert [row["status"] for row in rows] == ["verified", "failed", "not_executed"]
+    assert [row["dispatched"] for row in rows] == [True, True, False]
+    assert [row["mutationStarted"] for row in rows] == [True, False, False]
+    assert [row["recoveryRequired"] for row in rows] == [True, False, False]
+    assert rows[0]["readbackVerified"] and rows[0]["persistenceState"] == "in_memory"
+    assert not rows[0]["safeToRetry"] and rows[0]["outputs"]["gameObjectPath"] == "Root/part0"
+    active, = owner._ports.checkpoint.active_apply_recoveries()
+    assert receipt["checkpointId"] == active["checkpointId"]
+    assert rows[1]["executionId"] == active["transactionOperation"]["current"]["executionId"]
+
+
+@pytest.mark.parametrize("lost_at", [1, 2])
+def test_restarted_owner_claims_only_the_inflight_child(supervised, monkeypatch, tmp_path, lost_at):
+    from tests.test_mcp_write_transaction_contract import _gateway
+    from unity_mcp_core_client import UnityMcpCoreClient
+
+    state = supervised
+    state["disconnectAt"] = lost_at
+    initial = state["run"]()["result"]
+    reopened = _gateway(tmp_path).approval_transactions
+    active, = reopened._ports.checkpoint.active_apply_recoveries()
+    current = active["transactionOperation"]["current"]
+    queries = []
+    monkeypatch.setattr(UnityMcpCoreClient, "__init__", lambda self, *a, **kw: None)
+    monkeypatch.setattr(UnityMcpCoreClient, "core_info", lambda self: {
+        "projectPath": str(state["project"]), "projectId": "project", "instanceId": "first",
+    })
+
+    def lookup(self, tool_name, *, execution_context, observation=None):
+        queries.append((tool_name, execution_context["executionId"]))
+        if len(queries) > 1:
+            return {"structuredContent": {"success": True, "data": {
+                "ok": False, "mutationStarted": False, "status": "not_executed", "error": "refused"}}}
+
+    monkeypatch.setattr(UnityMcpCoreClient, "recover_write_operation", lookup)
+
+    def recheck():
+        return reopened.recheck_apply_recovery(active["id"], lambda _: pytest.fail("generic probe"))
+
+    waiting = recheck()
+    final = recheck()
+    assert queries == [(current["unityToolName"], current["executionId"])] * 2
+    assert len(state["apply"]) == lost_at and len(set(state["checkpoint"])) == 1
+    assert not waiting["settled"]
+    for view in (initial, waiting["recheck"]["readback"]):
+        assert view["stepResults"][lost_at - 1]["status"] == "unknown"
+        assert view["stepResults"][lost_at - 1]["mutationStarted"] is None
+    assert final["settled"] is (lost_at == 1)
+    rows = final["recheck"]["readback"]["stepResults"]
+    assert rows[lost_at - 1]["status"] == "failed" and rows[lost_at - 1]["changed"] is False
+    assert rows[-1]["status"] == "not_executed"
+    if lost_at == 2:
+        assert rows[0]["status"] == "verified" and rows[0]["recoveryRequired"]
+        assert recheck()["recheck"]["readback"]["stepResults"] == rows
+        assert len(queries) == 2
