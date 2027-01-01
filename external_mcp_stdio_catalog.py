@@ -185,19 +185,23 @@ class StdioToolCatalogue:
             {
                 "name": "vrcforge_load_tool_block",
                 "description": (
-                    'When to use: Browse one current directory with {"block":"avatar_structure/mesh_shape_data"} or {"block":"avatar_structure/mesh_shape_data","toolNames":[]}; this returns directory and tool names only. Load selected exact names with toolNames:["vrcforge_scan_blendshapes"]. Set "allTools":true only when you need the entire leaf. Use selectedTools and invocationTemplates from the receipt to call the loaded tool.\n'
+                    'When to use: Browse one current directory with {"block":"avatar_structure/mesh_shape_data"} or {"block":"avatar_structure/mesh_shape_data","toolNames":[]}; this returns directory and tool names only. Load exact names across leaves with {"toolNames":["vrcforge_scan_blendshapes","vrcforge_scan_materials"]}. Omit block for this mode and check unavailableTools for misses. Set "allTools":true with one leaf only when you need the entire leaf. Use selectedTools and invocationTemplates from the receipt to call the loaded tool.\n'
                     "When NOT to use: Load unrelated blocks, use allTools on a parent directory, or treat loading as write approval.\n"
                     "Negative example: Do not omit names to load a leaf or use allTools to expand every leaf."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["block"],
+                    "anyOf": [
+                        {"required": ["block"]},
+                        {"required": ["toolNames"], "properties": {"toolNames": {"minItems": 1}}},
+                    ],
                     "properties": {
-                        "block": {"type": "string", "enum": block_enum},
+                        "block": {"type": "string", "enum": block_enum,
+                                  "description": "Required for browsing or allTools. When supplied, restrict exact names to this leaf."},
                         "toolNames": {"type": "array", "minItems": 0, "maxItems": 32, "uniqueItems": True,
                                       "items": {"type": "string", "pattern": r"^\S(?:[\s\S]*\S)?(?![\s\S])"},
-                                      "description": "Omit or pass [] to browse directory and tool names only; no tool definitions are loaded. A non-empty array loads only those exact names. Use allTools:true to load every Tool in one leaf."},
+                                      "description": "Load exact names in request order across leaves without block. With block, omit or pass [] to browse only, or set allTools:true for the entire leaf."},
                         "allTools": {"type": "boolean", "default": False,
                                      "description": "Set true only to load ALL tools in this leaf. This does not load parent or sibling directories and does not change call permissions."},
                     },
@@ -471,8 +475,8 @@ class StdioToolCatalogue:
             "selectionHint": (
                 'Search by task with vrcforge_list_tool_blocks {"query":"preview material scalar propertyChanges"}. '
                 'For directory browsing, use tree.tools[].name for exact named loads in the current exposure layer. '
-                'Call vrcforge_load_tool_block with a leaf and a non-empty toolNames array to get selected schemas and an '
-                'activationHandle. Omit toolNames or pass [] to browse names only. allTools:true loads all tools in one leaf. '
+                'Call vrcforge_load_tool_block with toolNames across leaves for selected schemas and invocationTemplates. '
+                'Supply block to browse names only or to load an entire leaf with allTools:true. '
                 'Loading does not grant write approval. tools/list _meta io.vrcforge/toolNames or resultMode=full also remain available.'
             ),
             "tree": tree,
@@ -690,7 +694,10 @@ class StdioToolCatalogue:
             return self.invoke_activated_tool(arguments, write=True)
         selector = str(arguments.get("block") or "").strip().lower()
         block = self.resolve_block_selector(selector)
-        if not block:
+        is_load = tool_name == "vrcforge_load_tool_block"
+        all_tools = arguments.get("allTools", False) if is_load else False
+        selected_names = arguments.get("toolNames", []) if is_load else []
+        if not block and ("block" in arguments or not selected_names or all_tools):
             return self.reject(
                 status="invalid_tool_block",
                 error=f"Unknown external MCP tool block: {selector or 'missing'}",
@@ -701,11 +708,7 @@ class StdioToolCatalogue:
                 details={"selector": selector},
                 loadedBlocks=sorted(self.loaded_blocks),
             )
-        is_load = tool_name == "vrcforge_load_tool_block"
-        all_tools = arguments.get("allTools", False) if is_load else False
-        supplied_names = is_load and "toolNames" in arguments
-        selected_names = arguments.get("toolNames") if supplied_names else None
-        if is_load and all_tools and supplied_names and selected_names != []:
+        if all_tools and selected_names:
             return self.reject(
                 status="invalid_tool_selection",
                 error="allTools:true only allows toolNames to be omitted or an empty array.",
@@ -715,7 +718,7 @@ class StdioToolCatalogue:
                 operation_kind="discovery",
                 loadedBlocks=sorted(self.loaded_blocks),
             )
-        browse = is_load and not all_tools and (not supplied_names or selected_names == [])
+        browse = is_load and not all_tools and not selected_names
         if block in CANONICAL_TOOL_BLOCKS and not browse:
             return self.reject(
                 status="tool_leaf_required",
@@ -744,79 +747,88 @@ class StdioToolCatalogue:
                 "catalogGeneration": self.tool_list_revision,
                 "loadedBlocks": sorted(self.loaded_blocks),
             }
-        if is_load and all_tools:
-            try:
-                manifest_tools = self.manifest_items(self.requested_layer)
-            except Exception as exc:
-                return self.gateway_rejection(exc, tool=tool_name, operation_kind="discovery")
-            selected_names = [
-                str(item["name"]) for item in manifest_tools if self.item_owner(item) == block
-            ]
-        if is_load and supplied_names and not all_tools:
-            selection_error = ""
-            selection_exception = None
-            try:
-                manifest_tools = self.manifest_items(self.requested_layer, selected_names)
-            except Exception as exc:
-                upstream = getattr(exc, "external_error", {})
-                upstream_details = upstream.get("details", {})
-                if upstream_details.get("jsonRpcErrorCode") != -32602 or upstream_details.get("httpStatus") not in (None, 400):
-                    return self.gateway_rejection(exc, tool=tool_name, operation_kind="discovery")
-                selection_error = str(exc)
-                selection_exception = exc
-                try:
-                    items = self.manifest_items(self.requested_layer)
-                except Exception as inventory_exc:
-                    return self.gateway_rejection(inventory_exc, tool=tool_name, operation_kind="discovery",
-                                             details={"selectionError": upstream})
-            else:
-                items = manifest_tools
-            owners = {str(item["name"]): self.item_owner(item) for item in items}
-            groups, unavailable = group_tool_selection(selected_names, owners)
-            if selection_error or unavailable or set(groups) != {block}:
-                recovery_calls = [
-                    {"name": "vrcforge_load_tool_block", "arguments": {"block": owner, "toolNames": names}}
-                    for owner, names in groups.items()
-                ] if unavailable or set(groups) != {block} else []
-                return self.reject(
-                    status="invalid_tool_selection",
-                    error=selection_error or "Select exact tool names available in this leaf and exposure layer.",
-                    error_code="external_tool_selection_invalid", failure_layer="external_tool_discovery",
-                    failure_phase="block_selection", operation_kind="discovery", loadedBlocks=sorted(self.loaded_blocks),
-                    unavailableTools=unavailable,
-                    details={"upstreamError": selection_exception.external_error} if selection_exception else None,
-                    **({"recoveryAction": "load_exact_tool_groups", "recoveryToolCalls": recovery_calls} if recovery_calls else {
-                        "recoveryAction": "rediscover_target",
-                        "recoveryToolCall": {"name": "vrcforge_list_tool_blocks", "arguments": {"block": block}},
-                    }),
-                )
-        if is_load:
-            was_loaded = block in self.loaded_blocks
-            previous = self.displayed_tools.get(block)
-            selection = (set(selected_names) if not was_loaded else None if previous is None else previous | set(selected_names)) if selected_names is not None else None
-            changed = not was_loaded or selection != previous
-            self.loaded_blocks.add(block)
-            self.displayed_tools[block] = selection
-        else:
+        if not is_load:
             changed = block in self.loaded_blocks
             self.loaded_blocks.discard(block)
             self.displayed_tools.pop(block, None)
             for layer in ("planning", "execution"):
                 self.activations.pop((block, layer), None)
+            return self._selection_receipt("unloaded", block, changed)
+
+        selection_error = None
+        try:
+            items = self.manifest_items(self.requested_layer, selected_names or None)
+        except Exception as exc:
+            upstream = getattr(exc, "external_error", {})
+            details = upstream.get("details", {})
+            if all_tools or details.get("jsonRpcErrorCode") != -32602 or details.get("httpStatus") not in (None, 400):
+                return self.gateway_rejection(exc, tool=tool_name, operation_kind="discovery")
+            # A missing name rejects the entire exact lookup. Resolve available names in the same layer.
+            selection_error = exc
+            try:
+                items = self.manifest_items(self.requested_layer)
+            except Exception as inventory_exc:
+                return self.gateway_rejection(inventory_exc, tool=tool_name, operation_kind="discovery",
+                                              details={"selectionError": upstream})
+        owners = {str(item["name"]): self.item_owner(item) for item in items}
+        if all_tools:
+            selected_names = [name for name, owner in owners.items() if owner == block]
+            groups, unavailable = {block: selected_names}, []
+        else:
+            groups, unavailable = group_tool_selection(selected_names, owners)
+            wrong_leaf = block and (unavailable or set(groups) != {block})
+            if not groups or wrong_leaf or (selection_error and not unavailable):
+                recovery_calls = [
+                    {"name": "vrcforge_load_tool_block", "arguments": {"block": owner, "toolNames": names}}
+                    for owner, names in groups.items()
+                ] if wrong_leaf else []
+                return self.reject(
+                    status="invalid_tool_selection",
+                    error=str(selection_error) if selection_error else "Select exact tool names available in the requested scope and exposure layer.",
+                    error_code="external_tool_selection_invalid", failure_layer="external_tool_discovery",
+                    failure_phase="block_selection", operation_kind="discovery", loadedBlocks=sorted(self.loaded_blocks),
+                    unavailableTools=unavailable,
+                    details={"upstreamError": selection_error.external_error} if selection_error else None,
+                    **({"recoveryAction": "load_exact_tool_groups", "recoveryToolCalls": recovery_calls} if recovery_calls else {
+                        "recoveryAction": "rediscover_target",
+                        "recoveryToolCall": {"name": "vrcforge_list_tool_blocks", "arguments": {"block": block} if block else {}},
+                    }),
+                )
+        by_name = {item["name"]: item for item in items}
+        selected = [by_name[name] for name in selected_names if name not in unavailable]
+        response = self._load_selection(groups, selected)
+        if unavailable:
+            response["unavailableTools"] = unavailable
+            response["unavailableReason"] = "These exact names are unavailable in the current exposure layer."
+        return response
+
+    def _selection_receipt(self, status, block, changed):
         if changed:
             self.tool_list_revision += 1
-        response = {
+        return {
             "ok": True,
-            "status": "loaded" if tool_name == "vrcforge_load_tool_block" else "unloaded",
+            "status": status,
             "block": block,
-            "blockIndex": EXTERNAL_TOOL_BLOCK_NAME_INDEXES[block],
+            **({"blockIndex": EXTERNAL_TOOL_BLOCK_NAME_INDEXES[block]} if block else {}),
             "changed": changed,
             "toolListChanged": changed,
             "toolListRevision": self.tool_list_revision,
             "catalogGeneration": self.tool_list_revision,
             "loadedBlocks": sorted(self.loaded_blocks),
         }
-        if is_load:
+
+    def _load_selection(self, groups, selected):
+        changed = False
+        for block, names in groups.items():
+            previous = self.displayed_tools.get(block, set())
+            if block not in self.loaded_blocks or (previous is not None and not previous.issuperset(names)):
+                self.loaded_blocks.add(block)
+                self.displayed_tools[block] = set(names) if previous is None else previous.union(names)
+                changed = True
+        single = next(iter(groups)) if len(groups) == 1 else ""
+        response = self._selection_receipt("loaded", single, changed)
+        activations = {}
+        for block in groups:
             activation_key = (block, self.requested_layer)
             activation = self.activations.get(activation_key)
             if activation is None:
@@ -825,26 +837,28 @@ class StdioToolCatalogue:
                     self.tool_list_revision,
                 )
                 self.activations[activation_key] = activation
-            handle = activation.handle
-            response["activationHandle"] = handle
-            response["activation"] = {
-                "handle": handle,
+            activations[block] = {
+                "handle": activation.handle,
                 "blocks": [block],
                 "catalogGeneration": activation.catalog_generation,
                 "exposureLayer": activation.exposure_layer,
                 "expiresWhen": "covered_block_unloaded_or_stdio_server_exits",
             }
-            if selected_names is not None:
-                selected = [project_tool(item, mode="full") for item in manifest_tools
-                            if item.get("name") in selected_names and self.item_owner(item) == block]
-                response["selectedTools"] = selected
-                response["nextAction"] = (
-                    "Choose a selected tool and fill invocationTemplates.arguments.arguments from its inputSchema. "
-                    "Copy target references from read results. Write approvals still apply."
-                )
-                response["invocationTemplates"] = [
-                    {"name": f"vrcforge_invoke_loaded_{'write' if is_write_tool(item) else 'read'}_tool",
-                     "arguments": {"activationHandle": handle, "toolName": item["name"], "arguments": {}}}
-                    for item in selected
-                ]
+        if single:
+            response["activation"] = activations[single]
+            response["activationHandle"] = activations[single]["handle"]
+        else:
+            response["selectedBlocks"] = list(groups)
+            response["activations"] = list(activations.values())
+        response["selectedTools"] = [project_tool(item, mode="full") for item in selected]
+        response["nextAction"] = (
+            "Choose a selected tool and fill invocationTemplates.arguments.arguments from its inputSchema. "
+            "Copy target references from read results. Write approvals still apply."
+        )
+        response["invocationTemplates"] = [
+            {"name": f"vrcforge_invoke_loaded_{'write' if is_write_tool(item) else 'read'}_tool",
+             "arguments": {"activationHandle": activations[self.item_owner(item)]["handle"],
+                           "toolName": item["name"], "arguments": {}}}
+            for item in selected
+        ]
         return response

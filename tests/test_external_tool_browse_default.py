@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import importlib
+import json
 
 import pytest
 
@@ -12,7 +13,7 @@ LEAF = "avatar_structure/mesh_shape_data"
 NAMES = ["vrcforge_scan_blendshapes", "vrcforge_apply_blendshapes"]
 
 
-def make_requester(monkeypatch, transport, extra_leaf_tools=0):
+def make_requester(monkeypatch, transport, extra_leaf_tools=0, *, layer="execution", extra_tools=()):
     module = importlib.import_module("tools.vrcforge_agent_mcp_stdio")
     full_description = "FULL-DESCRIPTION-BEGIN " + ("complete descriptor text " * 80) + " FULL-DESCRIPTION-END"
     tools = [
@@ -21,6 +22,7 @@ def make_requester(monkeypatch, transport, extra_leaf_tools=0):
         {"name": NAMES[1], "description": "write tool description", "inputSchema": {"type": "object"},
          "write": True, "_meta": {"toolBlock": LEAF, "permission": "Write"}},
     ]
+    tools.extend(extra_tools)
     tools.extend(
         {"name": f"vrcforge_fixture_leaf_tool_{index}", "description": f"fixture {index}",
          "inputSchema": {"type": "object"}, "_meta": {"toolBlock": LEAF, "permission": "Read"}}
@@ -34,7 +36,7 @@ def make_requester(monkeypatch, transport, extra_leaf_tools=0):
             return {"runtimeOnline": True}
 
         def manifest(self, exposure_layer="planning", tool_blocks=None, tool_names=None):
-            available = tools if exposure_layer == "execution" else tools[:1]
+            available = [item for item in tools if exposure_layer == "execution" or not item.get("write")]
             return {"tools": deepcopy(available)}
 
         def call_tool(self, name, arguments, **_kwargs):
@@ -46,7 +48,7 @@ def make_requester(monkeypatch, transport, extra_leaf_tools=0):
     monkeypatch.setattr(module, "run_standard_stdio_loop", lambda router: captured.setdefault("router", router))
     bridge = Bridge()
     bridge.calls = []
-    module.run_stdio_server(bridge, protocol_profile="vrcforge-2026" if transport == "2026" else "mcp-1x", exposure_layer="execution")
+    module.run_stdio_server(bridge, protocol_profile="vrcforge-2026" if transport == "2026" else "mcp-1x", exposure_layer=layer)
     router = captured["router"]
     if transport == "standard":
         router.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
@@ -71,7 +73,6 @@ def test_omitted_and_empty_names_browse_without_mutating_catalogue(monkeypatch, 
     seed = request()["result"]["tools"]
     load_descriptor = next(item for item in seed if item["name"] == "vrcforge_load_tool_block")
     assert load_descriptor["inputSchema"]["properties"]["allTools"]["default"] is False
-    assert load_descriptor["inputSchema"]["required"] == ["block"]
     assert "ALL tools in this leaf" in load_descriptor["inputSchema"]["properties"]["allTools"]["description"]
     assert '"allTools":true' in load_descriptor["description"]
 
@@ -120,6 +121,9 @@ def test_omitted_and_empty_names_browse_without_mutating_catalogue(monkeypatch, 
     assert all_tools["activationHandle"]
 
     for arguments, code in (
+        ({}, "external_tool_arguments_invalid"),
+        ({"toolNames": []}, "external_tool_arguments_invalid"),
+        ({"allTools": True}, "external_tool_arguments_invalid"),
         ({"block": LEAF, "allTools": True, "toolNames": [NAMES[0]]}, "external_tool_selection_invalid"),
         ({"block": "behavior", "allTools": True}, "external_tool_leaf_required"),
         ({"block": LEAF, "allTools": None}, "external_tool_arguments_invalid"),
@@ -146,3 +150,60 @@ def test_all_tools_bypasses_exact_name_selection_limit_for_large_leaf(monkeypatc
     assert response["status"] == "ok"
     assert len(response["selectedTools"]) == 38
     assert response["catalogGeneration"] == 1
+
+
+@pytest.mark.parametrize("transport", ["2026", "standard"])
+@pytest.mark.parametrize("layer", ["planning", "execution"])
+def test_exact_names_across_leaves_preserve_order_and_leaf_authority(monkeypatch, transport, layer):
+    from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError
+
+    other = "vrcforge_scan_materials"
+    materials = "appearance/materials_shaders"
+    extra = {"name": other, "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}},
+             "_meta": {"toolBlock": materials, "permission": "Read"}}
+    request, bridge, router, description = make_requester(monkeypatch, transport, layer=layer, extra_tools=[extra])
+
+    def call(name="vrcforge_load_tool_block", **args):
+        return request("tools/call", name=name, arguments=args)["result"]
+
+    # An exact gateway lookup fails as a whole on a miss. Only the current layer can resolve the rest.
+    manifest = bridge.manifest
+    missing = "vrcforge_scan_materials_typo"
+
+    def lookup(exposure, blocks, names):
+        assert exposure == layer
+        if names and missing in names:
+            raise ExternalHttpBridgeError(status_code=400, path="/mcp", body=json.dumps({
+                "jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "Requested names are not visible."}}))
+        return manifest(exposure, blocks, names)
+
+    monkeypatch.setattr(bridge, "manifest", lookup)
+    bad = call(toolNames=[missing])["structuredContent"]
+    assert bad["errorCode"] == "external_tool_selection_invalid"
+    assert bad["unavailableTools"] == [missing] and bad["loadedBlocks"] == ["core"]
+    result = call(toolNames=[NAMES[1], missing, other, NAMES[0]])
+    assert result["isError"] is False
+    receipt = result["structuredContent"]
+    expected = [NAMES[1], other, NAMES[0]] if layer == "execution" else [other, NAMES[0]]
+    assert receipt["unavailableTools"] == ([missing] if layer == "execution" else [NAMES[1], missing])
+    assert [item["name"] for item in receipt["selectedTools"]] == expected
+    assert receipt["selectedTools"][-1]["description"] == description
+    assert receipt["selectedTools"][-2]["inputSchema"] == extra["inputSchema"]
+    calls = receipt["invocationTemplates"]
+    assert [item["arguments"]["toolName"] for item in calls] == expected
+    assert json.loads(result["content"][0]["text"])["invocationTemplates"] == calls
+    assert receipt["catalogGeneration"] == 1
+    assert len(router.drain_notifications()) == (1 if transport == "standard" else 0)
+    mesh_handle = calls[-1]["arguments"]["activationHandle"]
+    assert calls[-2]["arguments"]["activationHandle"] != mesh_handle
+    if layer == "execution":
+        assert calls[0]["name"] == "vrcforge_invoke_loaded_write_tool"
+        assert calls[0]["arguments"]["activationHandle"] == mesh_handle
+        assert "confirmation" in receipt["selectedTools"][0]["inputSchema"]["properties"]
+    assert bridge.calls == []
+    wrong = {**calls[-2]["arguments"], "activationHandle": mesh_handle}
+    assert call(calls[-2]["name"], **wrong)["structuredContent"]["errorCode"] == "external_tool_not_activated"
+    assert call("vrcforge_unload_tool_block", block=LEAF)["isError"] is False
+    assert call(calls[-1]["name"], **calls[-1]["arguments"])["isError"] is True
+    assert call(calls[-2]["name"], **calls[-2]["arguments"])["isError"] is False
+    assert bridge.calls == [(other, {})]

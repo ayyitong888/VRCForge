@@ -60,8 +60,9 @@ DEFAULT_SERVER_NAME = "VRCForge Agent Bridge"
 STDIO_SERVER_INSTRUCTIONS = (
     "For an unfamiliar task, search with vrcforge_list_tool_blocks and a short query naming the "
     "target and operation, or omit arguments to browse the catalogue. Follow the returned loadCall "
-    "for the relevant leaf and reuse already loaded definitions. A load returns selected schemas and "
-    "an activationHandle for hosts that cannot refresh tools/list. Use the read bridge for previews. "
+    "or load exact toolNames across leaves without block. Reuse already loaded definitions. "
+    "Use each invocationTemplates entry with its own activationHandle and selected schema. "
+    "Use the read bridge for previews. "
     "Supply the exact projectPath for Unity calls. Before a write, read current state and preview the "
     "exact change. Verify the result from the write receipt. " + TOOL_EXECUTION_GUIDANCE
 )
