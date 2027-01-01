@@ -160,22 +160,23 @@ class SubAgentTaskReads:
     def read_background_task(
         self, task_id: str, *, session_id: str, project_path: str,
     ) -> dict[str, Any]:
-        """Read a compact status receipt for one background read-only task."""
+        """Read the owned public report. The turn result reader handles long text."""
         with self._lock:
             task = self._owned_task_locked(task_id, session_id, project_path)
             if task is None or not is_background_read(task, self.roles):
                 return {"ok": False, "error": "Background task was not found."}
+            task = self._task_with_result_locked(task)
             result = task.result if isinstance(task.result, dict) else {}
             planner_evidence = result.get("plannerEvidence")
             # The display summary may describe only the worker's lifecycle.
-            summary = task.summary
-            if task.status == "completed":
-                summary = result.get("summaryText") or result.get("finalReport") or ""
+            summary = result.get("summaryText", "") if task.status == "completed" else task.summary
+            summary = result.get("finalReport") or summary or ""
             return {
                 "ok": True,
                 "taskId": task.id,
                 "status": task.status,
-                "summary": redact_persistence_text(str(summary))[:1000],
+                "summary": redact_persistence_text(str(summary)),
+                **({"resultUnavailable": True} if task.result_unavailable else {}),
                 "plannerEvidence": copy.deepcopy(planner_evidence) if isinstance(planner_evidence, dict) else {},
                 "error": redact_persistence_text(task.error)[:500],
                 "errorCode": task.error_code,
