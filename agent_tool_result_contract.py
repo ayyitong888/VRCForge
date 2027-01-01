@@ -1131,7 +1131,7 @@ def normalize_agent_tool_result(
             route = (
                 {"action": "call_tool", "tool": str(req["tool"]), "arguments": dict(req["arguments"])}
                 if isinstance(req, Mapping) and isinstance(req.get("tool"), str) and isinstance(req.get("arguments"), Mapping)
-                else instruction("Continue reading from the returned cursor to obtain the remaining items.")
+                else instruction("If more is needed, check the source's read options or report the gap.")
             )
         elif verification["state"] == "failed":
             route = instruction("Inspect the failed verification checks and their evidence, then repeat the check after correcting the cause.")

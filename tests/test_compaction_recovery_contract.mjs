@@ -1,19 +1,14 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import test from "node:test";
-import ts from "typescript";
-import { fileURLToPath } from "node:url";
+import { deliveryPage, loadChatModules } from "./fixtures/chat-delivery.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const source = await readFile(path.join(root, "src/lib/context-compaction.ts"), "utf8");
-const start = source.indexOf("export function normalizeCompactionRecovery");
-const end = source.indexOf("export const CONTEXT_COMPACTION_PREFIRE_RATIO");
-const compiled = ts.transpileModule(source.slice(start, end), {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-}).outputText;
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`;
-const { normalizeCompactionRecovery, mergeCompactionRecovery } = await import(moduleUrl);
+const { normalizeCompactionRecovery, mergeCompactionRecovery, buildChatHistory, collectCompactionRecovery,
+  prepareTurnRequest, classifySteerReceipt, applyRuntimeResponseToChat } = await loadChatModules(`
+  export { normalizeCompactionRecovery, mergeCompactionRecovery } from "./src/lib/context-compaction";
+  export { buildChatHistory, collectCompactionRecovery } from "./src/lib/conversation-utils";
+  export { prepareTurnRequest } from "./src/features/chat/turns/prepare-turn-request";
+  export { classifySteerReceipt, applyRuntimeResponseToChat } from "./src/features/chat/turns/turn-receipt";
+`);
 
 const first = {
   schema: "vrcforge.context_compaction_recovery.v1",
@@ -41,25 +36,74 @@ test("malformed recovery is rejected without entering the model payload", () => 
   assert.deepEqual(normalizeCompactionRecovery({ sourceDigest: "bad", sourceEntries: [{ role: "user" }] }), []);
 });
 
-const conversation = await readFile(path.join(root, "src/lib/conversation-utils.ts"), "utf8");
-const requestSource = await readFile(path.join(root, "src/features/chat/turns/prepare-turn-request.ts"), "utf8");
-const runController = await readFile(path.join(root, "src/features/chat/turns/turn-receipt.ts"), "utf8");
-const contextController = await readFile(path.join(root, "src/features/chat/turns/use-context-compaction-controller.ts"), "utf8");
-test("ordinary chat history remains separate from recovery collection", () => {
-  assert.match(conversation, /export function collectCompactionRecovery/);
-  const historyBody = conversation.slice(conversation.indexOf("export function buildChatHistory"), conversation.indexOf("/** Recovery is sent"));
-  assert.doesNotMatch(historyBody, /compactionRecovery/);
+
+const second = { ...first, sourceDigest: "source-b", summaryDigest: "summary-b", summary: "two" };
+const t = key => key;
+const chat = { id: "chat", revision: 1, sessionId: "session", projectPath: "", items: [
+  { id: "old", type: "compact", text: "earlier", compactionRecovery: [first], status: "completed" },
+  { id: "answer", type: "question_answer", questionId: "q", question: "Which?", text: "Original" },
+  { id: "last", type: "agent", response: { sessionId: "session", clientTurnId: "last",
+    plan: { publicMessages: [{ id: "public", phase: "final_answer", text: "Last public answer" }] } } },
+  { id: "new", type: "user", text: "Fresh input", clientTurnId: "new" },
+] };
+
+function checkProjection(items) {
+  const marker = items.filter(item => item.type === "compact").at(-1);
+  assert.deepEqual(marker.compactionRecovery, [first, second]);
+  assert.deepEqual(collectCompactionRecovery(items), [first, second]);
+  assert.equal(marker.lastPublicItemId, "last");
+  assert.deepEqual(marker.summarizedItemIds, ["old"]);
+  const history = buildChatHistory(items, t);
+  assert.equal(history.filter(entry => entry.messageId === "question-answer:q").length, 1);
+  assert.equal(history.filter(entry => entry.text === "Last public answer").length, 1);
+  assert.ok(history.some(entry => entry.text.endsWith("New handoff")));
+  assert.doesNotMatch(JSON.stringify(history), /source-a|summary-b|tail|compactionRecovery/);
+}
+
+test("runtime replacement preserves answers and merges recovery outside ordinary history", () => {
+  const turn = { id: "new", text: "Fresh input", attachments: [] };
+  const request = prepareTurnRequest({ chat, chatId: chat.id, turn, startedAt: Date.now(), t });
+  assert.ok(request.summarizedSourceItemIds.has("answer"));
+  assert.ok(!request.history.some(entry => entry.text === turn.text));
+  const response = { sessionId: "session", clientTurnId: "new", turnId: "response", plan: { nextStep: "done" },
+    contextCompaction: { applied: true, summary: "New handoff", recovery: [second] } };
+  const result = applyRuntimeResponseToChat(chat, {
+    turn, response, responseTurnId: response.turnId, startedAt: Date.now(), request, t,
+    steer: classifySteerReceipt(response, new Map(), chat.id, chat.sessionId), touchChat: c => c,
+  });
+  assert.equal(result.midTurnCompactionApplied, true);
+  checkProjection(result.chat.items);
 });
 
-test("runtime replacement merges durable archives before projecting old items", () => {
-  const compactStart = runController.indexOf('const compactItem: Extract<ConversationItem, { type: "compact" }>');
-  const projectionStart = runController.indexOf("const projection = projectRuntimeCompactionItems", compactStart);
-  const replacement = runController.slice(compactStart, projectionStart);
-  assert.match(replacement, /mergeCompactionRecovery\(\s*collectCompactionRecovery\(sourceItems\),\s*responseRecovery/s);
-  assert.match(requestSource, /item\.type === "question_answer"/);
-  const replacementSource = contextController.slice(
-    contextController.indexOf("function buildReplacementItems"),
-    contextController.indexOf("function estimateHistoryTokens"),
-  );
-  assert.match(replacementSource, /projectRuntimeCompactionItems\(/);
+test("manual compaction persists the same recovery and public reply through the controller", async () => {
+  await deliveryPage(`
+    import { useContextCompactionController } from "./src/features/chat/turns/use-context-compaction-controller";
+    let chat = ${JSON.stringify(chat)};
+    function Harness() {
+      const { compactChat } = useContextCompactionController({
+        readContextChat: async () => chat, getChatById: () => chat,
+        updateChatIfRevision: (id, revision, update) => {
+          if (id !== chat.id || revision !== chat.revision) return false;
+          chat = { ...update(chat), revision: revision + 1 };
+          return true;
+        },
+        updateChat: (id, update) => { chat = update(chat); },
+        persistChatsNow: async () => { window.saved = structuredClone(chat.items); },
+        setError: message => { throw new Error(message); },
+      });
+      window.compact = () => compactChat({ chatId: chat.id, endpoint: location.origin });
+      return null;
+    }
+    render(<Harness/>);
+  `, async page => {
+    let body;
+    await page.route("**/api/app/agent/compact", route => {
+      body = route.request().postDataJSON();
+      return route.fulfill({ json: { ok: true, summary: "New handoff", recovery: [second] } });
+    });
+    const result = await page.evaluate(() => window.compact());
+    assert.equal(result.status, "applied");
+    assert.ok(body.history.some(entry => entry.messageId === "question-answer:q"));
+    checkProjection(await page.evaluate(() => window.saved));
+  });
 });

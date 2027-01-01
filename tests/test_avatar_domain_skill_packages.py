@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from backend.host import composition
 from backend.skills.catalog import RUNTIME_SKILL_SUPPORT_MAX_FILES, parse_skill_markdown
 from skill_packages import SkillPackageService
@@ -113,6 +114,16 @@ def test_native_turn_can_consult_wardrobe_animation_and_menu_without_exiting(tmp
     assert [(step["tool"], step["status"]) for step in result["steps"]] == [
         (path.name, "loaded") for path in sources
     ]
+    # A turn can proceed without activating a guide. Check the first request separately.
+    descriptions = {
+        tool["name"]: tool["description"]
+        for message in records[0]["body"]["messages"]
+        if str(message.get("content")).startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
+        for tool in json.loads(message["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]).get("activatedToolDefinitions", [])
+    }
+    assert "Patch Success" in descriptions["face-tracking-installation"]
+    assert "Add Property" in descriptions["vrcforge-avatar-animation"]
+    assert "没动素体" in descriptions["vrcforge-avatar-wardrobe"]
     inputs = [json.loads(message["content"])["observations"][0]["observation"]
               for message in records[-1]["body"]["messages"] if message.get("tool_call_id")]
     assert [text.replace("\r\n", "\n") for text in inputs] == [

@@ -1893,7 +1893,7 @@ class AgentRuntimeRunLedger:
         write_payload: dict[str, Any] | None,
         approval_id: str,
     ) -> str:
-        plan_outcome, _plan_label = classify_runtime_plan_outcome(top_plan)
+        plan_outcome, plan_label = classify_runtime_plan_outcome(top_plan)
         if plan_outcome == "cancelled":
             return "cancelled"
         if _awaits_tool_callback(top_plan, _ensure_dict(shell_payload).get("status")):
@@ -1976,7 +1976,7 @@ class AgentRuntimeRunLedger:
             return "blocked"
         if plan_outcome == "failed":
             return "failed"
-        if reported_preview:
+        if reported_preview or plan_label == "incomplete":
             return "completed"
         if plan_outcome == "parked":
             return "blocked"

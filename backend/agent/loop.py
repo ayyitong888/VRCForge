@@ -940,7 +940,6 @@ def run_turn_body(
         message=message, params=params, observe=observe, native_binding=native_binding,
     )
     manual_pressure_send = input_source.is_human or approval_continuation
-    reminded_pagination_ids: set[str] = set()
     visual_correction_progress = VisualAuditProgress()
     unresolved_completion_outcomes: dict[str, dict[str, Any]] = {}
     pending_approval_outcome: dict[str, Any] | None = None
@@ -1298,7 +1297,7 @@ def run_turn_body(
                 first_plan = plan
             # Preserve model-authored commentary as soon as the provider
             # response is accepted. A provisional final stays held until the
-            # pagination/completion gate below accepts it.
+            # completion check below accepts it.
             runtime_events.remember_model_messages(
                 model_messages, plan, turn_id=turn_id, iteration=iterations,
                 from_planner=True, include_finals=False,
@@ -1456,12 +1455,9 @@ def run_turn_body(
                     continue
                 last_plan = assess_task_terminal(plan)
                 break
-            pagination_info, pagination_key, needs_pagination_reminder = decision.pagination(
-                task_loop, reminded_pagination_ids,
-            )
-            decision.publish(
+            progress_published = decision.publish(
                 model_messages, turn_progress.publish_model_messages, turn_id, iterations,
-                needs_pagination_reminder=needs_pagination_reminder,
+                continuing=bool(incomplete_reply_reason) and not delegated_wait,
             )
 
             planning_selected_write = action_preparation.selects_write(
@@ -1477,16 +1473,6 @@ def run_turn_body(
 
             action_kind = action_preparation.action_kind(plan, command)
             if action_kind is None:
-                if (
-                    needs_pagination_reminder
-                    and pagination_info is not None
-                    and incomplete_reply_reason != "unfinished_task_todos"
-                ):
-                    action_preparation.record_pagination_reminder(
-                        pagination_info, loop_state, plan, native_binding, native_turn,
-                    )
-                    reminded_pagination_ids.add(pagination_key)
-                    continue
                 if not incomplete_reply_reason:
                     # 没有工具动作（终止答复 / 未连接 / 让用户选模型）→ 结束本轮。
                     break
@@ -1507,12 +1493,9 @@ def run_turn_body(
                     previous_unfinished = remaining
                 native_incomplete_reply_continuations += 1
                 exhausted_incomplete = native_incomplete_reply_continuations > native_incomplete_reply_limit
-                if needs_pagination_reminder and pagination_info:
-                    guidance["pagination"] = pagination_info
-                    reminded_pagination_ids.add(pagination_key)
                 pause_plan = action_preparation.record_incomplete_reply(
                     plan, loop_state, incomplete_reply_reason, guidance,
-                    exhausted_incomplete, planner_observe, task_loop,
+                    exhausted_incomplete, planner_observe, task_loop, progress_published=progress_published,
                 )
                 if pause_plan:
                     last_plan = pause_plan
@@ -1829,7 +1812,7 @@ def run_turn_body(
                         legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
                         progress_steps=todo_gate_hooks.progress_scope_steps(step_tool, step_params, task_loop, steps),
                         progress_epoch=native_turn.compaction_epoch() if step_tool in {"vrcforge_progress_update", "vrcforge_progress_replace"} else 0,
-                    ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts, user_inputs, current_request), (
+                    ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts, user_inputs), (
                         bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()
                     ), (
                         result_context(session_id, turn_id, project_root, [*model_context_steps, *steps], self.tool_results,
@@ -1991,6 +1974,8 @@ def run_turn_body(
                 if progress_delta and not native_turn.cancelled():
                     delta_result = self.settle_progress_delta(session_id, project_root, progress_delta, receipt)
                     steps[-1]["progressDelta"] = loop_state[-1]["progressDelta"] = delta_result
+            if step_tool == "vrcforge_visual_feedback" and step_params.get("status"):
+                visual_feedback = self._runtime_visual_feedback(session_id, project_root)
             if step_tool in todo_gate_hooks.PROGRESS_MUTATIONS and step_timeline_outcome.get("status") == "ok":
                 if visual_feedback and ("scopeChanges" in step_params or step_params.get("status") == "cancelled"):
                     visual_feedback = self._runtime_visual_feedback(session_id, project_root)
@@ -2220,7 +2205,7 @@ def run_turn_body(
         assess_task_terminal=assess_task_terminal, native_binding=native_binding, last_plan=last_plan,
         params=params, native_turn=native_turn, turn_id=turn_id, model_messages=model_messages,
         iterations=iterations, budget_pause=budget_pause, vision_payload=vision_payload,
-        publish_model_messages=turn_progress.publish_model_messages,
+        publish_model_messages=turn_progress.publish_model_messages, append_timeline_event=append_timeline_event,
     )
     memory_attribution = {"memoryUsage": memory_usage} if attributed_reply and top_plan["reply"].strip() == attributed_reply else {}
     result = settlement.SettledTurn(

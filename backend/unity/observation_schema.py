@@ -3,6 +3,14 @@ from unity_shared_input_schemas import (
     SKINNED_DEFORMATION_INPUT_SCHEMA, _PROJECT_PATH_PROPERTY, _AVATAR_PATH_PROPERTY, _GAME_OBJECT_PATH_PROPERTY,
 )
 
+REVIEW_GUIDANCE = (
+    "Review actual parameter values, state transitions, clip details and measured geometry per sample. "
+    "settledSampleIndices identifies delayed samples that meet the runtime timing and state-consistency checks; "
+    "it is only a review cue, not visual acceptance. Preserve measured protrusion evidence even when another "
+    "sample is transient or incomplete. "
+)
+
+
 _OBSERVATION_VIEW = {
     "fieldOfView": {"type": "number", "minimum": 1, "maximum": 179},
     **{key: {"type": "object", "properties": {axis: {"type": "number"} for axis in ("x", "y", "z")},

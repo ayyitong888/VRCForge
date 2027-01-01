@@ -27,6 +27,7 @@ from backend.unity import (
     import_jobs as unity_import_jobs,
     job_status as unity_job_status,
     observation as unity_observation,
+    observation_schema,
     optimization as unity_optimization,
     parameters as unity_parameters,
     protection as unity_protection,
@@ -392,17 +393,13 @@ def register_writes(
         approval_category="visual-capture",
         allow_future_category=True,
     )
-    observation_review = (
-        "Review actual parameter values, state transitions, clip details and measured geometry per sample. "
-        "settledSampleIndices identifies delayed samples that meet the runtime timing and state-consistency checks; "
-        "it is only a review cue, not visual acceptance. Preserve measured protrusion evidence even when another "
-        "sample is transient or incomplete. "
-    )
     registry.register_tool(
         "vrcforge_get_runtime_observation",
         "When to use: read the existing observation job on its bound Avatar and Editor. Check status, timing and omissions. "
         "After completion, read other taskReceipts jobIds together or follow nextTaskRequest. Each task returns baseline and all samples on up to four native-resolution sheets labelled by sampleIndex and viewIndex. "
-        + observation_review + "When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
+        "In the agent chat after reload, find the job via read_tool_result(historyQuery=jobId), then use the original read actionId as receiptId with source=observation. Add captureId to inspect one stored image. "
+        "Record your findings and gaps in the work item's investigation.observed and remaining, linking the read actionId in targetRefs. "
+        + observation_schema.REVIEW_GUIDANCE + "When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
         "runtime/observation", unity_observation.runtime_observation_status_sync,
         polling=True,
         write=False,
@@ -412,7 +409,7 @@ def register_writes(
         "When to use: capture multiple GM states and views in one Play. Requires one active Gesture Manager binding to avatarPath. Generic Play alone does not confirm a binding. "
         "Supply projectPath, avatarPath and stateBatch:{states:[{parameterName,value},...]} for independent settings, two samples per state with a delayed follow-up, automatic full/upper/lower at 512x768 by default, capacity splitting and parameter restoration. settleDelaySeconds sets the minimum delay from each actual write to its paired follow-up sample (default 1.1 seconds), and task duration scales with the planned state count plus frame-scheduling margin. Keep Play open and query the returned job. "
         "For cumulative switches use stateBatch with top-level parameterSteps and camera fields. Omit frameCount. Each trigger samples once, so repeat the value after at least 1.1 s for a fit check. Timed mode without stateBatch requires frameCount and leaves parameters changed. "
-        + observation_review + "When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
+        + observation_schema.REVIEW_GUIDANCE + "When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
         request_preparer=unity_observation.prepare_runtime_observation_request,
         requires_approved_execution_context=True,

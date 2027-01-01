@@ -34,6 +34,7 @@ from agent_shell_service import (
 from agent_task_loop import AgentTaskLoop
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, read_tool_result
 from atomic_file_replace import rotate_jsonl_if_large
+from backend.agent import visual_review
 from backend.agent.cancellation import TurnCancellation
 from backend.agent.continuations import RuntimeContinuations
 from backend.agent.events import QuestionUpdates
@@ -776,11 +777,13 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             withdrawn_reviews=self.progress.withdrawn_reviews,
             review_captures=self.turns.review_captures,
             review_current=self.turns.review_current,
+            frame_requests=partial(visual_review.frame_requests, self.runtime_runs),
             resolve=self.continuations._resume_runtime_task_after_question,
             interrupt=self.continuations.interrupt_question,
             settle_skip=partial(NativeRuntimeTurn.cancel_question, self._runtime_session_state, skipped=True),
             accept_visual=partial(self.progress_writes.accept_visual, goal=self.goal, questions=self.questions),
-            pending_visual=partial(self.progress_writes.reopen_visual, questions=self.questions),
+            reject_visual=partial(self.progress_writes.record_visual_rejection, questions=self.questions),
+            scoped_todos=self.progress.scoped_todos,
             separate_user_message=True,
         ))
 

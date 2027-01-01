@@ -194,3 +194,149 @@ def test_user_accepted_progress_survives_both_handoff_views_without_technical_ev
             [item] = handoff_todo_source(index_todos(items), native_narrative=narrative)
             assert item["userAcceptance"]["inputId"] == "visual-choice"
             assert item["status"] == "completed" and not item["evidence"]
+
+
+def test_choice_keeps_its_question_and_can_be_unlinked_without_rewriting_the_answer(tmp_path):
+    from backend.tasks.todo_gates import project_lean_active_todo
+
+    d = _domain(tmp_path)
+    _seed(d, [{"id": "fit", "title": "Fit and preview", "status": "in_progress"}])
+    question = {"questionId": "q", "question": "Which view fits?", "status": "answered", "answer": "Second only"}
+    facts = ProgressEvidence(questions={"q": question})
+    with user_input(d, "Second only", "q"):
+        result = d.update("fit", {**SCOPE, "acceptanceQuote": "Second only", "acceptanceScope": "stable view"}, facts)
+    accepted = result["progress"]["userAcceptance"]
+    assert accepted["question"] == question["question"] and accepted["inputId"] == "q"
+    assert accepted["quote"] == question["answer"] and accepted["scope"] == "stable view"
+    assert project_lean_active_todo([result["progress"]])[0]["userAcceptance"]["scope"] == "stable view"
+    with user_input(d, "Review the transition instead"):
+        cleared = d.update("fit", {**SCOPE, "acceptanceQuote": None}, facts)
+        assert cleared["readbackVerified"] and not _domain(tmp_path).find("fit", SCOPE).get("userAcceptance")
+        with pytest.raises(AgentGatewayError):
+            d.update("fit", {**SCOPE, "acceptanceQuote": "Both", "acceptanceInputId": "q"}, facts)
+        replay = d.update("fit", {**SCOPE, "acceptanceQuote": "user: Second only", "acceptanceInputId": "q"}, facts)
+    assert replay["progress"]["status"] == "in_progress"
+    assert replay["progress"]["userAcceptance"]["quote"] == question["answer"]
+    assert accepted["scope"] == "stable view" and question["answer"] == "Second only"
+
+
+def test_new_repair_links_are_independent_of_status_and_do_not_follow_a_reused_id(tmp_path):
+    from agent_handoff_sources import handoff_todo_source, index_todos
+    from backend.tasks.todo_gates import project_lean_active_todo
+
+    d = _domain(tmp_path)
+    links = [{"relation": "belongs_to", "progressId": "fit"}, {"relation": "depends_on", "progressId": "import"},
+             {"relation": "related_to", "progressId": "photo"}]
+    items = [{"id": "repair", "title": "Repair the cuff", "todoLinks": links},
+             {"id": "fit", "title": "Fit", "status": "completed"},
+             {"id": "import", "title": "Import", "status": "completed"}, {"id": "photo", "title": "Preview"}]
+    _seed(d, items)
+    d = _domain(tmp_path)
+    observed = d.model_context(SCOPE["sessionId"], SCOPE["projectRoot"])["activeTodo"]
+    for source in (observed, project_lean_active_todo(observed)):
+        view = list(handoff_todo_source(index_todos(source), native_narrative=True))
+        assert view[0]["todoLinks"] == links and view[0]["status"] == "pending"
+    d.update("repair", {**SCOPE, "status": "in_progress"}, ProgressEvidence())
+    assert d.find("fit", SCOPE)["status"] == "completed" and d.find("photo", SCOPE)["status"] == "pending"
+    with pytest.raises(AgentGatewayError):
+        d.update("repair", {**SCOPE, "todoLinks": [{"progressId": "outside", "relation": "belongs_to"}]}, ProgressEvidence())
+    d.replace({**SCOPE, "items": [{"id": "repair", "title": "Repair"}, *items[1:3]]}, ProgressEvidence())
+    d.replace({**SCOPE, "items": [{"id": "repair", "title": "Repair"}, *items[1:]]}, ProgressEvidence())
+    assert [link["progressId"] for link in d.find("repair", SCOPE)["todoLinks"]] == ["fit", "import"]
+    assert d.update("repair", {**SCOPE, "todoLinks": []}, ProgressEvidence())["progress"]["todoLinks"] == []
+
+
+def test_reopening_a_checked_item_returns_only_that_instance_to_the_current_task(tmp_path):
+    from backend.agent.todo_gate_hooks import unfinished_task_todos
+
+    d = _domain(tmp_path)
+    d.turn.set(ProgressTurn(SCOPE["sessionId"], SCOPE["projectRoot"], "", None, (), task_id="original"))
+    _seed(d, [row("piece", [tool_check("fit")]), {"id": "other", "title": "Other", "status": "completed"}])
+    d.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [
+        {"id": "read-fit", "tool": "fixture_read", "arguments": {}, "result": {"value": "fit"}},
+    ])
+    before = d.find("piece", SCOPE)
+    assert before["status"] == "completed"
+    d = _domain(tmp_path)
+    d.turn.set(ProgressTurn(SCOPE["sessionId"], SCOPE["projectRoot"], "", None, (), task_id="repair"))
+    d.update("piece", {**SCOPE, "status": "in_progress"}, ProgressEvidence())
+    after = _domain(tmp_path).find("piece", SCOPE)
+    assert after["status"] == "in_progress" and after["completionEvidence"] == before["completionEvidence"]
+    assert after["instanceId"] == before["instanceId"]
+    assert after["ownerTaskId"] == "repair" and d.find("other", SCOPE)["ownerTaskId"] == "original"
+    active = d.model_context(SCOPE["sessionId"], SCOPE["projectRoot"])["activeTodo"]
+    for task_id in ("original", "repair"):
+        unfinished = unfinished_task_todos({"task": {"taskId": task_id}}, active,
+                                           resumed=False, substantive_progress=True, claim={"satisfied": True})
+        assert [item["progressId"] for item in unfinished] == (["piece"] if task_id == "repair" else [])
+    d.update("piece", {**SCOPE, "summary": "Report the issue"}, ProgressEvidence())
+    assert d.find("piece", SCOPE)["status"] == "in_progress"
+    assert d.update("piece", {**SCOPE, "status": "completed"}, ProgressEvidence())["progress"]["status"] == "completed"
+
+
+def test_scoped_answer_can_be_referenced_after_another_turn_then_revoked_through_tools(tmp_path):
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    gateway, model, _ = setup_gateway(tmp_path, [])
+    writes = gateway.progress_writes
+    writes.replace({**scope, "items": [{"id": "fit", "title": "Adjust outfit"}]})
+    gateway.register_tool("vrcforge_progress_update", "When to use: revise a TODO. When NOT to use: asset changes.",
+                          "plan/preview", lambda args: writes.update(args["progressId"], args), effect="session")
+
+    def answered(session):
+        current = {**scope, "sessionId": session}
+        q = gateway.questions.create({**current, "question": "Which view do you accept?"})["question"]
+        gateway.questions.answer(q["questionId"], {**current, "answer": "View two"})
+        return q["questionId"]
+
+    owned, other = answered(scope["sessionId"]), answered("unrelated")
+    def update(key, fields):
+        return call(key, "vrcforge_progress_update", {"progressId": "fit", **fields})
+
+    model.replies = iter([
+        update("foreign", {"acceptanceQuote": "View two", "acceptanceInputId": other}),
+        update("link", {"acceptanceQuote": "View two", "acceptanceInputId": owned, "acceptanceScope": "front only"}),
+        update("clear", {"acceptanceQuote": None}),
+        {"role": "assistant", "content": "The incorrect link is cleared."},
+        {"role": "assistant", "content": "The incorrect link is cleared."},
+    ])
+    result = run(gateway, tmp_path, message="Review the previous choice.")
+    foreign, linked, cleared = result["steps"][:3]
+    assert foreign["status"] == "failed"
+    assert linked["result"]["progress"]["userAcceptance"] == {
+        "inputId": owned, "questionId": owned, "question": "Which view do you accept?", "quote": "View two", "scope": "front only",
+    }
+    assert cleared["result"]["readbackVerified"] and not cleared["result"]["progress"].get("userAcceptance")
+    assert gateway.questions.get_scoped(owned, session_id=scope["sessionId"], project_root=scope["projectRoot"])["answer"] == "View two"
+
+
+def test_an_explicit_repair_after_delivery_is_owned_by_the_new_turn_across_restart(tmp_path):
+    def status(call_id, value):
+        return call(call_id, "vrcforge_progress_update", {"progressId": "piece", "status": value})
+
+    def deliver(key):
+        return call(key, "vrcforge_runtime_action", {
+            "action": "reply", "reply": key, "completion_claim": {"satisfied": True},
+        })
+
+    def start(replies):
+        gateway, model, _ = setup_gateway(tmp_path, replies)
+        writes = gateway.progress_writes
+        for name, handler in (("replace", writes.replace), ("update", lambda args: writes.update(args["progressId"], args))):
+            gateway.register_tool("vrcforge_progress_" + name, "When to use: edit tasks. When NOT to use: inspect files.",
+                                  "plan/preview", handler, effect="session")
+        return gateway, model
+
+    gateway, _ = start([call("finished", "vrcforge_progress_replace", {"items": [
+        {"id": "piece", "title": "Fit", "status": "completed"},
+        {"id": "eyes", "title": "Eye shape", "status": "completed"}]}), deliver("original")])
+    first = run(gateway, tmp_path, message="Fit and adjust the eye shape.")
+    assert first["task"]["status"] == "completed"
+    gateway, model = start([status("repair", "in_progress"), deliver("premature"), status("verified", "completed"), deliver("fixed")])
+    second = run(gateway, tmp_path, message="Please correct the sleeve.", clientTurnId="repair-turn")
+    assert second["plan"]["reply"] == "fixed"
+    assert "premature" not in str(second["plan"]["publicMessages"])
+    assert len(model.requests) == 4
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    assert gateway.progress.find("piece", scope)["ownerTaskId"] == second["task"]["taskId"]
+    assert gateway.progress.find("eyes", scope)["ownerTaskId"] == first["task"]["taskId"]
+    assert first["task"]["taskId"] != second["task"]["taskId"]

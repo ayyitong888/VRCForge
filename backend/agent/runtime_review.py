@@ -4,22 +4,134 @@ from __future__ import annotations
 import json
 
 from backend.agent.visual_audit_review import temporary_hidden
-from backend.common.values import ensure_dict, ensure_list
-from backend.context.tool_images import MESSAGE_MARKER
+from backend.common.values import ensure_dict, ensure_list, summarize_text
+from backend.context.tool_images import MESSAGE_MARKER, MAX_SHEETS, step_succeeded
+from backend.context import observation_sheets
+from backend.tasks.todo_gates import CAPTURE_TOOLS
 from backend.tasks.todo_wardrobe_evidence import rows
-from chat_resource_image import avatar_view_previews
+from chat_resource_image import avatar_view_previews, public_capture_previews
 
 START = "vrcforge_start_runtime_observation"
 READ = "vrcforge_get_runtime_observation"
 SAMPLE_IDENTITY = ("avatarPath", "coreIdentity", "avatarInstanceId", "managerPath")
 
 
+def _linked_review(steps, receipt):
+    refs = {receipt.get("actionId"), receipt.get("receiptId"),
+            ensure_dict(receipt.get("resultRead")).get("resultRef")} - {None, ""}
+    for step in reversed(steps):
+        result = ensure_dict(step.get("result"))
+        progress = ensure_dict(result.get("progress"))
+        if (step.get("historical") or result.get("ok") is not True
+                or progress.get("schema") != "vrcforge.agent_progress.v1"):
+            continue
+        note = ensure_dict(progress.get("investigation"))
+        attempt = ensure_dict(note.get("lastAttempt"))
+        assessment = {"receiptId": step.get("actionId"), "progressId": progress.get("progressId")}
+        if attempt.get("actionRef") in refs:
+            assessment["lastAttempt"] = {key: summarize_text(attempt[key], 300)
+                                         for key in ("expected", "effect") if attempt.get(key)}
+        if refs.intersection(ensure_list(note.get("targetRefs"))):
+            remaining = ensure_list(note.get("remaining"))
+            assessment.update(observed=summarize_text(note.get("observed"), 600),
+                              remaining=[summarize_text(item, 240) for item in remaining[:4]],
+                              remainingCount=len(remaining))
+        if assessment.get("observed") or assessment.get("remaining") or assessment.get("lastAttempt"):
+            return assessment
+    return None
+
+
+def original_observation(step):
+    """Only the original visual tool owns its captures, never a replay of its result."""
+    if step.get("historical"):
+        return False
+    tool = step.get("tool")
+    return tool == READ or ((tool in CAPTURE_TOOLS or tool == "vrcforge_read_local_image") and step_succeeded(step))
+
+
+def observation_index(steps, receipt_id, capture_id):
+    """Only a retained successful read owns frames. Delivery is not a visual judgment."""
+    matches = [step for step in steps if receipt_id in (step.get("actionId"), step.get("receiptId"))
+               and original_observation(step)]
+    if not matches:
+        raise ValueError("No original observation read for this receipt in the current session and project.")
+    step = matches[0]
+    result = ensure_dict(step.get("result"))
+    if any(other.get("result") != result for other in matches[1:]):
+        raise ValueError("Ambiguous observation action. Use the exact original receipt ID.")
+    page = {"receiptObservedAt": step.get("harnessObservedAt") or step.get("observedAt"),
+            "freshness": "historical", "latestLinkedAssessment": _linked_review(steps, step),
+            "views": [], "imageRequested": bool(capture_id)}
+    if step.get("tool") == READ:
+        _runtime_views(page, steps, step, result, capture_id)
+    else:
+        # The published preview is the image that was shown. Its source file may have changed.
+        for row in public_capture_previews(result):
+            preview = row["preview"]
+            if preview["schema"] != "vrcforge.scene_capture_preview.v1":
+                continue
+            if capture_id and capture_id != preview["captureId"]:
+                continue
+            page["views"].append({"captureId": preview["captureId"], "angle": row["angle"]})
+            if capture_id:
+                page["preview"] = {**preview, **_preview_dimensions(result, preview["resourceUri"])}
+    if not page["views"]:
+        raise ValueError("This captureId does not belong to the selected observation.")
+    return page
+
+
+def _preview_dimensions(result, uri):
+    captures = result.get("captures")
+    for capture in captures if isinstance(captures, list) else [result]:
+        preview = ensure_dict(ensure_dict(capture).get("preview"))
+        if preview.get("resourceUri") == uri:
+            return {key: preview[key] for key in ("width", "height") if type(preview.get(key)) is int}
+    return {}
+
+
+def _runtime_views(page, steps, step, result, capture_id):
+    if (result.get("schema") != "vrcforge.runtime_observation.v1" or result.get("ok") is not True
+            or result.get("verified") is not True or result.get("status") != "completed"):
+        raise ValueError("This receipt has no verified completed observation. Read its original text for details.")
+    seen = _delivered_capture_ids(steps, step)
+    job = result["jobId"]
+    start = next((s for s in steps if s.get("tool") == START
+                  and ensure_dict(s.get("result")).get("jobId") == (result.get("observationRunId") or job)), {})
+    page.update(jobId=job, avatarPath=result["avatarPath"],
+                startObservedAt=start.get("harnessObservedAt") or start.get("observedAt"),
+                sourceHasMore=result.get("hasMore"), sourceTruncated=result.get("truncated"),
+                sourceCoverageComplete=result.get("coverageComplete"))
+    for group in observation_sheets.groups(result, MAX_SHEETS):
+        if "error" in group:
+            raise ValueError(group["error"])
+        for cell in group["cells"]:
+            identity = f"{job}:{cell['fileIndex']}"
+            if capture_id and capture_id != identity:
+                continue
+            page["views"].append({"captureId": identity, "deliveryRecorded": identity in seen,
+                **{key: cell[key] for key in ("sampleIndex", "viewIndex", "viewRegion") if key in cell}})
+            if capture_id:
+                page["historicalFrame"] = cell
+
+
+def _delivered_capture_ids(steps, step):
+    seen = set(ensure_list(step.get("modelSeenCaptureIds")))
+    for replay in steps:
+        read = ensure_dict(replay.get("result"))
+        if (replay.get("tool") == "vrcforge_read_tool_result" and read.get("source") == "observation"
+                and read.get("jobId") == step["result"].get("jobId") and read.get("receiptId")
+                and read["receiptId"] in (step.get("actionId"), step.get("receiptId"))):
+            seen.update(ensure_list(replay.get("modelSeenCaptureIds")))
+    return seen
+
+
 def record_seen(steps, media):
     """Called after an actual model reply. Budget omissions have a caption but no image."""
     if not media or not media.rows:
         return
-    pending = [s for s in steps if s.get("tool") == READ and "modelSeenCaptureIds" not in s
-               and ensure_dict(s.get("result")).get("jobId")]
+    pending = [s for s in steps if "modelSeenCaptureIds" not in s and (
+        (s.get("tool") == READ and ensure_dict(s.get("result")).get("jobId"))
+        or (s.get("tool") == "vrcforge_read_tool_result" and ensure_dict(s.get("result")).get("historicalFrame")))]
     if not pending:
         return
     jobs = {}
@@ -32,14 +144,17 @@ def record_seen(steps, media):
             image = next(parts, {})
             views = source.get("views")
             job = source.get("jobId")
-            if (line.startswith(MESSAGE_MARKER) and source.get("tool") == READ
+            tool = source.get("tool")
+            if (line.startswith(MESSAGE_MARKER) and tool in (READ, "vrcforge_read_tool_result")
                     and image.get("type") == "image_url" and isinstance(job, str) and isinstance(views, list)):
                 file_indices = {view.get("fileIndex") for view in views
                                 if isinstance(view, dict) and type(view.get("fileIndex")) is int
                                 and 0 <= view["fileIndex"] < 33}
-                jobs.setdefault(job, set()).update(f"{job}:{index}" for index in file_indices)
+                key = (tool, job, None if tool == READ else source.get("actionId"))
+                jobs.setdefault(key, set()).update(f"{job}:{index}" for index in file_indices)
     for step in pending:
-        if ids := jobs.get(step["result"].get("jobId")):
+        key = (step["tool"], step["result"].get("jobId"), None if step["tool"] == READ else step.get("actionId"))
+        if ids := jobs.get(key):
             step["modelSeenCaptureIds"] = sorted(ids)
 
 
@@ -89,7 +204,7 @@ def observation_evidence(steps):
                         and row.get("initialValue") == row.get("actualValue")}
             previews = {id(view): ensure_dict(preview.get("preview")).get("captureId")
                         for view, preview in avatar_view_previews(result)}
-            seen = {value for value in ensure_list(step.get("modelSeenCaptureIds")) if isinstance(value, str)}
+            seen = _delivered_capture_ids(steps, step)
             for frame in rows(result, "frames"):
                 state_index = frame.get("stateIndex")
                 sample_index = frame.get("sampleIndex")

@@ -209,20 +209,27 @@ def test_withheld_reply_is_a_historical_attempt_in_both_requests(channel):
         assert "instruction" not in str(attempt) and "follow" != attempt.get("messageId")
 
 
-def test_host_accepted_reply_does_not_imply_user_acceptance():
-    replay = NarrativeReplay(["The user is asking about the last reply."])
+@pytest.mark.parametrize("progress", [False, True])
+def test_host_accepted_reply_does_not_imply_user_acceptance(progress):
+    replay = NarrativeReplay(["The user is asking about the last reply."] * 2)
     state, planner, model, turn = fixture(replay, prior=False, current="Inspect the scene.", limit=64_000)
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": None, "tool_calls": [
         {"id": "sent", "type": "function", "function": {"name": "vrcforge_runtime_action",
          "arguments": json.dumps({"action": "reply", "reply": "Inspection report"})}}]})
-    state.settle_native_call("s", binding="b", call_id="sent", content=json.dumps({
-        "observations": [], "status": "done", "terminal": {"nextStep": "done"}}))
+    feedback = {"observations": [], "status": "done", "terminal": {"nextStep": "done"}}
+    if progress:
+        feedback = {"observations": [{"kind": "runtime_completion_feedback", "status": "executed",
+                     "why": "unfinished_task_todos", "next": {"replyPhase": "commentary"}}]}
+    state.settle_native_call("s", binding="b", call_id="sent", content=json.dumps(feedback))
     state.append_native_user("s", binding="b", input_id="later", message="Explain that report.")
-    wire = resume(planner, turn, model)
-    [exchange] = runtime_contexts(wire, "recentUserExchange")
-    assert exchange["assistant"] == "Inspection report"
-    [attempt] = runtime_contexts(wire, "historicalReplyAttempt")
-    assert attempt["status"] == "accepted_by_host" and "userAccepted" not in attempt
+    for _ in range(2):
+        wire = resume(planner, turn, model)
+        [exchange] = runtime_contexts(wire, "recentUserExchange")
+        assert exchange["assistant"] == "Inspection report"
+        [attempt] = runtime_contexts(wire, "historicalReplyAttempt")
+        assert attempt["status"] == "accepted_by_host" and "userAccepted" not in attempt
+        if progress:
+            assert attempt["phase"] == "commentary" and attempt["reason"] == "unfinished_task_todos"
 
 
 def test_compaction_carries_only_checks_owned_by_the_current_task():

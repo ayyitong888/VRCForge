@@ -1,7 +1,6 @@
 """Select proposed actions and prepare their arguments and rejection feedback."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -99,42 +98,24 @@ def action_kind(plan, command) -> str | None:
     return None
 
 
-def record_pagination_reminder(pagination_info, loop_state, plan, native_binding, native_turn) -> None:
-    page_state = {"hasMore": True, **{key: pagination_info[key]
-                  for key in ("cursor", "remainingPages", "nextRequest")
-                  if pagination_info.get(key) is not None}}
-    reminder_summary = "More results are available. Use nextRequest if the remaining results are relevant."
-    loop_state.append(
-        {
-            "tool": "runtime_pagination_reminder",
-            "kind": "verification",
-            "status": "reminded",
-            "outcome": {
-                "status": "ok",
-                "summary": reminder_summary,
-                **page_state,
-                "verification": {"state": "not_required", "checks": []},
-            },
-        }
-    )
-    if native_binding and not plan.get("nativeCallIds"):
-        native_turn.append_hidden("Runtime pagination notice (data): " + json.dumps(page_state, ensure_ascii=False))
-
-
 def record_incomplete_reply(
     plan, loop_state, incomplete_reply_reason, guidance, exhausted_incomplete, planner_observe, task_loop,
+    *, progress_published=False,
 ) -> dict[str, Any] | None:
     # A budget boundary can settle this plan before another sample.
-    # Keep the rejected tool call paired in native history only.
+    # The public stream already owns any progress message. Never promote it or a rejected draft to a final.
+    if progress_published:
+        guidance = {**guidance, "replyPhase": "commentary"}
     plan.update(reply="", summary="", publicMessages=[], completionClaim={"satisfied": False})
     loop_state.append({
         "kind": "runtime_completion_feedback",
         "tool": "vrcforge_runtime_action",
-        "status": "incomplete" if exhausted_incomplete else "not_executed",
+        "status": "executed" if progress_published else "incomplete" if exhausted_incomplete else "not_executed",
         **({"nativeCallIds": list(plan.get("nativeCallIds") or [])} if plan.get("nativeCallIds") else {}),
         "outcome": {
             "status": "incomplete",
-            "summary": "The proposed final response did not resolve the recorded issues.",
+            "summary": ("The progress update was published. Work remains open." if progress_published
+                        else "The proposed final response did not resolve the recorded issues."),
             "why": incomplete_reply_reason,
             "next": guidance,
         },

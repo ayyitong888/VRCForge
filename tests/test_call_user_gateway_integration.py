@@ -78,6 +78,7 @@ def test_visual_checkpoint_needs_only_the_review_question_and_still_waits_for_th
     status = plan["businessStatus"]
     question = gateway.questions.get_public(status["questionId"])
     assert question["status"] == "pending" and question["kind"] == "visual_checkpoint"
+    assert question["purpose"] == "visual_review"
     assert "userActionSummary" not in question and "userActionSummary" not in status
     assert [choice["resolution"] for choice in question["options"]] == ["pass", "fail"]
 
@@ -113,6 +114,7 @@ def test_blocking_call_user_persists_waiting_boundary_and_replays_exact_handoff(
     restarted = AgentGateway(tmp_path / "restart.json", tmp_path / "audit")
     persisted = restarted.questions.get_scoped(qid, session_id="setup", project_root=str(tmp_path))
     assert persisted["status"] == "pending" and persisted["userActionSummary"] == HANDOFF
+    assert persisted["purpose"] == "user_action"
     assert HANDOFF["afterUserAction"] in restarted.questions._continuation_prompt(persisted, answer_text="Done.")
     event = restarted.runtime_runs.read_events()[-1]
     assert event["event"] == "runtime_turn_waiting_user" and event["status"] == "blocked"

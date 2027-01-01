@@ -311,6 +311,33 @@ def test_emit_projects_safe_runtime_events_without_network(tmp_path):
     run(case())
 
 
+def test_runtime_notices_are_queued_separately_once_even_after_recovery(tmp_path):
+    def row(key, author, status, text):
+        return {"id": key, "kind": "assistant", "payload": {"authorRole": author, "status": status, "summary": text}}
+
+    event = {
+        "event": "turn_returned", "sessionId": "session", "clientTurnId": "client", "turnId": "turn",
+        "metadata": {"route": "7"},
+        "result": {"plan": {"reply": "Answer"}, "timeline": [
+            row("first", "model", "done", "Answer"),
+            row("second", "runtime", "failed", "Private detail"),
+            row("third", "runtime", "notice", "Menu invoked.\n- Tools/Example"),
+            row("fourth", "runtime", "notice", "One result unconfirmed."),
+        ]},
+    }
+    for expected in (["Answer", "Menu invoked.\n- Tools/Example", "One result unconfirmed."], []):
+        with TelegramBotStore(tmp_path / "state.db", "bot") as store:
+            transport = FakeTransport()
+            host = TelegramBotHost(transport, store, lambda _: asyncio.sleep(0), 7, poll_timeout=0)
+            assert host.emit(event)
+            claimed = store.claim_outbox()
+            assert [item.payload["text"] for item in claimed] == expected
+            for item in claimed:
+                store.mark_outbox_sent(item.key)
+            assert not transport.sent
+            run(host.stop())
+
+
 def test_preview_delivery_uses_bound_bytes_and_rejects_changed_digest(tmp_path):
     async def case():
         transport = FakeTransport([[update(10)]])

@@ -15,6 +15,7 @@ import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from backend.context.receipt_lookup import archive_record, batch_member, child_selector
+from backend.context.result_schema import DEFAULT_RESULT_SOURCE as _DEFAULT_RESULT_SOURCE, INPUT_SCHEMA, MAX_PAGE_ITEMS
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, removed_check_page_root
 from backend.tools.scan_weight_receipts import scan_weight_fields
 from backend.unity.transaction_contract import public_scope
@@ -27,8 +28,6 @@ MAX_SCAN_SUMMARY_CHARS = 6000
 MAX_INLINE_SCAN_CHARS = 4000
 from backend.sessions.history_format import RECEIPT_ID_PATTERN
 DEFAULT_PAGE_ITEMS = 6
-MAX_PAGE_ITEMS = 20
-_DEFAULT_RESULT_SOURCE = "result"
 _VRCHAT_SYNCED_PARAMETER_LIMIT_BITS = 256
 _SCAN_PAGING_FIELDS = ("paging", "pagination", "nextRequest", "nextKeyRequest",
                        "nextOffset", "hasMore", "total", "totalCount", "returned", "complete", "readHints")
@@ -40,54 +39,6 @@ class _ResultFieldUnavailable(ValueError):
         self.pointer = pointer
         self.parent_pointer = parent_pointer
         self.fields = fields
-
-
-INPUT_SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "messageId": {"type": "string", "minLength": 1, "description": "Copy the exact archived messageId including any version suffix. Never construct it from a task node ID. Use textOffset to continue."},
-        "executionId": {"type": "string", "minLength": 1, "description": "Read an execution receipt by its exact executionId or recoverOperations value."},
-        "stepId": {"type": "string", "minLength": 1,
-                   "description": "With executionId set to the batch call ID, read one child or its atomic write group."},
-        "receiptId": {"type": "string", "pattern": RECEIPT_ID_PATTERN,
-                      "description": "Read a tool receipt by a recoverReceipts value, a receipt evidence ID or a history match's receiptId. Use textOffset to continue."},
-        "historyQuery": {"type": "string", "minLength": 1, "maxLength": 128,
-                         "description": "Find literal keyword substrings in this conversation's archives and retained tool receipts. All whitespace-separated keywords must match the same record in any order. Review the excerpts, then open a receiptId for full text only if needed. Follow the page-level nextRequest for more matches."},
-        "archiveId": {"type": "string", "pattern": "^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$",
-                      "description": "Read a sourceDigest:recordIndex pointer from a handoff or historyQuery match. Use textOffset to start at its excerpt or continue."},
-        "resultRef": {"type": "string", "pattern": "^result_[0-9a-f]{32}$",
-                      "description": "Copy the exact resultRef from resultContinuation. Honor its scope and freshness; a stale owned reference pages the captured content and identifies its freshness. Never guess another session's reference."},
-        "jsonPointer": {"type": "string", "maxLength": 1024, "default": "",
-                        "pattern": r"^(?:/(?:[^~/]|~[01])*){0,32}$",
-                        "description": "RFC6901 pointer: empty string selects root; otherwise keep the leading slash, e.g. /parameters or /layers/0/states. Escape a key's slash as ~1 and tilde as ~0. Copy exact pointers from returned rows."},
-        "offset": {"type": "integer", "minimum": 0, "default": 0,
-                   "description": "Zero-based item or field offset, or match offset when matchNameOrPath is set. Use nextRequest to continue."},
-        "limit": {"type": "integer", "minimum": 1, "default": MAX_PAGE_ITEMS,
-                  "description": "Omit to fit up to 20 items within 12000 characters. Set a smaller window when needed. Follow nextRequest when hasMore is true."},
-        "textOffset": {"type": "integer", "minimum": 0,
-                       "description": "Only for an exact text field with offset=0: character offset in its sanitized text, independent of item offset/limit. Copy nextRequest to retrieve remaining text."},
-        "matchNameOrPath": {"type": "string", "minLength": 1, "maxLength": 1024,
-                            "description": "Find an exact known name or path among direct members of the selected retained array or object. Matches public name/path fields, object keys or string entries. Returns original JSON pointers and pages only the matches. Omit to browse all members. Does not search outside the retained collection."},
-        "source": {"type": "string", "enum": ["result", "owner_model"], "default": _DEFAULT_RESULT_SOURCE,
-                   "description": "Use owner_model only with the owner-validated model payload attached to this exact result reference."},
-    },
-}
-INPUT_SCHEMA["oneOf"] = [
-    {
-        "required": [selector],
-        "properties": {key: {} for key in allowed},
-        "additionalProperties": False,
-    }
-    for selector, allowed in (
-        ("resultRef", ("resultRef", "source", "jsonPointer", "offset", "limit", "textOffset", "matchNameOrPath")),
-        ("messageId", ("messageId", "textOffset")),
-        ("executionId", ("executionId", "stepId", "textOffset")),
-        ("receiptId", ("receiptId", "textOffset")),
-        ("historyQuery", ("historyQuery", "offset")),
-        ("archiveId", ("archiveId", "textOffset")),
-    )
-]
 
 
 @dataclass(frozen=True)
@@ -158,6 +109,7 @@ class ResultReadContext:
     recovery_lookup: Callable[[], Iterable[Mapping[str, Any]]] | None = None
     receipt_lookup: Callable[[str | None], Iterable[Mapping[str, Any]]] | None = None
     archive_lookup: Callable[[str], Mapping[str, Any] | None] | None = None
+    observation_lookup: Callable[[str, str | None], dict[str, Any]] | None = None
 
     def archives(self) -> Iterable[Mapping[str, Any]]:
         return self.recovery_lookup() if self.recovery_lookup else ()
@@ -174,9 +126,11 @@ def bind_tool_result_context(session_id: str, turn_id: str, project_root: str,
                              handoff_lookup: Callable[[str, str], dict[str, Any] | None] | None = None,
                              recovery_lookup: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
                              receipt_lookup: Callable[[str | None], Iterable[Mapping[str, Any]]] | None = None,
+                             observation_lookup: Callable[[str, str | None], dict[str, Any]] | None = None,
                              archive_lookup: Callable[[str], Mapping[str, Any] | None] | None = None) -> Iterator[None]:
     token = _CONTEXT.set(ResultReadContext(session_id, turn_id, project_root, tuple(steps),
-                                           snapshot_lookup, handoff_lookup, recovery_lookup, receipt_lookup, archive_lookup))
+                                           snapshot_lookup, handoff_lookup, recovery_lookup, receipt_lookup, archive_lookup,
+                                           observation_lookup))
     try:
         yield
     finally:
@@ -901,6 +855,17 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         raise PermissionError("Result reads require the owning active runtime turn")
     if set(params) - set(INPUT_SCHEMA["properties"]):
         raise ValueError("Result reader received unknown parameters")
+    if params.get("source") == "observation" or "captureId" in params:
+        receipt, capture = params.get("receiptId"), params.get("captureId")
+        if (set(params) - {"receiptId", "source", "captureId"} or params.get("source") != "observation"
+                or not isinstance(receipt, str) or not re.fullmatch(RECEIPT_ID_PATTERN, receipt)
+                or ("captureId" in params and (not isinstance(capture, str)
+                    or not re.fullmatch(INPUT_SCHEMA["properties"]["captureId"]["pattern"], capture)))):
+            raise ValueError("Use source=observation with one receiptId and an optional exact captureId.")
+        if not context.project_root or not context.observation_lookup:
+            raise PermissionError("Observation history needs the owning conversation and project.")
+        return {"schema": PAGE_SCHEMA, "ok": True, "authority": "historical_context_data",
+                "receiptId": receipt, "source": "observation", **context.observation_lookup(receipt, capture)}
     child = child_selector(params)
     if "historyQuery" in params:
         query, offset = params["historyQuery"], params.get("offset", 0)

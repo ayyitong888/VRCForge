@@ -21,7 +21,7 @@ def test_final_page_with_a_cursor_only_closes_the_same_source():
 
 
 @pytest.mark.parametrize("unrelated_first", [True, False])
-def test_unrelated_complete_read_cannot_finish_an_unread_manual(tmp_path, unrelated_first):
+def test_manual_continuation_is_available_separately_from_unrelated_complete_read(tmp_path, unrelated_first):
     tool = "vrcforge_read_text_file"
     requested = "author-manual.txt"
     other = "unrelated.txt"
@@ -38,27 +38,37 @@ def test_unrelated_complete_read_cannot_finish_an_unread_manual(tmp_path, unrela
         assert arguments["textOffset"] == cursor["textOffset"]
         return {"ok": True, "text": "Use the supported variant.", "hasMore": False}
 
-    def claim_from(call_id):
-        def reply(request):
-            message = next(m for m in request["messages"] if m.get("tool_call_id") == call_id)
-            receipt, = json.loads(message["content"])["observations"]
-            return call("final-" + call_id, "vrcforge_runtime_action", {
-                "action": "reply", "reply": "Read the entire manual.", "completion_claim": {
-                    "satisfied": True, "evidence_action_ids": [receipt["actionId"]]}})
-        return reply
+    def continue_manual(request):
+        target = next(m for m in request["messages"] if m.get("tool_call_id") == "target")
+        receipt, = json.loads(target["content"])["observations"]
+        assert receipt["outcome"]["status"] == "truncated"
+        assert receipt["next"]["arguments"] == cursor
+        return call("continued", receipt["next"]["tool"], receipt["next"]["arguments"])
+
+    def report(request):
+        message = next(m for m in request["messages"] if m.get("tool_call_id") == "continued")
+        receipt, = json.loads(message["content"])["observations"]
+        assert "Use the supported variant." in receipt["observation"]
+        return call("final", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "Read the entire manual. Use the supported variant.", "completion_claim": {
+                "satisfied": True, "evidence_action_ids": [receipt["actionId"]]}})
 
     reads = [call("unrelated", tool, {"path": other}), call("target", tool, {"path": requested})]
     if not unrelated_first:
         reads.reverse()
     gateway, model, _ = setup_gateway(tmp_path, [
-        *reads, claim_from("unrelated"), call("continued", tool, cursor), claim_from("continued"),
+        *reads, continue_manual, report,
     ])
     gateway.register_tool(tool, "When to use: read a file. When NOT to use: writes.", "read/debug", read, write=False)
     result = run(gateway, tmp_path, message=f"Read all pages of {requested} and report its last constraint.")
     assert seen[-1] == (requested, 20)
     assert result["plan"]["nextStep"] == "done"
-    assert result["plan"]["reply"] == "Read the entire manual."
-    assert len(model.requests) == 5
+    assert result["plan"]["reply"] == "Read the entire manual. Use the supported variant."
+    assert len(model.requests) == 4
+    related = [a for a in result["plan"]["task"]["actions"] if a.get("continuedBy")]
+    assert len(related) == 1
+    assert related[0]["actionId"] == result["steps"][int(unrelated_first)]["actionId"]
+    assert related[0]["continuedBy"] == result["steps"][-1]["actionId"]
 
 
 @pytest.mark.parametrize(("objective", "completed", "optional", "required", "done"), [
@@ -118,6 +128,8 @@ def test_missing_cursor_keeps_a_known_partial_source_unverified():
     info = loop.unfinished_pagination_info()
     assert info is not None and "remainingPages" not in info
     assert "taskCompletion" not in result
+    assert action["outcome"]["next"]["action"] == "follow_instruction"
+    assert "cursor" not in action["outcome"]["next"]["instruction"]
 
 
 def retained_page(loop, request, *, total, returned, next_arguments=None, text=None):

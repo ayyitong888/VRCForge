@@ -230,7 +230,7 @@ def test_reader_is_fresh_core_read_in_both_contexts_and_layers():
             assert tool.block == "core" and not tool.write
             assert set(tool.input_schema["properties"]) - {"promptSkillProvenance"} == {
                 "resultRef", "messageId", "executionId", "source", "jsonPointer", "offset", "limit",
-                "textOffset", "matchNameOrPath", "historyQuery", "archiveId", "receiptId", "stepId",
+                "textOffset", "matchNameOrPath", "historyQuery", "archiveId", "receiptId", "stepId", "captureId",
             }
             prompt = legacy_prompt.build_llm_plan_prompt(composition.AGENT_GATEWAY.turns.runtime_planner.projection,
                 "Read omitted data", [], exposure_layer=layer, project_context_active=project, internal_tool_blocks=["core"])
@@ -573,6 +573,7 @@ def test_live_reader_schema_exposes_executable_bounds_and_rejects_r2_mistakes():
     assert schema["additionalProperties"] is False
     assert [branch["required"] for branch in schema["oneOf"]] == [
         ["resultRef"], ["messageId"], ["executionId"], ["receiptId"], ["historyQuery"], ["archiveId"],
+        ["receiptId", "source"],
     ]
     assert schema["properties"]["limit"]["minimum"] == 1
     assert "maximum" not in schema["properties"]["limit"]

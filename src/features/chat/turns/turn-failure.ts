@@ -6,14 +6,14 @@ import type { ChatThread, ConversationItem } from "../../../lib/chat-types";
 // The activity owner reads the original receipt. A lost response never authorizes another send.
 export function interruptTurn(
   current: ChatThread, chatSessionId: string, clientTurnId: string, startedAt: number, text: string,
-  stopped: { unityWriteMayHaveExecuted: boolean } | undefined, touchChat: (chat: ChatThread) => ChatThread,
+  stopped: { turnId?: string; unityWriteMayHaveExecuted: boolean } | undefined, touchChat: (chat: ChatThread) => ChatThread,
 ): ChatThread {
   const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
   return current.sessionId !== chatSessionId ? current : ({
     ...touchChat(current),
     items: current.items.map((item) => {
       if (item.type !== "streaming" || item.clientTurnId !== clientTurnId) return item;
-      return finalizeInterruptedStreamingTurn(stopped ? item : { ...item, turnId: undefined }, {
+      return finalizeInterruptedStreamingTurn({ ...item, turnId: stopped && (stopped.turnId || item.turnId) }, {
         sessionId: chatSessionId,
         cancelledText: text,
         elapsedSeconds,

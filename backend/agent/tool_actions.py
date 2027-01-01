@@ -504,7 +504,7 @@ class TurnToolDispatch:
                         "question-answer:" + native_question_answer["id"]
                         if native_question_answer else self.client_turn_id
                     )
-        if step_tool.startswith("vrcforge_progress_"):
+        if step_tool.startswith("vrcforge_progress_") or step_tool == "vrcforge_visual_feedback":
             step_params.pop("project_root", None)
             step_params.pop("projectPath", None)
             step_params["sessionId"] = self.session_id

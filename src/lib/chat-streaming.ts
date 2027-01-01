@@ -343,10 +343,13 @@ function editTimeline(previous: Timeline = [], writer?: LiveTimelineWriter) {
     const old = indexById.get(event.id);
     if (old !== undefined) {
       const before = events[old];
-      event = { ...before, ...event, payload: { ...before.payload, ...event.payload } };
+      const payload = { ...before.payload, ...event.payload };
+      // Keep the author across sparse updates, but never carry an old host summary into a new assistant fragment.
+      if (event.kind === "assistant" && before.payload.authorRole === "runtime" && !event.payload.summary) delete payload.summary;
+      event = { ...before, ...event, payload };
       if (compareEvents(before, event) === 0) {
         events[old] = event;
-        return;
+        return event;
       }
       events.splice(old, 1);
     }
@@ -355,7 +358,7 @@ function editTimeline(previous: Timeline = [], writer?: LiveTimelineWriter) {
       events.push(event);
       if (old === undefined) indexById.set(event.id, end);
       else reindex(old);
-      return;
+      return event;
     }
     let lo = 0;
     let hi = end;
@@ -366,6 +369,7 @@ function editTimeline(previous: Timeline = [], writer?: LiveTimelineWriter) {
     }
     events.splice(lo, 0, event);
     reindex(Math.min(old ?? lo, lo));
+    return event;
   }
   return { events, put };
 }
@@ -444,12 +448,14 @@ export function applyAgentRuntimeDeltaBatch(
     if (delta.turnSeq !== undefined) next.turnSeq = delta.turnSeq;
     if (newerRequest) next.providerRequestIndex = request;
     if (event?.kind === "assistant" && delta.authorRole && !event.payload.authorRole) event.payload.authorRole = delta.authorRole;
-    // The live-only phase is carried by the stream. Its factual timeline
-    // entry uses the existing context_compaction event contract.
-    const recordPhase = phase && phase !== "compacting_context" && phase !== next.phase && event?.kind !== "context_compaction";
+    // A replayed tool call updates the live indicator without reporting a new phase.
+    // Compaction already has its own event in the ledger.
+    const recordPhase = phase && phase === suppliedPhase && phase !== "compacting_context"
+      && phase !== next.phase && event?.kind !== "context_compaction";
+    let storedEvent: ChatTimelineEvent | undefined;
     if (event || recordPhase) {
       timeline ??= editTimeline(item.timeline, writer);
-      if (event) timeline.put(event);
+      if (event) storedEvent = timeline.put(event);
       if (recordPhase) {
         const sequence = (timeline.events.at(-1)?.sequence ?? -1) + 1;
         timeline.put({ id: `phase-${item.clientTurnId}-${sequence}`, sequence, timestamp: nowIso,
@@ -473,7 +479,7 @@ export function applyAgentRuntimeDeltaBatch(
       next.runningTool = undefined;
       next.activeCallId = undefined;
     }
-    const text = delta.authorRole === "runtime" || event?.payload.authorRole === "runtime" ? "" : delta.textDelta || "";
+    const text = delta.authorRole === "runtime" || storedEvent?.payload.authorRole === "runtime" ? "" : delta.textDelta || "";
     const effective = phase || next.phase;
     const startingProvider = effective === "waiting_for_model"
       && (next.phase !== "waiting_for_model" || (newerRequest && (delta.providerRequestStarted || delta.activity)));

@@ -531,9 +531,26 @@ def test_native_desktop_completed_interactive_write_reaches_next_model_as_pendin
     assert observation["outcome"]["persistenceState"] == "unknown"
     assert "runtime_interrupted" not in json.dumps(observation)
     assert result["plan"]["nextStep"] == "done"
-    assert result["plan"]["reply"].startswith("Checked")
-    assert "未确认" in result["plan"]["publicMessages"][-1]["text"]
-    assert result["task"]["actions"][0]["status"] == "pending"
+    assert result["plan"]["reply"] == "Checked"
+    assert [m["text"] for m in result["plan"]["publicMessages"]] == ["Checked"]
+    pending = result["task"]["actions"][0]
+    assert pending["status"] == "pending"
+    assert result["task"]["unconfirmedActions"] == {pending["actionId"]: "write"}
+    model_reply, notice = [e["payload"] for e in result["timeline"] if e["kind"] == "assistant"]
+    assert model_reply["authorRole"] == "model" and model_reply["summary"] == "Checked"
+    assert notice["authorRole"] == "runtime" and notice["status"] == "notice"
+    assert "未确认" in notice["summary"] and "重试前" in notice["summary"]
+    assert notice["summary"] not in result["plan"]["summary"]
+    # A long run must keep the notice alongside the answer even when ordinary activity is paged out.
+    from agent_runtime_event_projection import project_runtime_turn_event
+    from chat_display_projection import project_response
+
+    activity = [{"id": f"activity-{i}", "kind": "tool_call", "sequence": i, "payload": {}} for i in range(300)]
+    source = {**result, "continuationSource": "foreground_completed", "timeline": activity + result["timeline"]}
+    for view in (project_runtime_turn_event(source), project_response(source)):
+        assert view["timelineTruncated"]
+        assert [(e["payload"]["authorRole"], e["payload"]["summary"]) for e in view["timeline"]
+                if e["kind"] == "assistant"] == [("model", "Checked"), ("runtime", notice["summary"])]
     snapshot = next(iter(gateway._runtime_session_state._native_conversations.values()))
     history_click = next(message for message in snapshot["messages"] if message.get("tool_call_id") == "desktop-click-1")
     assert "runtime_interrupted" not in history_click["content"]

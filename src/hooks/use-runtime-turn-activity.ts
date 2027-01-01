@@ -1,6 +1,7 @@
 import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
 import { normalizeProjectPathKey } from "../lib/project-path";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { isStoppedRuntimeResponse } from "../lib/chat-cancellations";
 import type { AgentRuntimeResponse, AgentRuntimeRun, AgentTurnResponseRecovery, RuntimeTurnLineage } from "../lib/api/types";
 import { runtimeParentOwner, runtimeTurnLineage } from "../lib/runtime-turn-lineage";
 import { fetchAgentRunTimeline, fetchAgentTurnResponse, type AgentRunTimelinePage } from "../lib/api/agent-runtime";
@@ -326,7 +327,30 @@ export function useRuntimeTurnActivity(params: Params) {
   const latestRuns = useRef(newestRuns);
   latestRuns.current = newestRuns;
   const activities = useRef(new Map<string, Activity>());
-  const finished = useRef(new Set<string>());
+  const generations = useRef(new Map<string, "stopped" | "restored">());
+  // A reconnect can replay the same invocation. Only switching endpoints changes its scope.
+  useLayoutEffect(() => {
+    const current = generations.current;
+    return () => current.clear();
+  }, [params.endpoint]);
+
+  // Withdrawal removes the transcript row, not the ownership of its backend invocation.
+  // A dispatch acknowledgement closes live output while the exact receipt can still arrive.
+  useLayoutEffect(() => {
+    for (const chat of params.chats) {
+      for (const item of chat.items) {
+        if (item.type !== "agent" || item.forkInherited || !isStoppedRuntimeResponse(item.response)) continue;
+        const response = item.response;
+        const sessionId = response.sessionId || response.session_id;
+        const turnId = response.turnId || response.turn_id;
+        if (!sessionId || sessionId !== chat.sessionId || !turnId || !response.clientTurnId) continue;
+        const key = generationKey({ sessionId, clientTurnId: response.clientTurnId, turnId });
+        if (generations.current.get(key) !== "restored") {
+          generations.current.set(key, needsRuntimeReceipt(response) ? "stopped" : "restored");
+        }
+      }
+    }
+  }, [params.chats]);
   const scope = useRef({ endpoint: params.endpoint, connected: params.runtimeConnected });
   scope.current = { endpoint: params.endpoint, connected: params.runtimeConnected };
 
@@ -413,7 +437,7 @@ export function useRuntimeTurnActivity(params: Params) {
     const identity = runIdentity(run);
     const owner = runtimeActivityOwner(latest.current.chats, identity);
     if (!owner) return;
-    // The finished cache suppresses network work, never reconciliation. A saved
+    // Restored generations skip network work but still need reconciliation. A saved
     // receipt and a restored transient row may arrive in separate storage updates.
     latest.current.updateChat(owner.id, (chat) => settleRuntimeTurnActivity(chat, identity));
     const stream = owner.items.find((item) => item.type === "streaming" && item.clientTurnId === identity.clientTurnId);
@@ -423,7 +447,9 @@ export function useRuntimeTurnActivity(params: Params) {
     const generation = generationKey(identity);
     const truncatedTimeline = Boolean(truncatedTimelineReceipt(owner, identity));
     const incompleteTimeline = truncatedTimeline && (!latest.current.historyOwnsBackfill || latest.current.recovery?.includes(identity));
-    if (finished.current.has(generation) && !incompleteTimeline) {
+    const state = generations.current.get(generation);
+    if (state === "stopped" && isActiveRuntimeRunStatus(run.status) && !run.dispatchStopped) return;
+    if (state === "restored" && !incompleteTimeline) {
       latest.current.recovery?.report(identity, "restored");
       return;
     }
@@ -433,11 +459,11 @@ export function useRuntimeTurnActivity(params: Params) {
       // A persisted real terminal receipt is already authoritative after a
       // reload. Existing in-flight history readers still finish their catch-up.
       if (hasAuthoritativeReply(owner, identity) && !incompleteTimeline && !questionTimeline) {
-        finished.current.add(generation);
+        generations.current.set(generation, "restored");
         latest.current.recovery?.report(identity, "restored");
         return;
       }
-      const knownTurn = owner.items.some((item) => item.type === "user"
+      const knownTurn = state === "stopped" || owner.items.some((item) => item.type === "user"
         && (item.clientTurnId === identity.clientTurnId || item.id === `user-${identity.clientTurnId}`))
         || owner.items.some((item) => item.type === "agent" && responseMatchesIdentity(item.response, identity));
       if (!isActiveRuntimeRunStatus(run.status) && !knownTurn && !runtimeParentOwner([owner], identity)) return;
@@ -481,7 +507,7 @@ export function useRuntimeTurnActivity(params: Params) {
         if (settled && !superseded && owner.id === activity.chatId) {
           const pending = activity.pendingTimeline;
           if (pending?.length) params.updateChat(owner.id, chat => applyRuntimeActivityPage(chat, activity, pending, true));
-          finished.current.add(generationKey(activity));
+          generations.current.set(generationKey(activity), "restored");
           latest.current.recovery?.report(activity, "restored");
         }
         if (superseded) params.updateChat(activity.chatId, (chat) => {
@@ -544,7 +570,6 @@ export function useRuntimeTurnActivity(params: Params) {
         if (activity.timer !== undefined) window.clearTimeout(activity.timer);
       }
       activities.current.clear();
-      finished.current.clear();
     };
   }, [params.endpoint, params.runtimeConnected, read]);
 
@@ -555,7 +580,8 @@ export function useRuntimeTurnActivity(params: Params) {
     if (!owner || hasAuthoritativeReply(owner, identity)) return;
     const key = identityKey(identity);
     const snapshot = latestRuns.current.get(key);
-    if (snapshot?.dispatchStopped || (snapshot?.turnId && delta.turnId && snapshot.turnId !== delta.turnId)) return;
+    if (generations.current.has(generationKey(identity)) || snapshot?.dispatchStopped
+      || (snapshot?.turnId && delta.turnId && snapshot.turnId !== delta.turnId)) return;
     const activity = activities.current.get(key);
     if (activity?.turnId && delta.turnId && activity.turnId !== delta.turnId) return;
     if (!activity) observe({ ...identity, status: "running", startedAt: delta.startedAt });

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { ApiError, normalizeTauriInvokeError } from "../src/lib/api/http.ts";
-import {
-  buildTimelinePresentation,
-  projectRuntimeResponseForDisplay,
-  runtimeTerminalStatusKey,
-} from "../src/lib/chat-timeline-presentation.ts";
+import { deliveryPage, loadChatModules } from "./fixtures/chat-delivery.mjs";
+
+const { ApiError, normalizeTauriInvokeError, buildTimelinePresentation, projectRuntimeResponseForDisplay, runtimeTerminalStatusKey } =
+  await loadChatModules(`
+    export { ApiError, normalizeTauriInvokeError } from "./src/lib/api/http";
+    export * from "./src/lib/chat-timeline-presentation";
+  `);
 
 const rawAssistantText = "opaque legacy plan reply without known provenance";
 const legacyModelText = "The earlier model response survives an exceptional terminal.";
@@ -229,32 +230,6 @@ for (const locale of ["en-US", "ja-JP", "zh-CN", "zh-TW"]) {
     `${locale} must localize the generic provider-request-failed message`);
 }
 
-const timelineComponent = await readFile(
-  resolve(import.meta.dirname, "..", "src", "components", "chat", "conversation-timeline.tsx"),
-  "utf8",
-);
-const conversationCard = await readFile(
-  resolve(import.meta.dirname, "..", "src", "components", "chat", "conversation-card.tsx"),
-  "utf8",
-);
-assert.match(timelineComponent, /data-vrcforge-terminal-status/,
-  "a no-progress failure must not look like an ordinary assistant answer");
-assert.match(timelineComponent, /hasDurableAssistant[\s\S]*hasStepAnswer/,
-  "an empty durable assistant event must not suppress the real fallback answer");
-const terminalBranch = timelineComponent.slice(
-  timelineComponent.indexOf("function renderRuntimeTerminalStatus"),
-  timelineComponent.indexOf("function parseTimelineTime"),
-);
-assert.match(terminalBranch, /role=\{notice\.hardError \? "alert" : "status"\}/,
-  "no-progress semantics must render as a structured Runtime terminal card");
-assert.doesNotMatch(
-  terminalBranch,
-  /ChatMarkdown/,
-  "the structured failure must stay outside the ordinary assistant-reply renderer",
-);
-assert.match(conversationCard, /onCopyItem\(\{ \.\.\.item, response \}\)/,
-  "copy uses the same dialogue projection that the restored card displays");
-
 const hardDetail = { hardError: { schema: "vrcforge.runtime_error.v1", code: "provider_not_found", message: "Provider returned 404." } };
 assert.equal(new ApiError("HTTP 404", 404, hardDetail).failureChannel, "hardError");
 const conflict = { businessStatus: { code: "session_context_read_only", message: "This conversation is read-only." } };
@@ -264,4 +239,43 @@ assert.equal(normalizeTauriInvokeError({ errorType: "backendJsonError", status: 
 assert.equal(new ApiError("HTTP 500", 500, { code: "invalid_project_path" }).failureChannel, undefined,
   "HTTP status alone does not turn a local rejection into a provider failure");
 
+
+await deliveryPage(`
+  import { initializeI18n } from "./src/i18n";
+  import { ConversationCard } from "./src/components/chat/conversation-card";
+  import { conversationItemText } from "./src/lib/conversation-utils";
+  import { normalizeStoredChatSnapshot } from "./src/features/chat/history/stored-chat";
+  await initializeI18n();
+  window.show = response => {
+    const item = normalizeStoredChatSnapshot([{id:"chat", items:[{id:"agent",type:"agent",response}]}]).chats[0].items[0];
+    render(<ConversationCard item={item} onCopyItem={async value => {
+      window.copied = conversationItemText(value);
+      return true;
+    }} />);
+  };
+`, async page => {
+  const show = data => page.evaluate(value => window.show(value), data);
+  const terminal = page.locator("[data-vrcforge-terminal-status]");
+  const final = page.locator("[data-vrcforge-final-reply]");
+  await show(response);
+  assert.equal(await terminal.getAttribute("data-vrcforge-terminal-status"), "planner_no_progress");
+  assert.equal(await terminal.getAttribute("role"), "status");
+  assert.equal(await terminal.locator(".chat-markdown, [data-vrcforge-final-reply]").count(), 0);
+  assert.equal(await final.innerText(), legacyModelText);
+  await page.locator("[data-chat-message-actions] button").first().click();
+  assert.equal(await page.evaluate(() => window.copied), legacyModelText);
+  const published = { id:"accepted", phase:"final_answer", text:"Published progress" };
+  const plan = { nextStep:"paused", reply:"Unpublished draft", publicMessages:[published],
+    businessStatus:{code:"native_incomplete_reply_limit", message:"private model guidance"} };
+  await show({ ...response, status:"blocked", plan, timeline:[response.timeline[0],
+    { ...response.timeline[1], payload:{phase:"final_answer",summary:""} }] });
+  assert.equal(await terminal.getAttribute("role"), "status");
+  assert.equal(await terminal.getAttribute("data-vrcforge-terminal-status"), "native_incomplete_reply_limit");
+  assert.equal(await final.innerText(), published.text);
+  assert.doesNotMatch(await page.locator("body").innerText(), /Unpublished draft|private model guidance/);
+  await show({ ...response, status:"failed", plan:{ nextStep:"planner_failed", hardError:hardDetail.hardError },
+    timeline:[response.timeline[0]] });
+  assert.equal(await terminal.getAttribute("role"), "alert");
+  assert.equal(await final.count(), 0);
+});
 console.log("runtime terminal projection contract: ok");

@@ -73,3 +73,16 @@ def test_every_page_carries_producer_limits_independently_of_page_completion():
             page = read_tool_result(page["nextRequest"]["arguments"], sanitize=sanitize_planner_observation_text)
     assert "".join(pieces) == text
     assert page["sourceCompleteness"][0]["facts"]["truncated"] is True
+
+
+def test_text_page_extent_uses_the_returned_cursor_without_inventing_a_full_read():
+    page = {"hasMore": True, "textOffset": 12, "textTotalChars": 100, "nextCursor": 123,
+            "nextRequest": {"tool": "read", "arguments": {"textOffset": 26, "path": "private"}}}
+    assert observations.model_source_completeness({"result": page}) == [
+        {"jsonPointer": "", "facts": {"hasMore": True, "textOffset": 12,
+                                     "nextTextOffset": 26, "textTotalChars": 100}},
+    ]
+    page.pop("nextRequest")
+    assert observations.model_source_completeness({"result": page})[0]["facts"] == {
+        "hasMore": True, "textOffset": 12, "textTotalChars": 100,
+    }

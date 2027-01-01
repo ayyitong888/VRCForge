@@ -57,6 +57,9 @@ def compact_investigation(value, *, bound_references=False):
                 view.setdefault("refTotals", {})[key] = len(refs)
     if remaining := value.get("remaining"):
         view["remaining"] = [excerpt(item) for item in remaining[:3]]
+        total = max(len(remaining), (value.get("refTotals") or {}).get("remaining", 0))
+        if total > len(view["remaining"]):
+            view.setdefault("refTotals", {})["remaining"] = total
     if attempt := value.get("lastAttempt"):
         view["lastAttempt"] = {
             key: reference(attempt[key]) if key == "actionRef" else excerpt(attempt[key])
@@ -73,7 +76,7 @@ def investigation_focus(summary, *, bound_references=False):
     """Bound the current comparison and keep the references behind its reported effect."""
     compact = compact_investigation(summary, bound_references=bound_references)
     return {key: compact[key] for key in ("targetRefs", "avatarPath", "currentQuestion", "desired", "observed",
-                                           "lastAttempt", "feedbackRefs", "deliveryRefs", "refTotals") if key in compact}
+                                           "lastAttempt", "feedbackRefs", "deliveryRefs", "remaining", "refTotals") if key in compact}
 
 
 def investigation_query(focus):

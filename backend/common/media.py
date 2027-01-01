@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ PDF_MAGIC = b"%PDF-"
 PDF_MAX_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_SOURCE_BYTES = 32 * 1024 * 1024
 MAX_PREVIEW_BYTES = 4 * 1024 * 1024
+CAPTURE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", re.I)
 MIN_PREVIEW_EDGE = 16
 MAX_PREVIEW_EDGE = 2048
 _MIME_BY_SIGNATURE = (

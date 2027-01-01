@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Mapping, Protocol
 from agent_runtime_turn_identity import dispatch_turn_id
 from backend.tasks import visual_feedback
-from backend.tasks.question_guidance import QUESTION_TECHNICAL_DELEGATION_INSTRUCTION
+from backend.tasks.question_guidance import QUESTION_LANGUAGE_INSTRUCTION
 from ledger_archive import (
     LEDGER_ARCHIVE_RETENTION_DAYS,
     archive_jsonl_ledger,
@@ -40,51 +40,6 @@ _HISTORY_SEED_FIELDS = (
 )
 _QUESTION_CHECKPOINT_VERSION = 2
 RUNTIME_TOOL_LOOP_SOURCE = "runtime_tool_loop"
-ASK_USER_USAGE_INSTRUCTION = (
-    "Use ask_user for a missing fact, preference, or decision only the user can supply and that changes the next step. "
-    "Before asking, check the user's instructions and current evidence, and use the relevant tools to resolve factual uncertainty. "
-    + QUESTION_TECHNICAL_DELEGATION_INSTRUCTION +
-    "If the user gives you a criterion, apply it yourself. For example, capture and inspect current screenshots to identify clipping "
-    "before asking which outfit needs adjustment. Continue once the evidence resolves the choice. "
-    "Ask only about what remains unresolved and requires the user's input, and keep doing independent work when possible. "
-    "If some work is independent, set blocking=false and take the next independent action as soon as the question is posted. "
-    "Wait for the answer before doing anything that depends on it. Use blocking=true when the answer is required for further progress. "
-    "Example: ask which color they prefer while checking the existing material setup. Apply the chosen texture after they reply. "
-)
-CALL_USER_USAGE_INSTRUCTION = (
-    "Use call_user as an exceptional human handoff for a specific action or judgment the user must perform. "
-    "Example: ask the user to inspect the screenshot and confirm whether the fitted outfit is acceptable. "
-    "First inspect current evidence and relevant supported tools, "
-    "and identify the specific capability or permission gap requiring a human action or judgment. "
-    + QUESTION_TECHNICAL_DELEGATION_INSTRUCTION +
-    "A failed tool call alone does not establish this gap. Do not use call_user for routine technical checks, "
-    "untested UI guesses, progress acknowledgments, or work the agent can complete. "
-    "Before requesting clicks, confirm the requested control and action exist; do not invent UI instructions. "
-    "Consolidate the same unresolved issue into one pending request rather than repeatedly interrupting. "
-    "At the requested review point or final delivery, show the actual result in Unity or a current screenshot. Do not request acceptance for routine intermediate adjustments. "
-    "Continue dependent work when the user accepts. If a position needs adjustment, use vrcforge_select_scene_object to select the exact movable object in Unity, then hand it to the user. "
-    "Pause edits to that target while the user adjusts it. On handback, read the current transform and bindings, preserve the user adjustment, and finish the remaining approved work and review. "
-    "For manual actions only, fill completedWork with the work actually finished, "
-    "userAction with what the user must do, and afterUserAction with what you will do when they respond. "
-    "For a decision or visual review that permits independent work, set blocking=false and continue that work unless the user asked you to wait. "
-    "Existing approval and checkpoint requirements remain authoritative. "
-)
-QUESTION_CONFIRMATION_INSTRUCTION = (
-    "If a tool already created a pending confirmation, reuse the existing confirmation card. "
-    "A skippedQuestions receipt in host runtime context means the user skipped that question. Leave work that depends on its answer unresolved, continue independent work, and ask again only if the user reopens it or new facts require a distinct decision. "
-    "Use the browser confirmation flow for age checks, cookie choices, or account authorization, and the dedicated approval flow for supervised Unity writes. "
-)
-QUESTION_LANGUAGE_INSTRUCTION = (
-    "For both ask_user and call_user, write the heading, question and choices in the user's language, using everyday language. "
-    "Start with what you found and why the user's help is needed. Ask for one concrete decision or action. "
-    "Say what accepting or declining would do in this situation. Name the website or object and the specific change, permission, or data involved. "
-    "For a manual action, use short numbered steps: where to click, what to change, important limits, and how to report the result. "
-    "Keep exact visible names needed to find an object, component or button; explain unavoidable technical terms beside them. "
-    "Leave API names, internal IDs, diagnostic details and the agent's verification plan out of the question. "
-    "Use short, specific choices such as 'Use the green texture' and 'Keep the current texture' instead of a bare 'Yes' or 'No'. Include an unsure choice when relevant. "
-    "For visual_checkpoint, ask one short question about the pictures. Omit the handoff summary. Use explicit pass and fail resolutions. "
-    "A reply closes the question. A pass with known defects, stale or incomplete evidence records preference only. Follow up only for a new decision. "
-)
 QUESTION_INPUT_SCHEMA = {
     "type": "object", "required": ["question"], "additionalProperties": True,
     "properties": {
@@ -93,7 +48,7 @@ QUESTION_INPUT_SCHEMA = {
         "kind": {"type": "string", "enum": ["decision", "visual_checkpoint"],
                  "description": "Use decision for user input or visual_checkpoint to request the user's visual acceptance."},
         "rechecksQuestionId": {"type": "string", "maxLength": 180,
-                               "description": "For a visual_checkpoint only, identify the earlier unaccepted visual checkpoint for the same issue. Use only when showing a new result for that issue."},
+                               "description": "For a visual_checkpoint link the open issue being rechecked. A new repair TODO can reference that question in investigation.feedbackRefs."},
         "visualEvidenceTarget": {"type": "string", "maxLength": 500,
                                  "description": "For a visual_checkpoint, the exact Unity hierarchy path of the disputed object as shown by the observation receipts."},
         "reviewedActionIds": {"type": "array", "maxItems": 12, "items": {"type": "string"},
@@ -201,11 +156,13 @@ class RuntimeQuestionResolutionPort:
     interrupt: Callable[[str, Mapping[str, object], str], bool] | None = None
     settle_skip: Callable[[Mapping[str, object]], object] | None = None
     accept_visual: Callable[[Mapping[str, object]], object] | None = None
-    pending_visual: Callable[[Mapping[str, object]], object] | None = None
+    reject_visual: Callable[[Mapping[str, object]], object] | None = None
+    scoped_todos: Callable[[str, str], list[dict]] | None = None
     separate_user_message: bool = False
     withdrawn_reviews: Callable[[str, str], set[tuple[str, str]]] | None = None
     review_captures: Callable[[Mapping[str, object]], dict[str, object]] | None = None
     review_current: Callable[[Mapping[str, object]], bool] | None = None
+    frame_requests: Callable[[Mapping[str, object]], list[dict]] | None = None
 
 
 class AgentQuestionPersistence:
@@ -512,6 +469,9 @@ class AgentQuestionPersistence:
             "createdAt": previous.get("createdAt") or event.get("createdAt"),
             "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
         }
+        if event.get("event") == "visual_feedback_updated":
+            update = merged.pop("feedbackUpdate")
+            merged["feedbackHistory"] = [*previous.get("feedbackHistory", ()), {**update, "updatedAt": merged["updatedAt"]}]
         if event.get("event") == "question_answered":
             merged["answeredAt"] = event.get("createdAt") or event.get("updatedAt")
             # Reinsertion below orders both pending deliveries and prior decisions by
@@ -658,6 +618,7 @@ class AgentQuestionService:
             "status": "pending",
             "questionId": question_id,
             "kind": kind,
+            "purpose": "visual_review" if kind == "visual_checkpoint" else "user_action" if action_summary else "decision",
             "header": _question_text(values.get("header"), "header", 120),
             "question": question,
             "options": options,
@@ -753,7 +714,8 @@ class AgentQuestionService:
     def _require_open_recheck(self, question, rechecks):
         issues = self.unresolved_visual_feedback(session_id=question["sessionId"], project_root=question["projectRoot"])
         issue = next((row for row in issues if row["questionId"] == rechecks), None)
-        if not visual_feedback.recheck_matches(question, issue):
+        scoped_todos = self._runtime_resolution.scoped_todos if self._runtime_resolution else None
+        if not visual_feedback.recheck_matches(question, issue, scoped_todos):
             raise AgentQuestionServiceError(
                 "rechecksQuestionId must identify an open visual issue for this session, project, target and TODO scope."
             )
@@ -864,10 +826,10 @@ class AgentQuestionService:
                 if answered is None:
                     raise OSError("Question storage did not preserve the answer.")
                 payload = {"ok": True, "question": self._redact(answered)}
-        if (answered.get("kind") == "visual_checkpoint" and visual_feedback.answer_action(answered) != "skip"
+        if (answered.get("kind") == "visual_checkpoint" and answered.get("resolution") in {"pass", "fail"}
                 and self._runtime_resolution is not None and not visual_feedback.preference_only(answered)):
             receipt = (self._runtime_resolution.accept_visual if answered.get("resolution") == "pass"
-                       else self._runtime_resolution.pending_visual)
+                       else self._runtime_resolution.reject_visual)
             if receipt is not None:
                 receipt(deepcopy(answered))
         # A persisted answer can precede an interrupted Goal projection. Its
@@ -1104,7 +1066,6 @@ class AgentQuestionService:
         if str(question.get("kind") or "") == "visual_checkpoint":
             seed["_questionKind"] = "visual_checkpoint"
             seed["_questionResolution"] = question.get("resolution")
-            seed["_visualClarification"] = visual_feedback.needs_clarification(question)
         if seed.get("_browserClickTarget") or seed.get("_browserOpenRequest"):
             seed["_authenticatedBrowserApproved"] = question.get("selectedOptionId") == "approve"
         return seed
@@ -1212,14 +1173,12 @@ class AgentQuestionService:
     def rechecked_questions(self, question_id: str) -> tuple[dict[str, str], ...]:
         if not question_id:
             return ()
-        questions = self._project(include_answered=True)
-        ancestors = []
-        while question_id and (question := questions.get(question_id)):
-            seed = question.get("runtimeTaskSeed") or {}
-            ancestors.append({"tool": str(seed.get("requestedTool") or ""),
-                              "question": str(question["question"]), "questionId": question_id})
-            question_id = question.get("rechecksQuestionId")
-        return tuple(ancestors)
+        question = self._find_question(question_id)
+        if not question:
+            return ()
+        seed = question.get("runtimeTaskSeed") or {}
+        return ({"tool": str(seed.get("requestedTool") or ""),
+                 "question": str(question["question"]), "questionId": question_id},)
 
     def find_continuation_question_id(self, *, session_id: str, client_turn_id: str) -> str:
         """Find the answered question owning a queued/active continuation turn."""
@@ -1332,6 +1291,33 @@ class AgentQuestionService:
                                 "question": str(question.get("question") or ""), "answer": answer})
         return answers[-8:]
 
+    def visual_feedback(self, params: Mapping[str, object]) -> dict[str, object]:
+        """Journal the agent's assessment separately from the authenticated answer."""
+        scope = {"session_id": str(params.get("sessionId") or ""), "project_root": str(params.get("projectRoot") or "")}
+        question_id = _question_text(params.get("questionId"), "questionId", 180)
+        with _locked(self._persistence.shared_state_lock):
+            question = self.get_scoped(question_id, **scope)
+            try:
+                update = visual_feedback.feedback_update(params, question, lambda ref: self.get_scoped(ref, **scope))
+            except ValueError as exc:
+                raise AgentQuestionServiceError(str(exc)) from exc
+            if update:
+                self._persistence.append({"event": "visual_feedback_updated", "questionId": question_id,
+                                          "sessionId": question["sessionId"], "projectRoot": question["projectRoot"],
+                                          "feedbackUpdate": update})
+                question = self.get_scoped(question_id, **scope)
+        withdrawn = self._runtime_resolution.withdrawn_reviews if self._runtime_resolution else None
+        state = visual_feedback.feedback_state(question, withdrawn(**scope) if withdrawn and not update else ())
+        reads = self._runtime_resolution.frame_requests if self._runtime_resolution else None
+        return {"ok": True, "updated": bool(update), "feedbackStatus": state["status"],
+                **({"captureReads": reads(question)} if reads and not update and question.get("reviewedCaptures") else {}),
+                **({"remaining": state["remaining"]} if "remaining" in state else {}),
+                **{key: question[key] for key in (
+                    "questionId", "question", "answer", "answerAction", "resolution", "answeredAt", "attachments",
+                    "reviewedCaptures", "unavailableCaptureIds", "reviewFacts", "visualEvidenceTarget",
+                    "reviewedActionIds", "reviewedVisualReceiptIds", "reviewedTodoIds", "rechecksQuestionId", "feedbackHistory",
+                ) if key in question}}
+
     def unresolved_visual_feedback(self, *, session_id: str, project_root: str) -> list[dict[str, object]]:
         """Project visual answers from the Question journal, independently of continuation state."""
         if not session_id:
@@ -1345,7 +1331,8 @@ class AgentQuestionService:
     def model_visual_feedback(self, issues: list[dict[str, object]]) -> list[dict[str, object]]:
         """Carry the disputed question and its verdict together across task handoffs."""
         return [{
-            **{key: issue[key] for key in ("questionId", "originTurnId", "visualEvidenceTarget", "reviewedActionIds",
+            **{key: issue[key] for key in ("questionId", "rechecksQuestionId", "feedbackStatus", "remaining",
+                                            "originTurnId", "visualEvidenceTarget", "reviewedActionIds",
                                             "reviewedVisualReceiptIds", "reviewedCaptures", "reviewedTodoIds") if key in issue},
             "resolution": issue.get("resolution") or "feedback",
             **({"reviewFacts": issue["reviewFacts"]} if issue.get("reviewFacts") else {}),
@@ -1369,18 +1356,25 @@ class AgentQuestionService:
                 f"Announced follow-up after the answer: {self._sanitize_answer_for_model(handoff['afterUserAction'])}\n"
             )
         guidance = "Resume the unfinished work under the existing constraints and do not repeat completed steps."
+        if handoff:
+            guidance += " Check what the user reports doing and read back relevant changes. Permission alone is not execution."
         if values.get("kind") == "visual_checkpoint":
             resolution = str(values.get("resolution") or "")
             if visual_feedback.preference_only(values):
-                guidance = ("The user approved the displayed appearance only. Existing defects, missing coverage "
-                            "and unresolved technical checks still apply. Review the evidence before claiming completion.")
+                guidance = ("Honor what the user accepted in the displayed result, including any accepted limitations. "
+                            "Keep reviewFacts separate from technical verification. Record the scope with visual_feedback.")
+            elif resolution == "pass":
+                guidance = "Apply the user's acceptance to the reviewed scope. Update related feedback and TODOs explicitly."
+            elif not resolution and visual_feedback.answer_action(values) != "skip":
+                guidance = ("Interpret the reply using the question and images. It can accept part or all of the result. "
+                            "Record only the remaining issues with visual_feedback and update TODOs separately.")
             elif resolution != "pass":
                 disposition = "skip" if visual_feedback.answer_action(values) == "skip" else resolution or "feedback without a verdict"
                 guidance = f"Visual checkpoint response is {disposition}. It does not approve the preview. "
                 if disposition in {"later", "uncertain", "skip"}:
                     guidance += "The result remains unassessed, not rejected. Honor the user's answer and continue only independent authorized work. Do not repeat the question."
                 elif visual_feedback.needs_clarification(values):
-                    guidance += "Ask which outfit or area needs adjustment and what is wrong. Wait for details before editing."
+                    guidance += "No specific defect was described. Inspect the reviewed evidence before deciding whether to ask for details."
                 else:
                     guidance += "Use the user's feedback to investigate the disputed result before requesting another review."
         answer_line = (f"Answer source: question-answer:{values['questionId']}" if answer_reference

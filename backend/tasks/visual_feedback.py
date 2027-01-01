@@ -1,11 +1,11 @@
-"""Project authenticated visual verdicts onto the reviewed TODOs and unresolved questions."""
+"""Keep visual feedback decisions separate from user answers and technical receipts."""
 from __future__ import annotations
 
 from collections.abc import Mapping
 
 from agent_progress_evidence import matched_checks
 from backend.common.values import ensure_dict, ensure_list
-from backend.tasks import todo_gates, todo_milestones
+from backend.tasks import todo_gates, todo_milestones, todo_pointer
 
 
 VISUAL_RESOLUTIONS = frozenset({"pass", "fail", "uncertain", "later"})
@@ -126,14 +126,74 @@ def preference_only(question):
     return question.get("resolution") == "pass" and bool(ensure_dict(question.get("reviewFacts")).get("status"))
 
 
-def recheck_matches(question, issue):
+def feedback_state(question, withdrawn=()):
+    history = question.get("feedbackHistory") or ()
+    if history:
+        return history[-1]
+    if question.get("resolution") == "pass":
+        return {"status": "resolved"}
+    question_id = question["questionId"]
+    owners = question.get("reviewedTodoIds") or ()
+    if withdrawn and any(qid == question_id for qid, _ in withdrawn):
+        remaining = [owner for owner in owners if (question_id, owner) not in withdrawn]
+        return {"status": "open", "reviewedTodoIds": remaining} if remaining else {"status": "resolved"}
+    return {"status": "open"}
+
+
+def feedback_update(values, question, get_question):
+    if question.get("kind") != "visual_checkpoint" or question.get("status") != "answered" or answer_action(question) == "skip":
+        raise ValueError("Use an answered visual checkpoint with a user response.")
+    if "status" not in values:
+        if any(key in values for key in ("summary", "remaining", "evidenceQuestionIds")):
+            raise ValueError("Supply status to update feedback.")
+        return None
+    status = values["status"]
+    if status not in ("open", "partial", "resolved"):
+        raise ValueError("Unsupported visual feedback status.")
+    update = {"status": status}
+    if ("remaining" in values) != (status == "partial"):
+        raise ValueError("Only partial feedback requires remaining.")
+    for field in ("summary", "remaining") if status == "partial" else ("summary",):
+        value = values.get(field)
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= 2000:
+            raise ValueError(f"Provide {field} for the feedback decision (1–2000 characters).")
+        update[field] = value.strip()
+    refs = values.get("evidenceQuestionIds", [])
+    if not isinstance(refs, list) or not all(isinstance(ref, str) and ref for ref in refs):
+        raise ValueError("evidenceQuestionIds must contain question IDs.")
+    for ref in refs:
+        source = get_question(ref)
+        if (source.get("kind") != "visual_checkpoint" or source.get("status") != "answered"
+                or answer_action(source) == "skip" or source.get("visualEvidenceTarget") != question.get("visualEvidenceTarget")):
+            raise ValueError("Cite answered visual reviews of the same target.")
+    if refs:
+        update["evidenceQuestionIds"] = refs
+    return update
+
+
+def recheck_matches(question, issue, scoped_todos=None):
     if not issue or question.get("kind") != "visual_checkpoint":
         return False
     target = question.get("visualEvidenceTarget") or ""
+    if target != (issue.get("visualEvidenceTarget") or ""):
+        return False
     todos = set(question.get("reviewedTodoIds") or ())
     pending = set(issue.get("reviewedTodoIds") or ())
-    return (target == (issue.get("visualEvidenceTarget") or "")
-            and bool(target or todos) and bool(todos) == bool(pending) and todos <= pending)
+    added = todos - pending
+    if not added:
+        return bool(todos or (target and not pending))
+    if not target or scoped_todos is None:
+        return False
+    # A later repair can belong to a review that had no TODO at the time.
+    for item in scoped_todos(question["sessionId"], question["projectRoot"]):
+        if item["progressId"] not in added or item.get("status") in {"cancelled", "deleted"}:
+            continue
+        avatar = todo_pointer.todo_avatar_path(item)
+        if avatar and target != avatar and not target.startswith(avatar + "/"):
+            continue
+        if issue["questionId"] in ensure_dict(item.get("investigation")).get("feedbackRefs", ()):
+            added.remove(item["progressId"])
+    return not added
 
 
 def open_issues_for(questions, session_id, project_root, normalize_path, withdrawn_reviews):
@@ -145,42 +205,26 @@ def open_issues_for(questions, session_id, project_root, normalize_path, withdra
                       and bool(question.get("projectRoot")) == bool(project_root)
                       and normalize_path(str(question.get("projectRoot") or "")) == project),
                      key=lambda question: str(question.get("answeredAt") or ""))
-    open_issues = {}
+    withdrawn = withdrawn_reviews(session_id, project_root) if withdrawn_reviews and answers else ()
+    open_issues = []
     for answer in answers:
-        if answer_action(answer) == "skip" or preference_only(answer):
+        state = feedback_state(answer, withdrawn)
+        if answer_action(answer) == "skip" or state["status"] == "resolved":
             continue
-        question_id = str(answer["questionId"])
-        prior_id = answer.get("rechecksQuestionId")
-        prior = open_issues.get(prior_id)
-        if recheck_matches(answer, prior):
-            remaining = [owner for owner in prior.get("reviewedTodoIds", ())
-                         if owner not in answer.get("reviewedTodoIds", ())]
-            if remaining:
-                prior["reviewedTodoIds"] = remaining
-            else:
-                del open_issues[prior_id]
-        if answer.get("resolution") != "pass":
-            open_issues[question_id] = {key: answer[key] for key in (
-                "questionId", "question", "answer", "resolution", "answeredAt",
-                "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "reviewedTodoIds",
-                "reviewedVisualReceiptIds", "reviewedCaptures", "reviewFacts",
-            ) if key in answer}
-    if open_issues and withdrawn_reviews:
-        withdrawn = withdrawn_reviews(session_id, project_root)
-        for key, issue in list(open_issues.items()):
-            owners = issue.get("reviewedTodoIds") or ()
-            if owners:
-                remaining = [owner for owner in owners if (issue["questionId"], owner) not in withdrawn]
-                if not remaining:
-                    del open_issues[key]
-                else:
-                    issue["reviewedTodoIds"] = remaining
-            elif any(qid == issue["questionId"] for qid, _ in withdrawn):
-                del open_issues[key]
-    return list(open_issues.values())
+        issue = {key: answer[key] for key in (
+            "questionId", "question", "answer", "resolution", "answeredAt", "rechecksQuestionId",
+            "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "reviewedTodoIds",
+            "reviewedVisualReceiptIds", "reviewedCaptures", "reviewFacts",
+        ) if key in answer}
+        issue["feedbackStatus"] = state["status"]
+        issue.update({key: state[key] for key in ("remaining", "reviewedTodoIds") if key in state})
+        open_issues.append(issue)
+    return open_issues
 
 
-def reopen_updates(items, question):
+def rejection_updates(items, question):
+    if question.get("resolution") != "fail":
+        return
     session_id = question["sessionId"]
     question_id = question["questionId"]
     seed = ensure_dict(question.get("runtimeTaskSeed"))
@@ -190,7 +234,6 @@ def reopen_updates(items, question):
     )) or ())
     review_todos = set(ensure_list(question.get("reviewedTodoIds")))
     rechecks = question.get("rechecksQuestionId")
-    unassessed = question.get("resolution") in {"later", "uncertain"}
     question_ref = {"question": question.get("question"), "questionId": question_id}
     # Select the checks that this question actually requested. The hypothetical
     # pass is used solely for selector matching and cannot complete a TODO.
@@ -203,8 +246,6 @@ def reopen_updates(items, question):
         checks = item.get("completionChecks") or []
         evidence = ensure_dict(item.get("completionEvidence"))
         pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
-        if question_id in pending_reviews:
-            continue
         # A matching phrase can select a check within an explicitly owned TODO,
         # but cannot establish who owns that TODO.
         selectors = question_ref.keys() if review_todos or rechecks in pending_reviews else {"questionId"}
@@ -214,37 +255,21 @@ def reopen_updates(items, question):
             and matched_checks([check], {}, [asked])
         }
         visual_refs = visual_actions | set(reviewed_action_ids)
-        harness = None if unassessed else todo_gates.revoke_harness_visual_checks(item, visual_refs)
-        if not (
-            item["progressId"] in review_todos
-            or rechecks in pending_reviews
-            or (question_checks and item.get("status") == "completed")
-            or question_checks.intersection(evidence)
-            or visual_refs.intersection(evidence.values()) or harness is not None
-        ):
-            continue
-        revoked = set() if unassessed else question_checks | {slot for slot, action in evidence.items() if action in visual_actions}
-        if item.get("status") == "completed" and (unassessed or checks and not revoked and harness is None
-                                                  and not item.get("userAcceptance")):
-            # This answer raises a new discrepancy. The receipts that
-            # completed the original operation still stand.
+        harness = todo_gates.revoke_harness_visual_checks(item, visual_refs)
+        revoked = question_checks.intersection(evidence) | {slot for slot, action in evidence.items() if action in visual_actions}
+        milestones = todo_milestones.invalidate_visual_reviews(item.get("milestones"), question_id, item, question)
+        if not revoked and harness is None and milestones == item.get("milestones", []):
             continue
         stale = set(ensure_list(item.get("rejectedVisualActionIds")))
-        if not unassessed:
-            stale.update(visual_refs if item.get("harnessChecks") else visual_actions)
-            stale.update(action for slot, action in evidence.items() if slot in revoked)
-        status = item["status"] if unassessed else "in_progress"
+        stale.update(visual_refs if harness is not None else visual_actions)
+        stale.update(evidence[slot] for slot in revoked)
         yield {
             "event": "progress_updated", "progressId": item["progressId"],
             "instanceId": item.get("instanceId"),
             "sessionId": session_id, "projectRoot": item["projectRoot"],
-            **({"userAcceptance": None} if not unassessed and item.get("userAcceptance") else {}),
-            "status": status, "completionEvidence": {k: v for k, v in evidence.items() if k not in revoked},
+            "completionEvidence": {k: v for k, v in evidence.items() if k not in revoked},
             "completionPages": {k: v for k, v in ensure_dict(item.get("completionPages")).items() if k not in revoked},
-            "pendingVisualReviewIds": [review for review in (*pending_reviews, question_id) if review != rechecks],
             "rejectedVisualActionIds": sorted(stale),
-            "milestones": todo_milestones.invalidate_visual_reviews(
-                item.get("milestones"), question_id, item, question,
-            ) if not unassessed else item.get("milestones", []),
+            "milestones": milestones,
             **({"harnessChecks": harness} if harness is not None else {}),
         }

@@ -244,7 +244,7 @@ ROOT_IMPORTS = {
         "native_request_composition",
     },
     "backend.context.directory": {
-        "agent_question_service", "internal_tool_blocks", "tool_effect", "tool_usage_contract",
+        "internal_tool_blocks", "tool_effect", "tool_usage_contract",
         "unity_tool_schema_projection",
     },
     "backend.context.engram": {"agent_runtime_session_state"},
@@ -346,7 +346,7 @@ ROOT_IMPORTS = {
     },
     "backend.host.lifecycle": {"bundled_skill_delivery", "runtime_error_schema"},
     "backend.host.register_controls": {
-        "agent_question_service", "cross_session_conversation_service", "general_agent_tools",
+        "cross_session_conversation_service", "general_agent_tools",
         "sub_agent_roles",
     },
     "backend.host.register_previews": {"scene_object_copy"},

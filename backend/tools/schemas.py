@@ -40,7 +40,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_exit_skill": ("name:string", "reason:string"),
     "vrcforge_list_directory": ("path:string", "projectPath?:string", "maxDepth?:integer", "maxCount?:integer"),
     "vrcforge_read_text_file": ("path:string", "projectPath?:string", "maxBytes?:integer", "maxOutputChars?:integer", "startLine?:integer", "endLine?:integer", "textOffset?:integer", "pageChars?:integer"),
-    "vrcforge_read_tool_result": ("resultRef?:string", "messageId?:string", "executionId?:string", "receiptId?:string", "historyQuery?:string", "archiveId?:string", "jsonPointer?:string", "matchNameOrPath?:string", "offset?:integer", "limit?:integer", "textOffset?:integer"),
+    "vrcforge_read_tool_result": ("resultRef?:string", "messageId?:string", "executionId?:string", "receiptId?:string", "source?:string", "captureId?:string", "historyQuery?:string", "archiveId?:string", "jsonPointer?:string", "matchNameOrPath?:string", "offset?:integer", "limit?:integer", "textOffset?:integer"),
     "vrcforge_find_files": ("path:string", "projectPath?:string", "pattern?:string", "patterns?:array", "modifiedSince?:number", "maxDepth?:integer", "maxCount?:integer"),
     "vrcforge_search_text": ("path:string", "projectPath?:string", "query:string", "queries?:array", "regex?:boolean", "contextLines?:integer", "pattern?:string", "maxDepth?:integer", "maxCount?:integer", "maxFileBytes?:integer", "caseSensitive?:boolean"),
     "vrcforge_edit_file": ("path:string", "content:string"),
@@ -92,6 +92,33 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
         "preview?:boolean",
     ),
 }
+
+
+def completion_claim_schema() -> dict[str, object]:
+    """Native runtime action fields for a delivery, partial result or explicit blocker."""
+    return {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "satisfied": {"type": "boolean"},
+            "blocker": {
+                "type": "object", "additionalProperties": False,
+                "description": ("With satisfied=false, report a real obstacle preventing further authorized work. "
+                                "Explain it in the reply as well."),
+                "required": ["reason", "remaining", "assistance"],
+                "properties": {
+                    "reason": {"type": "string", "minLength": 1, "description": "Observed obstacle."},
+                    "remaining": {"type": "string", "minLength": 1, "description": "Work or checks still outstanding."},
+                    "assistance": {"type": "string", "minLength": 1, "description": "What would let work resume."},
+                },
+            },
+            "evidence_action_ids": {
+                "type": "array", "items": {"type": "string"},
+                "description": ("Cite the completed actionIds that establish the requested outcomes. "
+                                "For reporting an expected read-only preview rejection, use satisfied=false and cite "
+                                "only its actionId. The host verifies outstanding requirements."),
+            },
+        },
+    }
 
 
 def planner_tool_input_contract(name: str) -> tuple[str, ...]:
@@ -222,6 +249,9 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
         return bounded_planner_tool_schema(request_model.model_json_schema(by_alias=True))
     if name == "vrcforge_request_project_selection":
         return {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    if name == "vrcforge_visual_feedback":
+        from backend.tasks.question_guidance import VISUAL_FEEDBACK_INPUT_SCHEMA
+        return deepcopy(VISUAL_FEEDBACK_INPUT_SCHEMA)
     if name in {"vrcforge_ask_user", "vrcforge_call_user"}:
         from agent_question_service import CALL_USER_INPUT_SCHEMA, QUESTION_INPUT_SCHEMA
         return deepcopy(CALL_USER_INPUT_SCHEMA if name == "vrcforge_call_user" else QUESTION_INPUT_SCHEMA)

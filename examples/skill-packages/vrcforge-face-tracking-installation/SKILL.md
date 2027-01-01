@@ -1,7 +1,7 @@
 ---
 name: vrcforge-face-tracking-installation
 title: VRChat 面捕安装与配置
-description: 依据作者 Patch、Scene 或 Variant 为已有 VRChat 头像安装面捕并核对配置。完整换头、从零制作表情网格或仅调脸型不适用。
+description: 依据作者 Patch、Scene 或 Variant 为已有 VRChat 头像安装面捕。FT 补丁程序对当前目标显示 Patch Success 等明确成功提示即可确认补丁安装。完整换头、从零制作表情网格或仅调脸型不适用。
 permission-mode: approval_required
 risk-level: medium
 entrypoint-tool: vrcforge_list_directory
@@ -33,8 +33,8 @@ support-files:
 
 ## 验收标准
 
-- 安装范围内，作者版本与所选实例匹配。所需补丁有实际应用依据，配置已保存，最终 Descriptor 的 FX、参数、菜单和口型引用正确。
-- 相关动画指向活动 Renderer，形态可用，既有身体控制保持连接，核实同步预算及任何超限影响。尚未观察的构建结果如实列出。
+- 仅对使用作者补丁程序的 FT 包，程序对当前目标显示 Patch Success 或同义的明确成功提示，即可确认这次补丁安装。已有结果仍适用就复用。参数合并量无法单独证明补丁执行过。直接配置原生面捕参数时，按实际配置验收。
+- 若另有配置改动，按改动范围保存并读回。涉及 Descriptor 时关注 FX、参数、菜单和口型引用，涉及动画时关注活动 Renderer 与既有身体控制。同步预算超限及未观察的构建结果另行说明。
 - 仅安装时报告“运行效果未验证”，无需为证明安装而进入 Play。文件存在、工具执行成功和配置读回都不能证明表情效果。
 - 用户要求运行效果或任务包含完整换头时，真实动态表情、手势回退、身体驱动兼容与临时状态恢复均需证据。编辑器仿真不代表已接入真实硬件。
 

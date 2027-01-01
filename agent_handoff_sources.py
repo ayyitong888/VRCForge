@@ -86,11 +86,14 @@ def handoff_todo_source(todos, *, native_narrative):
         row = {"id": todo_id, "title": item.get("title") or item.get("text"), "status": item.get("status")}
         if isinstance(item.get("requirementIds"), list):
             row["requirementIds"] = item["requirementIds"]
-        if item.get("userAcceptance") or row["status"] == "completed":
+        if item.get("userAcceptance") or row["status"] == "completed" or item.get("todoLinks"):
             # An older host snapshot can already contain the lean projection.
             view = project_lean_active_todo([item])[0]
-            if "userAcceptance" in view:
-                row["userAcceptance"] = view["userAcceptance"]
+            for key in ("userAcceptance", "todoLinks"):
+                if key in view:
+                    row[key] = view[key]
+            if native_narrative and row["status"] == "completed" and view.get("investigation"):
+                row["investigation"] = view["investigation"]
             if row["status"] == "completed":
                 row["evidence"] = item.get("evidence", view["evidence"])
         if not native_narrative or row["status"] in UNCHECKED_TODO_STATUSES:

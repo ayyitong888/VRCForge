@@ -146,7 +146,7 @@ def _bind_test_planner(gateway: AgentGateway, *, native_binding: str = "", verif
     return planner
 
 
-def test_unread_pagination_reminds_once_and_stays_in_tool_state_on_direct_reply(tmp_path: Path) -> None:
+def test_page_cursor_arrives_with_the_result_without_retrying_a_direct_reply(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     _bind_test_planner(gateway)
     gateway.register_tool(
@@ -193,12 +193,11 @@ def test_unread_pagination_reminds_once_and_stays_in_tool_state_on_direct_reply(
     with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
         out = gateway.turns.run_turn({"message": "List items", "session_id": "sess-paged", "clientTurnId": "turn-paged"})
 
-    assert len(planner_calls) == 3
-    reminders = [item for item in planner_calls[2] if item.get("tool") == "runtime_pagination_reminder"]
-    assert len(reminders) == 1
-    assert reminders[0]["outcome"]["cursor"] == "cursor-p2"
-    assert reminders[0]["outcome"]["hasMore"] is True
-    assert reminders[0]["outcome"]["nextRequest"] == {
+    assert len(planner_calls) == 2
+    page, = [item for item in planner_calls[1] if item.get("tool") == "vrcforge_test_paged_items"]
+    assert page["outcome"]["nextCursor"] == "cursor-p2"
+    assert page["outcome"]["hasMore"] is True
+    assert page["outcome"]["nextRequest"] == {
         "tool": "vrcforge_test_paged_items", "arguments": {"cursor": "cursor-p2"},
     }
     assert out["plan"]["nextStep"] == "done"

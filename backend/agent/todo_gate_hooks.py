@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 
 from agent_progress_evidence import accepted_receipt, matched_checks
 from agent_receipt_facts import extract_receipt_facts
-from backend.approval.review import owned_question_choice
 from backend.common.values import ensure_dict, ensure_list
 from backend.compaction.completion_facts import (
     DRIVER_SCAN, FACE_TRACKING, RUNTIME_READ, TRACKING_READS, confirmed_milestones, merge_receipts,
@@ -200,17 +199,13 @@ def feedback_source(inputs: list[tuple[str, str]], text: str, **source_ids: str)
 
 
 @contextmanager
-def bind_completion_receipts(progress, tool, receipts, user_inputs=(), request=None):
+def bind_completion_receipts(progress, tool, receipts, user_inputs=()):
     if tool not in PROGRESS_MUTATION_SCHEMAS or not (receipts or user_inputs):
         yield
         return
     turn = progress.turn.get()
-    work = ()
-    if (user_inputs and owned_question_choice({"taskId": turn.task_id, "currentWriteRequest": request})
-            and user_inputs[-1] == (request["inputId"].removeprefix("question-answer:"), request["text"])):
-        work = tuple((row["progressId"], row["instanceId"]) for row in request["openWork"] if row.get("instanceId"))
     token = progress.turn.set(replace(turn, completion_receipts=tuple(receipts),
-                                      user_inputs=tuple(user_inputs), decision_work=work))
+                                      user_inputs=tuple(user_inputs)))
     try:
         yield
     finally:

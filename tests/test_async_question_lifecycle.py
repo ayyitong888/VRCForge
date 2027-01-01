@@ -947,7 +947,7 @@ def test_async_delivery_receipt_cannot_settle_other_session_question(tmp_path):
 
 @pytest.mark.parametrize("during_tool", [False, True])
 @pytest.mark.parametrize("answer", ["不通过", "有地方需要调整", ""])
-def test_bare_rejection_asks_for_details_without_model_or_write(tmp_path, during_tool, answer):
+def test_bare_rejection_reaches_model_once_without_host_followup_or_write(tmp_path, during_tool, answer):
     session = "native-continuation-session"
     options = [{"id": "pass", "label": "通过", "resolution": "pass"},
                {"id": "fail", "label": "有地方需要调整", "resolution": "fail"}]
@@ -955,7 +955,7 @@ def test_bare_rejection_asks_for_details_without_model_or_write(tmp_path, during
     gateway, model = _write_gateway(tmp_path, [
         call("review", "vrcforge_ask_user", {"kind": "visual_checkpoint", "question": "外观如何？",
                                                "options": options}),
-        {"role": "assistant", "content": "Started an unwarranted repair."},
+        {"role": "assistant", "content": "I will inspect the reviewed views."},
     ], writes)
     done, finals = threading.Event(), []
     gateway.turns._runtime_turn_completed = lambda result: (finals.append(result), done.set())
@@ -973,18 +973,17 @@ def test_bare_rejection_asks_for_details_without_model_or_write(tmp_path, during
 
     gateway.register_tool("vrcforge_ask_user", "When to use: review. When NOT to use: routine checks.",
                           "plan/preview", ask, effect="session")
-    _run(gateway, tmp_path)
+    origin = _run(gateway, tmp_path)
     [question] = gateway.questions.list(session_id=session, include_answered=True)["questions"]
     if not during_tool:
         reject(question)
-    assert done.wait(5)
+        assert done.wait(5)
     assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
-    [final] = finals
-    [run] = gateway.runtime_runs.list_runs(session_id=session, client_turn_id=final["clientTurnId"])["runs"]
-    assert not writes and len(model.requests) == 1 and run["stepCount"] == 0
-    assert final["plan"]["nextStep"] == "needs_user_action"
-    assert final["plan"]["completionGate"]["questionId"] == question["questionId"]
-    assert "哪一套" in final["plan"]["reply"] and "部位" in final["plan"]["reply"]
+    assert not writes and len(model.requests) == 2
+    assert {"role": "user", "content": answer or options[1]["label"]} in model.requests[-1]["messages"]
+    assert len(finals) == (0 if during_tool else 1)
+    final = origin if during_tool else finals[0]
+    assert final["plan"]["reply"] == "I will inspect the reviewed views."
     assert gateway.questions.get_public(question["questionId"])["resolution"] == "fail"
     assert gateway.questions.reconcile_runtime_continuations()["queued"] == 0
 

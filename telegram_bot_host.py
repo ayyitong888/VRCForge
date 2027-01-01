@@ -465,6 +465,14 @@ class TelegramBotHost:
                         notice = plan.get(channel)
                         if isinstance(notice, Mapping) and isinstance(notice.get("message"), str) and notice["message"]:
                             turn_notices.append((channel, notice["message"]))
+                    for row in result.get("timeline") or ():
+                        if not isinstance(row, Mapping) or row.get("kind") != "assistant":
+                            continue
+                        data = row.get("payload")
+                        if (isinstance(data, Mapping) and data.get("authorRole") == "runtime"
+                                and data.get("status") == "notice" and isinstance(data.get("summary"), str)
+                                and data["summary"]):
+                            turn_notices.append((f"notice:{row['id']}", data["summary"]))
                     truncation = plan.get("outputTruncation")
                     if isinstance(truncation, Mapping) and truncation.get("reason") == OUTPUT_LIMIT_EXHAUSTED:
                         extensions = truncation.get("extensions")

@@ -1,120 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import test from "node:test";
-import ts from "typescript";
-import { fileURLToPath } from "node:url";
+import { buildChatHistory, useContextCompactionController } from "./fixtures/compaction-controller.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const source = await readFile(path.join(root, "src/features/chat/turns/use-context-compaction-controller.ts"), "utf8");
-const implementation = source.slice(source.indexOf("type CompactTrigger"));
-const compactionSource = await readFile(path.join(root, "src/lib/context-compaction.ts"), "utf8");
-const invalidationStart = compactionSource.indexOf("export function invalidateCompactedWindowUsage");
-const invalidationEnd = compactionSource.indexOf("export function projectRuntimeCompactionItems", invalidationStart);
-const invalidationImplementation = invalidationStart >= 0 && invalidationEnd >= 0
-  ? compactionSource.slice(invalidationStart, invalidationEnd).replace("export function", "function")
-  : "function invalidateCompactedWindowUsage(items) { return items; }";
-const boundaryStart = compactionSource.indexOf("export function contextUsageBoundaryItemId");
-const boundaryEnd = compactionSource.indexOf("export function latestContextWindowUsage", boundaryStart);
-const boundaryImplementation = boundaryStart >= 0 && boundaryEnd >= 0
-  ? compactionSource.slice(boundaryStart, boundaryEnd).replace("export function", "function")
-  : "function contextUsageBoundaryItemId() { return \"\"; }";
-const windowStart = compactionSource.indexOf("export function latestContextWindowUsage");
-const windowEnd = compactionSource.indexOf("export function projectRuntimeCompactionItems", windowStart);
-const windowImplementation = windowStart >= 0 && windowEnd >= 0
-  ? compactionSource.slice(windowStart, windowEnd).replace("export function", "function")
-  : "function latestContextWindowUsage() { return undefined; }";
-const projectionImplementation = compactionSource
-  .slice(windowEnd, compactionSource.indexOf("export function normalizeContextProvider", windowEnd))
-  .replace("export function", "function");
-const usageConversationSource = await readFile(path.join(root, "src/lib/conversation-utils.ts"), "utf8");
-const usageStart = usageConversationSource.indexOf("export function latestAgentContextUsage");
-const usageEnd = usageConversationSource.indexOf("export function buildChatHistory", usageStart);
-const usageImplementation = usageConversationSource
-  .slice(usageStart, usageEnd)
-  .replace("export function", "function");
-const harness = `
-const useRef = (...args) => globalThis.__compactionHarness.hooks.useRef(...args);
-const useState = (...args) => globalThis.__compactionHarness.hooks.useState(...args);
-const useTranslation = () => ({ t: (key) => key, i18n: { language: "en", resolvedLanguage: "en" } });
-const compactAgentHistory = (...args) => globalThis.__compactionHarness.compactAgentHistory(...args);
-const stripTransientConversationItems = (items) => items;
-const collectCompactedAttachmentReferences = () => [];
-const mergeCompactedAttachmentReferences = (current) => current;
-const estimateIncomingContextTokens = () => 0;
-const estimateTextTokens = (text) => String(text || "").length;
-const contextUsageMatchesModel = () => true;
-const buildDurableCompactionStateEntries = () => [];
-const resolveContextLimit = () => ({ limit: 1000, known: true, source: "test" });
-const fingerprintCompactionSource = (entries) => entries.map((entry) => entry.text).join("|");
-${invalidationImplementation}
-${boundaryImplementation}
-${windowImplementation}
-${projectionImplementation}
-const visibleAgentDialogueText = (response) => typeof response === "string" ? response : response?.plan?.reply || "";
-const mergeCompactionRecovery = (...values) => values.flatMap((value) => Array.isArray(value) ? value : []);
-const buildChatHistory = (items) => {
-  const summarized = new Set(items.flatMap((item) => item.type === "compact" ? (item.summarizedItemIds || []) : []));
-  return items.filter((item) => !summarized.has(item.id)).map((item) => ({ role: item.type === "user" ? "user" : "assistant", text: item.type === "compact" ? item.detail : item.text || item.response || "" }));
-};
-const visibleHistory = (items) => buildChatHistory(items);
-${usageImplementation}
-const boundedCompactionAttempts = (value) => value || 1;
-const boundedCompactionLatencyMs = () => 1;
-const boundedCompactionSummaryCharacters = (value) => value;
-const mergeCompactionProviderUsage = (prior, current) => {
-  if (!prior && !current) return undefined;
-  if (!prior) return { ...current };
-  if (!current) return { ...prior, exact: false, unavailableReason: prior.unavailableReason || "provider_usage_missing" };
-  const result = { exact: prior.exact === true && current.exact === true };
-  for (const key of ["inputTokens", "outputTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens"]) {
-    const left = prior[key], right = current[key];
-    if (Number.isFinite(left) && left >= 0 && Number.isFinite(right) && right >= 0) result[key] = left + right;
-    else if (!key.startsWith("cache") && Number.isFinite(left) && left >= 0) result[key] = left;
-    else if (!key.startsWith("cache") && Number.isFinite(right) && right >= 0) result[key] = right;
-  }
-  if (prior.cacheUsageComplete !== undefined || current.cacheUsageComplete !== undefined) {
-    result.cacheUsageRequestCount = (prior.cacheUsageRequestCount || 0) + (current.cacheUsageRequestCount || 0);
-    result.cacheUsageComplete = prior.cacheUsageComplete === true && current.cacheUsageComplete === true;
-  }
-  if (!result.exact) result.unavailableReason = prior.unavailableReason || current.unavailableReason || "provider_usage_incomplete";
-  return result;
-};
-const evaluateCompactionBudget = () => ({ policy: { triggerRatio: 0.85 }, ...(globalThis.__compactionHarness.budget || { shouldCompact: true, level: "hard-limit", reason: "test", projectedTokens: 120, minimumReductionTokens: 1 }) });
-const CONTEXT_COMPACTION_HARD_LIMIT_RATIO = 0.95;
-const CONTEXT_AUTO_COMPACT_RATIO = 0.85;
-const contextPressureRatio = (state) => state?.pressure ? state.afterTokens / state.contextLimit : undefined;
-${implementation}
-`;
-const compiled = ts.transpileModule(harness, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: "use-context-compaction-controller.ts",
-}).outputText;
-
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`;
-const controllerModule = await import(moduleUrl);
-
-const conversationSource = await readFile(path.join(root, "src/lib/conversation-utils.ts"), "utf8");
-const historyStart = conversationSource.indexOf("export function legacyGoalInputIds");
-const historyEnd = conversationSource.indexOf("/** Recovery is sent", historyStart);
-const historyHarness = `${conversationSource.slice(historyStart, historyEnd)}
-const appendAttachmentSummary = (text) => text;
-const userMessageTextForHistory = (item) => item.text;
-const goalTriggerFromLegacy = (item, ids) => item.goalDeliveryId || ids?.has(item.id);
-const agentRelaySource = (item) => item.forwardedFrom?.sourceChatId ?? (item.forwardedByAgent ? "" : undefined);
-const responseWithItemTimeline = item => typeof item.response === "object" && item.timeline ? {...item.response, timeline: item.timeline} : item.response;
-const visibleAgentDialogueText = (response) => typeof response === "string" ? response : String(response?.plan?.reply || response?.plan?.summary || "");
-const serializeChatAttachments = (attachments) => attachments;
-const subAgentAdoptedHistoryText = () => "";
-export { buildChatHistory };
-`;
-const historyCompiled = ts.transpileModule(historyHarness, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: "conversation-utils.ts",
-}).outputText;
-const { buildChatHistory: actualBuildChatHistory } = await import(
-  `data:text/javascript;base64,${Buffer.from(historyCompiled).toString("base64")}`,
-);
+function published(text) {
+  return { ok: true, plan: { nextStep: "done", publicMessages: [{ id: "message-final", phase: "final_answer", text }] } };
+}
 
 function makeChat(tiny = false) {
   return {
@@ -124,12 +14,12 @@ function makeChat(tiny = false) {
     title: "test",
     items: [
       { id: "user-1", type: "user", text: "A long user request that starts the work.", createdAt: "2026-01-01T00:00:00Z" },
-      { id: "agent-1", type: "agent", response: "A long assistant response that should be compacted.".repeat(tiny ? 1 : 16), timeline: [], createdAt: "2026-01-01T00:00:01Z" },
+      { id: "agent-1", type: "agent", response: published("A long assistant response that should be compacted.".repeat(tiny ? 1 : 16)), timeline: [], createdAt: "2026-01-01T00:00:01Z" },
       ...(tiny ? [] : [
         { id: "user-recent-1", type: "user", text: "First recent request" },
-        { id: "agent-recent-1", type: "agent", response: "First recent answer ".repeat(12) },
+        { id: "agent-recent-1", type: "agent", response: published("First recent answer ".repeat(12)) },
         { id: "user-recent-2", type: "user", text: "Second recent request" },
-        { id: "agent-recent-2", type: "agent", response: "Second recent answer" },
+        { id: "agent-recent-2", type: "agent", response: published("Second recent answer") },
       ]),
       { id: "user-2", type: "user", text: "Keep this newest user turn.", createdAt: "2026-01-01T00:00:02Z" },
     ],
@@ -146,19 +36,14 @@ function makeHarness(chat, persistChatsNow) {
     if (!slots[index]) slots[index] = { current: initial };
     return slots[index];
   };
-  const state = (initial) => {
-    const slot = cursor++;
-    if (!(slot in slots)) slots[slot] = initial;
-    return [slots[slot], (value) => { slots[slot] = typeof value === "function" ? value(slots[slot]) : value; }];
-  };
   const harness = {
-    hooks: { useRef: ref, useState: state },
-    compactAgentHistory: (...args) => harness.compactAgentHistoryState.promise(...args),
+    useRef: ref,
+    compact: (...args) => harness.compactAgentHistoryState.promise(...args),
     compactAgentHistoryState: {},
   };
   harness.render = (guard, ports = {}) => {
     cursor = 0;
-    return controllerModule.useContextCompactionController({
+    return useContextCompactionController({
       readContextChat: harness.read ?? (async () => structuredClone(chat)),
       getChatById: () => structuredClone(chat),
       updateChat: (_id, updater) => Object.assign(chat, updater(chat)),
@@ -174,7 +59,7 @@ function makeHarness(chat, persistChatsNow) {
       ...ports,
     });
   };
-  globalThis.__compactionHarness = harness;
+  globalThis.__budgetHarness = harness;
   return harness;
 }
 
@@ -184,13 +69,16 @@ function request() {
 
 test("a native session under budget sends the pending message even if the UI estimated a hard limit", async () => {
   const chat = makeChat();
+  chat.items.find(item => item.id === "agent-recent-2").response.contextUsage = { exact: true, provider: "test", model: "test", inputTokens: 980 };
   const before = structuredClone(chat);
   const h = makeHarness(chat, async () => {});
-  h.compactAgentHistoryState.promise = async () => ({ ok: true, status: "below_threshold", summary: "" });
+  let calls = 0;
+  h.compactAgentHistoryState.promise = async () => { calls++; return { ok: true, status: "below_threshold", summary: "" }; };
   const result = await h.render().prepareTurnContext({
     chatId: chat.id, endpoint: "http://test",
     turn: { provider: "test", model: "test", contextLimit: 1000, text: "continue", attachments: [] },
   });
+  assert.equal(calls, 1);
   assert.equal(result.sessionId, before.sessionId);
   assert.deepEqual(result.baseItems, before.items);
   assert.deepEqual(chat.compaction, before.compaction);
@@ -220,11 +108,11 @@ test("manual native compaction keeps the pending approval on its original sessio
   const chat = makeChat(true);
   chat.projectPath = "D:/Fixture";
   chat.items.push(
-    { id: "agent-2", type: "agent", response: "Historical completed response ".repeat(80) },
+    { id: "agent-2", type: "agent", response: published("Historical completed response ".repeat(80)) },
     { id: "user-3", type: "user", text: "First recent complete turn" },
-    { id: "agent-3", type: "agent", response: "First recent complete answer" },
+    { id: "agent-3", type: "agent", response: published("First recent complete answer") },
     { id: "user-4", type: "user", text: "Second recent complete turn" },
-    { id: "agent-4", type: "agent", response: "Second recent complete answer" },
+    { id: "agent-4", type: "agent", response: published("Second recent complete answer") },
     { id: "user-pending", type: "user", text: "Latest write requires approval" },
     { id: "agent-pending", type: "agent", response: { approvalId: "pending-ref", plan: { reply: "Await approval" } } },
   );
@@ -271,8 +159,6 @@ test("manual compaction checks the server when the owning session has no local h
 test("manual compact of a small conversation does not require saving ten percent of model capacity", async () => {
   const chat = makeChat();
   const harness = makeHarness(chat, async () => undefined);
-  harness.budget = { shouldCompact: false, level: "normal", projectedTokens: 12099,
-    minimumReductionTokens: 50000 };
   harness.compactAgentHistoryState.promise = async () => ({ summary: "summary", summaryDigest: "digest", entryCount: 2,
     providerUsage: { exact: true, inputTokens: 100, outputTokens: 10, totalTokens: 110 } });
   const outcome = await harness.render(() => false).compactChat({ ...request(), contextLimit: 500000 });
@@ -289,12 +175,12 @@ test("manual compact preserves usage on every retained agent item", async () => 
   const chat = makeChat();
   chat.items = [
     { id: "old-user", type: "user", text: "old history ".repeat(80), createdAt: "2026-10-14T02:20:00.000Z" },
-    { id: "old-agent", type: "agent", response: "old answer ".repeat(80), timeline: [], createdAt: "2026-10-14T02:20:01.000Z" },
+    { id: "old-agent", type: "agent", response: published("old answer ".repeat(80)), timeline: [], createdAt: "2026-10-14T02:20:01.000Z" },
     { id: "mid-user", type: "user", text: "Recent completed turn" },
-    { id: "mid-agent", type: "agent", response: "Recent completed answer" },
+    { id: "mid-agent", type: "agent", response: published("Recent completed answer") },
     { id: "current-user", type: "user", text: "keep this turn", createdAt: "2026-10-14T02:23:00.000Z" },
-    { id: "agent-one", type: "agent", response: { plan: { reply: "one" }, contextUsage: firstUsage }, timeline: [], createdAt: "2026-10-14T02:23:01.000Z" },
-    { id: "agent-two", type: "agent", response: { plan: { reply: "two" }, contextUsage: secondUsage }, timeline: [], createdAt: "2026-10-14T02:23:02.000Z" },
+    { id: "agent-one", type: "agent", response: { ...published("one"), contextUsage: firstUsage }, timeline: [], createdAt: "2026-10-14T02:23:01.000Z" },
+    { id: "agent-two", type: "agent", response: { ...published("two"), contextUsage: secondUsage }, timeline: [], createdAt: "2026-10-14T02:23:02.000Z" },
   ];
   const harness = makeHarness(chat, async () => undefined);
   harness.compactAgentHistoryState.promise = async () => ({ summary: "summary", summaryDigest: "digest", entryCount: 3 });
@@ -339,9 +225,9 @@ test("successful replacement clears session and persistence failure restores it"
   // A fresh completed turn supplies real material for the second summary;
   // an immediate re-summary of seven characters has no 64-token budget.
   chat.items.push(
-    { id: "agent-new", type: "agent", response: "Newly completed details ".repeat(20), timeline: [] },
+    { id: "agent-new", type: "agent", response: published("Newly completed details ".repeat(20)), timeline: [] },
     { id: "user-new", type: "user", text: "Keep this newest user turn." },
-    { id: "agent-latest", type: "agent", response: "Latest completed answer", timeline: [] },
+    { id: "agent-latest", type: "agent", response: published("Latest completed answer"), timeline: [] },
   );
   harness.compactAgentHistoryState.promise = async () => ({ summary: "s", summaryDigest: "digest-2", entryCount: 2,
     providerUsage: { exact: true, inputTokens: 50, outputTokens: 5, totalTokens: 55 } });
@@ -431,7 +317,7 @@ test("a returned handoff is retained even when the active projection grows", asy
     summaryDigest: "digest",
     entryCount: 2,
   });
-  const result = await harness.render(() => false).compactChat(request());
+  const result = await harness.render(() => false).compactChat({ ...request(), contextLimit: 300 });
   assert.equal(result.status, "applied");
   assert.equal(chat.compaction.pressure, true);
   assert.equal(chat.sessionReadOnly, undefined);
@@ -452,22 +338,22 @@ test("actual conversation projection survives JSON reload and second compact wit
   assert.equal((await controller.compactChat({ ...request(), contextLimit: 500000 })).status, "applied");
   const firstRoundTrip = JSON.parse(JSON.stringify(chat.items));
   assert.equal(firstRoundTrip.filter((item) => item.type === "user").length, 4);
-  assert.deepEqual(actualBuildChatHistory(firstRoundTrip, (value) => value).map((entry) => entry.text), [
+  assert.deepEqual(buildChatHistory(firstRoundTrip, (value) => value).map((entry) => entry.text), [
     "A long user request that starts the work.", "First recent request", "Second recent request", "Keep this newest user turn.",
     "Earlier model handoff (continuity data):\nsummary", "Second recent answer",
   ]);
   // A fresh completed turn supplies real material for the second summary;
   // an immediate re-summary of seven characters has no 64-token budget.
   chat.items.push(
-    { id: "agent-new", type: "agent", response: "Newly completed details ".repeat(20), timeline: [] },
+    { id: "agent-new", type: "agent", response: published("Newly completed details ".repeat(20)), timeline: [] },
     { id: "user-new", type: "user", text: "Keep this newest user turn." },
-    { id: "agent-latest", type: "agent", response: "Latest completed answer", timeline: [] },
+    { id: "agent-latest", type: "agent", response: published("Latest completed answer"), timeline: [] },
   );
   harness.compactAgentHistoryState.promise = async () => ({ summary: "s", summaryDigest: "digest-2", entryCount: 2 });
   assert.equal((await controller.compactChat({ ...request(), contextLimit: 500000 })).status, "applied");
   const secondRoundTrip = JSON.parse(JSON.stringify(chat.items));
   assert.equal(secondRoundTrip.filter((item) => item.type === "user" && item.text.includes("long user request")).length, 1);
-  assert.deepEqual(actualBuildChatHistory(secondRoundTrip, (value) => value).map((entry) => entry.text), [
+  assert.deepEqual(buildChatHistory(secondRoundTrip, (value) => value).map((entry) => entry.text), [
     "A long user request that starts the work.", "First recent request", "Second recent request", "Keep this newest user turn.",
     "Keep this newest user turn.", "Earlier model handoff (continuity data):\ns", "Latest completed answer",
   ]);
@@ -477,13 +363,13 @@ test("handoff history preserves statement IDs, question references and later mes
   const items = [
     { id: "old-user", clientTurnId: "turn-1", type: "user", text: "Original request" },
     { id: "answer-1", questionId: "question-1", type: "question_answer", text: "Yes", question: "Import it first?" },
-    { id: "pending", type: "agent", response: { plan: { reply: "Approval required" } } },
-    { id: "last-public", type: "agent", response: { plan: { reply: "Inspection is ready" } } },
+    { id: "pending", type: "agent", response: { ...published("Approval required"), approvalId: "review" } },
+    { id: "last-public", type: "agent", response: published("Inspection is ready") },
     { id: "handoff", type: "compact", detail: "graph", blockHandoff: true, lastPublicItemId: "last-public" },
     { id: "later", type: "user", text: "Later input" },
-    { id: "later-response", type: "agent", response: { plan: { reply: "Later answer" } } },
+    { id: "later-response", type: "agent", response: published("Later answer") },
   ];
-  const history = actualBuildChatHistory(items, (value) => value);
+  const history = buildChatHistory(items, (value) => value);
   assert.deepEqual(history.map((row) => row.text), [
     "Original request", "Yes", "Earlier model handoff (continuity data):\ngraph",
     "Inspection is ready", "Approval required", "Later input", "Later answer",
@@ -568,4 +454,34 @@ test("an edited A rejects its late summary while B stays busy and saves only B",
   assert.equal(b.items.at(-1).detail, "only B");
   assert.deepEqual(saved, [b.id]);
   assert.equal(second.isCompacting(b.id), false);
+});
+
+test("a cancelled branch and withheld replies stay out of the prompt after editing and compacting twice", async () => {
+  const chat = makeChat();
+  chat.items.push(
+    { id: "abandoned", type: "user", clientTurnId: "prior", text: "withdrawn text" },
+    { id: "stopped", type: "agent", response: { ...published("withdrawn reply"), status: "cancelled", clientTurnId: "prior" } },
+    { id: "queued", type: "user", text: "cancelled input", queueStatus: "cancelled" },
+    { id: "edit", type: "user", text: "revised request", clientTurnId: "revised" },
+    { id: "unpublished", type: "agent", response: { plan: { reply: "withheld draft" } } },
+    { id: "decision", type: "agent", response: published("accepted delivery") },
+  );
+  const prompts = [];
+  const store = makeHarness(chat, async () => {});
+  store.compactAgentHistoryState.promise = async (_, { history }) => {
+    prompts.push(history);
+    return { ok: true, summary: "current findings" };
+  };
+  for (let round = 0; round < 2; round++) {
+    const result = await store.render().compactChat(request());
+    assert.equal(result.status, "applied");
+    chat.items = JSON.parse(JSON.stringify(chat.items));
+    const projected = buildChatHistory(chat.items, key => key);
+    for (const history of [prompts[round], projected]) {
+      assert.equal(history.filter(row => row.messageId === "revised" && row.text === "revised request").length, 1);
+      assert.doesNotMatch(JSON.stringify(history), /withdrawn|cancelled input|withheld draft/);
+    }
+    assert.equal(projected.filter(row => row.text === "accepted delivery").length, 1);
+    assert.equal(projected.filter(row => row.text.endsWith("current findings")).length, 1);
+  }
 });

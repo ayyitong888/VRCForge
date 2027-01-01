@@ -230,6 +230,13 @@ try {
  const phaseLabel = label => page.getByText(label, { exact:true }).waitFor();
  const compacting = "正在整理上下文，完成后继续";
  const phaseElapsed = page.locator("[data-chat-phase-elapsed]");
+ // A dispatched request shows Thinking without the timer until the idle warning.
+ const thinkingAt = async seconds => {
+   const phase = page.locator('[data-vrcforge-streaming-phase="waiting_for_model"]');
+   await phase.getByText("思考中", { exact: true }).waitFor();
+   assert.equal(await phaseElapsed.count(), 0);
+   assert.equal(await page.evaluate(() => (Date.now() - Date.parse(window.stream().phaseStartedAt)) / 1000), seconds);
+ };
  await delta({ phase:"compacting_context", timelineEvent:compactionEvent(0,"started",0) });
  await phaseLabel(compacting);
  await at(40);
@@ -250,25 +257,25 @@ try {
  await delta({ phase:"compacting_context", providerRequestIndex:1, activity:true });
  assert.equal(await page.locator('[data-vrcforge-streaming-phase="compacting_context"]').count(), 0);
  await delta({ phase:"waiting_for_model", providerRequestIndex:2, providerRequestStarted:true });
- await phaseLabel("正在等待模型");
- await phaseElapsed.getByText("0秒", { exact:true }).waitFor();
+ await thinkingAt(0);
  await at(129);
- await phaseElapsed.getByText("16秒", { exact:true }).waitFor();
+ await thinkingAt(16);
  assert.equal(await page.locator("[data-turn-elapsed]").getAttribute("data-turn-elapsed"), "129");
  await delta({ phase:"compacting_context", timelineEvent:compactionEvent(0,"started",0) });
  await delta({ phase:"preparing", timelineEvent:compactionEvent(1,"completed",113) });
- await phaseLabel("正在等待模型");
+ await thinkingAt(16);
  const stream = await page.evaluate(() => window.stream());
  assert.equal(stream.createdAt, "2026-10-24T00:00:00Z");
  assert.equal(stream.timeline.filter(event => event.kind === "context_compaction" && event.payload.status === "completed").length, 1);
  assert.equal(stream.timeline.some(event => event.payload.phase === "compacting_context"), false);
  await delta({ phase:"waiting_for_model", providerRequestIndex:3, providerRequestStarted:true });
- await phaseElapsed.getByText("0秒", { exact:true }).waitFor();
+ await thinkingAt(0);
  await at(188);
  await delta({ phase:"waiting_for_model", providerRequestIndex:2, activity:true });
  assert.equal(await page.getByText("暂未收到模型的新响应", { exact:true }).count(), 0);
  await at(189);
  await phaseLabel("暂未收到模型的新响应");
+ await phaseElapsed.getByText("1分0秒", { exact: true }).waitFor();
  await page.close();
  console.log("PASS actual component and runtime ownership, virtual 113s compaction + 16s model; same-phase start resets request clock and 60s idle threshold");
  await replayReopenedTool(browser, `http://127.0.0.1:${server.address().port}`);
