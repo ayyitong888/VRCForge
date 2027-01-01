@@ -1,93 +1,176 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace } from "./test_sidebar_project_navigation_ui.mjs";
 
-const root = resolve(import.meta.dirname, "..");
-const [app, workspace, card, timelineRows, timelinePresentation, projection, noticeHook] = await Promise.all([
-  readFile(resolve(root, "src", "App.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "chat", "chat-history.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "chat", "conversation-card.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "chat", "conversation-timeline.tsx"), "utf8"),
-  readFile(resolve(root, "src", "lib", "chat-timeline-presentation.ts"), "utf8"),
-  readFile(resolve(root, "src", "lib", "conversation-utils.ts"), "utf8"),
-  readFile(resolve(root, "src", "hooks", "use-transient-failure-notice.ts"), "utf8"),
-]);
+const chat = history("dialogue");
+const date = seq => new Date(Date.parse(chat.createdAt) + seq * 1000).toISOString();
+const event = (sequence, kind, payload) => ({ id: "ev-" + sequence, sequence, timestamp: date(sequence), kind, payload });
+const first = "Checking **inventory**";
+const final = "Found _two_ entries";
+const tool = "vrcforge_find_files";
+const full = Array.from({ length: 42 }, (_, index) => "row " + index + ": retained detail").join("\n");
+const calls = [
+  event(1, "assistant", { authorRole: "model", messageId: "progress", phase: "commentary", summary: first, status: "done" }),
+  event(2, "tool_call", { actionId: "a", tool, status: "started" }),
+  event(3, "tool_result", { actionId: "a", tool, status: "ok", summary: "bounded result" }),
+  event(4, "tool_call", { actionId: "b", tool, status: "started" }),
+  event(5, "tool_result", { actionId: "b", tool, status: "ok", summary: "another summary" }),
+  event(6, "assistant", { authorRole: "model", messageId: "answer", phase: "final_answer", summary: final, status: "done" }),
+];
+chat.items[0].clientTurnId = "turn";
+chat.items.push({ type: "agent", id: "reply", createdAt: date(1), response: {
+  ok: true, sessionId: chat.sessionId, clientTurnId: "turn", turnId: "reply", status: "completed",
+  plan: { reply: final, nextStep: "done", planner: "deterministic-local" }, timeline: calls,
+  steps: [{ actionId: "b", result: "Second full payload" }, { actionId: "a", result: full }],
+} });
+const fixture = await createStartupBrowserFixture();
+try {
+  const { page, requests, errors } = await openWorkspace(fixture.openStartup, {
+    chats: [chat],
+    async respond({ path, query, body }, route) {
+      if (path === "/api/app/agent/message") {
+        const reply = "Saved replacement response";
+        await route.fulfill({ headers: { "Access-Control-Allow-Origin": "*" }, json: {
+          ok: true, status: "completed", sessionId: body.session_id, clientTurnId: body.clientTurnId,
+          turnId: "replacement-reply", plan: { nextStep: "done", reply },
+          timeline: [event(8, "assistant", { messageId: "saved", phase: "final_answer", authorRole: "model", summary: reply, status: "done" })],
+        } });
+        return true;
+      }
+      if (path !== "/api/app/agent/session/" + chat.sessionId) return;
+      await route.fulfill({ headers: { "Access-Control-Allow-Origin": "*" }, json: {
+        ok: true, sessionId: chat.sessionId, clientTurnId: query.get("clientTurnId"), status: "completed",
+      } });
+      return true;
+    },
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const link = page.locator('[data-vrcforge-chat-id="dialogue"]');
+  await link.click();
+  const feed = page.locator("[data-chat-history-scroll]");
+  const turn = feed.locator("[data-vrcforge-turn-state=settled]");
+  const process = feed.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])").first();
+  if (await process.getAttribute("aria-expanded") === "false") await process.click();
+  const group = feed.locator("[data-agent-tool-call-group]");
+  const header = group.locator(":scope > div > button[aria-expanded]").first();
+  if (await header.getAttribute("aria-expanded") === "false") await header.click();
+  const details = group.locator("[data-agent-process-row] > button[aria-expanded=false]");
+  await details.first().click();
+  await details.first().click();
+  const outputs = group.locator("[data-agent-invocation-output-card]");
+  assert.deepEqual(await outputs.locator("pre").allTextContents(), [full, "Second full payload"],
+    "repeated calls keep their own full results even when stored steps arrive in reverse order");
+  const order = await turn.locator("strong, [data-agent-tool-call-group], em").evaluateAll(
+    rows => rows.map(row => row.getBoundingClientRect().top));
+  assert.ok(order.length === 3 && order[0] < order[1] && order[1] < order[2]);
+  assert.equal(await turn.locator("strong").innerText(), "inventory");
+  assert.equal(await turn.locator("em").innerText(), "two");
+  assert.equal(await outputs.first().locator("pre").evaluate(pre => {
+    const panel = pre.parentElement;
+    const style = getComputedStyle(panel);
+    return panel.clientHeight <= 208 && panel.scrollHeight > panel.clientHeight &&
+      style.overflowY === "auto" && style.overscrollBehaviorY === "contain" && pre.innerText.includes("\nrow 41:");
+  }), true, "a long result preserves its line breaks in a bounded independent scroll region");
+  assert.equal(await outputs.getByText(en.step.done, { exact: true }).count(), 2);
+  assert.equal(await outputs.locator("svg.lucide-check").count(), 2);
+  assert.equal(await turn.locator("svg.lucide-thumbs-up,svg.lucide-thumbs-down").count(), 0);
+  assert.equal((await turn.innerText()).includes("deterministic-local"), false);
+  assert.deepEqual(await turn.locator("[data-chat-message-actions] time").evaluateAll(times => times.map(el => el.dateTime)),
+    [date(0), date(6)], "only the initial message and final answer have dialogue timestamps");
+  const copy = turn.getByRole("button", { name: en.chat.copyMessage, exact: true });
+  assert.equal(await copy.count(), 2);
+  const readClipboard = async () => (await page.evaluate(() => navigator.clipboard.readText())).replaceAll("\r\n", "\n");
+  await copy.last().click();
+  await turn.getByRole("button", { name: en.chat.copied, exact: true }).waitFor();
+  assert.equal(await readClipboard(), first + "\n\n" + final, "copy excludes expanded tools and preserves raw dialogue");
+  const initial = turn.locator("[data-turn-initial-user]");
+  await initial.getByRole("button", { name: en.chat.copyMessage, exact: true }).click();
+  await initial.getByRole("button", { name: en.chat.copied, exact: true }).waitFor();
+  assert.equal(await readClipboard(), chat.items[0].text);
 
-const timeline = [timelineRows, ...await Promise.all(["agent-timeline-steps.ts", "chat-tool-detail.tsx"]
-  .map(file => readFile(resolve(root, "src/components/chat", file), "utf8")))].join("\n");
+  const copyLink = async () => {
+    await link.click({ button: "right" });
+    await page.getByRole("menuitem", { name: en.contextMenu.copyChatLink }).click();
+  };
+  const toast = page.locator(".transient-failure-toast");
+  await copyLink();
+  await toast.getByRole("status").getByText(en.chat.copiedChatLink).waitFor();
+  assert.equal(await readClipboard(), "vrcforge://chat/" + chat.id);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException("Copy refused", "NotAllowedError"); };
+  });
+  await copyLink();
+  await toast.getByRole("alert").getByText(en.chat.copyUnknownReason).waitFor();
+  await toast.getByRole("button", { name: en.notifications.dismiss }).click();
 
-assert.match(card, /editingText/);
-assert.match(card, /onEditItemSave/);
-assert.match(card, /onEditItemCancel/);
-assert.match(card, /<textarea[\s\S]*value=\{displayedText\}/);
-assert.doesNotMatch(workspace, /editing=\{Boolean\(editingMessage/);
+  const edit = feed.getByRole("button", { name: en.chat.editMessage, exact: true });
+  const editor = feed.locator("textarea");
+  await edit.click();
+  assert.equal(await editor.inputValue(), chat.items[0].text);
+  await editor.fill("Discarded edit");
+  await feed.getByRole("button", { name: en.chat.cancelEdit, exact: true }).click();
+  await feed.getByText(chat.items[0].text, { exact: true }).waitFor();
+  const sends = () => requests.filter(request => request.path === "/api/app/agent/message");
+  assert.equal(sends().length, 0);
+  await edit.click();
+  assert.equal(await editor.inputValue(), chat.items[0].text);
+  await editor.fill("Replacement request");
+  await feed.getByRole("button", { name: en.chat.saveEdit, exact: true }).click();
+  await feed.getByText("Replacement request", { exact: true }).waitFor();
+  await feed.getByText("Saved replacement response", { exact: true }).waitFor();
+  assert.deepEqual(sends().map(({ body }) => [body.chatId, body.session_id, body.message]),
+    [[chat.id, chat.sessionId, "Replacement request"]]);
 
-assert.match(timeline, /normalizeAgentSteps/);
-assert.match(timeline, /filter\(\(\{ step \}\) => step\.historical !== true\)/);
-assert.match(timeline, /buildDurableTimelineRows/);
-assert.match(timelinePresentation, /function interleavedTimelineEntries\(/);
-assert.match(timeline, /<ChatMarkdown text=\{entry\.text\}/);
-assert.match(timeline, /data-agent-invocation-output-card/);
-assert.match(timeline, /max-h-\[208px\] overflow-auto overscroll-contain/);
-assert.match(timeline, /whitespace-pre-wrap break-words/);
-assert.match(timeline, /response\.steps/);
-assert.match(timelinePresentation, /buildRuntimeStepResultQueues\(steps\)/);
-assert.match(timeline, /detail !== undefined[\s\S]*formatPayload\(detail\)/, "expanded completed invocations must render the full stored step result instead of the bounded timeline summary");
-assert.match(timeline, /detailCard/);
-assert.match(timeline, /<Check className="h-3\.5 w-3\.5"/);
-assert.match(timelinePresentation, /"tool_call"|"tool_result"|"file_edit"|"command"|"subagent"/);
-assert.match(timeline, /const \{ step, sourceIndex, normalizedKind \} = entry/);
-assert.match(timeline, /return left\.sourceIndex - right\.sourceIndex/);
-assert.match(timeline, /step\.tool \|\| skill\?\.tool/);
-assert.match(timeline, /step\.status \|\| skill\?\.status/);
-assert.match(timeline, /step\.result !== undefined/);
-assert.match(timeline, /stepResult/);
-assert.doesNotMatch(timeline, /assigned\.has\(/);
-
-assert.doesNotMatch(app, /ThumbsUp|ThumbsDown|messageFeedback|onFeedbackItem/);
-assert.doesNotMatch(card, /ThumbsUp|ThumbsDown|onFeedback/);
-assert.doesNotMatch(card, /localIdle|keywordPlannerHint|deterministic-local/);
-assert.doesNotMatch(timeline, /deterministic-local/);
-assert.doesNotMatch(timeline, /planner\.local/);
-
-// test_chat_interleaved_timeline_browser clicks the actual user and agent
-// actions and checks the complete dialogue while two tool outputs are open.
-assert.doesNotMatch(card.slice(card.indexOf('if \(item.type === "result"\)'), card.indexOf('if \(item.type === "approval_revision"\)')), /onCopy=/);
-assert.doesNotMatch(card.slice(card.indexOf('if \(item.type === "approval_revision"\)'), card.indexOf('if \(item.type === "compact"\)')), /onCopy=/);
-assert.doesNotMatch(card.slice(card.indexOf('if \(item.type === "subagent"\)'), card.indexOf("const isStreaming =")), /onCopy=/);
-assert.match(card, /if \(item\.type === "timeline_event"\)/);
-assert.match(card, /buildDurableTimelineRows\(\[item\.event\], undefined, \[\], \{ live: true \}\)/);
-const timelineEventBranch = card.slice(card.indexOf('if (item.type === "timeline_event")'), card.indexOf("const isStreaming ="));
-assert.doesNotMatch(timelineEventBranch, /MessageActions|createdAt/, "an event row must not receive its own chat-message timestamp");
-const agentBranch = card.slice(card.indexOf("const isStreaming ="));
-assert.match(agentBranch, /const showTurnFooter = showReplyActions && !approvalWaitWithoutReply && !subAgentWaitWithoutReply;/);
-assert.match(agentBranch, /createdAt=\{showTurnFooter \? assistantReplyTimestamp\(item\)/,
-  "only the reply owner shows the terminal or recorded final message time");
-assert.doesNotMatch(projection, /`Tool:|`Command:|`Write:/);
-assert.match(projection, /export function copyableAgentDialogueText/);
-assert.match(projection, /if \(item\.type === "user"[\s\S]*return item\.text/);
-assert.doesNotMatch(
-  projection.slice(projection.indexOf("export function conversationItemText"), projection.indexOf("export function latestConversationItemId")),
-  /item\.type === "result"|item\.type === "approval_revision"|item\.type === "subagent"/,
-);
-assert.match(noticeHook, /"copy"/);
-assert.match(noticeHook, /TRANSIENT_FAILURE_NOTICE_MS = 3_000/);
-assert.match(app, /showTransientNotice\("success", "copy"/);
-assert.match(app, /showTransientNotice\("error", "copy"/);
-
-const viewport = await readFile(resolve(root, "src/components/chat/chat-history-viewport.tsx"), "utf8");
-assert.match(viewport, /data-chat-history-scroll/);
-assert.match(viewport, /className="app-scrollbar h-full overflow-auto[^"]*"[\s\S]*data-chat-history-scroll/);
-const dock = await readFile(resolve(root, "src", "components", "chat", "chat-input-dock.tsx"), "utf8");
-assert.match(dock, /data-chat-composer-dock/);
-const layout = await readFile(resolve(root, "src/components/chat/chat-workspace.tsx"), "utf8");
-assert.match(app, /history=\{\s*<ChatHistory\b/);
-assert.match(app, /dock=\{\s*<ChatInputDock\b/);
-assert.ok(
-  layout.includes("{history}") && layout.indexOf("{history}") < layout.lastIndexOf("{dock}"),
-  "the independently scrollable history must remain above the fixed decision/composer dock",
-);
-// test_conversation_scroll_browser.mjs exercises manual reading, same-item
-// streaming growth and late images with the actual scroll owner wired in App.
-
-console.log("chat timeline UX contract: ok");
+  // Use real cards for persisted shapes that the current App normally folds
+  // into a turn or moves to the secondary pane.
+  const records = [
+    { type: "result", id: "result", result: { command: "inspect", ok: true, stdout: "tool output", exitCode: 0 } },
+    { type: "approval_revision", id: "revision", approvalId: "revision", reason: "narrow the scope" },
+    { type: "subagent", id: "child" },
+    { type: "timeline_event", id: "event", event: event(9, "tool_call", { tool, status: "started", actionId: "later" }) },
+    { type: "agent", id: "approval", response: { plan: { reply: "", nextStep: "needs_user_action",
+      completionGate: { reason: "approval_pending" } } } },
+    { type: "agent", id: "waiting", response: { plan: { reply: "", nextStep: "waiting_for_tool", reason: "sub_agent_pending" } } },
+    { type: "agent", id: "legacy", response: { plan: { reply: "Earlier format", nextStep: "done" },
+      skill: { tool: "fallback", status: "ok", result: "unrelated fallback" },
+      steps: [
+        { index: 7, kind: "skill", tool: "Earlier in source", status: "ok", result: "First detail" },
+        { index: 7, kind: "skill", tool: "Later in source", status: "ok", result: "Second detail" },
+        { index: 3, kind: "skill", tool: "Old operation", historical: true, status: "ok" },
+        { index: 5, kind: "skill", status: "ok", result: "Fallback label only" },
+      ] } },
+  ].map(item => ({ createdAt: date(0), completedAt: date(7), ...item }));
+  await page.evaluate(async records => {
+    const { default: React } = await import("/@id/react");
+    const { default: { createRoot } } = await import("/@id/react-dom/client");
+    const { ConversationCard } = await import("/src/components/chat/conversation-card.tsx");
+    const host = document.body.appendChild(document.createElement("aside"));
+    host.id = "saved-cards";
+    host.style.cssText = "position:fixed;inset:0;z-index:1000;background:white;overflow:auto";
+    createRoot(host).render(records.map(item => React.createElement("section", { key: item.id, id: "saved-" + item.id },
+      React.createElement(ConversationCard, { item, processOpen: true, onCopyItem: async () => true }))));
+  }, records);
+  const saved = page.locator("#saved-cards");
+  await saved.locator("#saved-legacy").waitFor({ state: "attached" });
+  for (const id of ["result", "revision", "event", "child", "approval", "waiting"]) {
+    const section = saved.locator("#saved-" + id);
+    assert.equal(await section.getByRole("button", { name: en.chat.copyMessage, exact: true }).count(), 0);
+    if (id !== "result" && id !== "revision") assert.equal(await section.locator("time").count(), 0);
+  }
+  await saved.locator("[data-vrcforge-timeline-event=tool_call]").waitFor();
+  assert.equal(await saved.locator("#saved-child").innerText(), "");
+  const legacy = saved.locator("#saved-legacy");
+  assert.deepEqual((await legacy.innerText()).split("\n").filter(line => line.includes("in source") || line === "fallback"),
+    ["fallback", "Earlier in source", "Later in source"]);
+  assert.equal((await legacy.innerText()).includes("Old operation"), false);
+  for (const title of ["fallback", "Earlier in source", "Later in source"]) {
+    await legacy.getByRole("button", { name: title, exact: true }).click();
+  }
+  const expanded = await legacy.innerText();
+  assert.ok(expanded.includes("Fallback label only") && expanded.includes("First detail") && expanded.includes("Second detail"));
+  assert.equal(expanded.includes("unrelated fallback"), false);
+  assert.deepEqual(errors, []);
+  console.log("PASS: chronological tool receipts, dialogue copy, editing, timestamps, waiting states and legacy step details");
+} finally {
+  await fixture.close();
+}
