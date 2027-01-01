@@ -281,8 +281,9 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_read_subagent",
-        "When to use: read a missing report by taskId when blocked on its findings. Optionally wait up to 25 seconds. "
-        "When NOT to use: independent work can proceed or the report was already delivered. Negative example: do not poll after every dispatch.",
+        "When to use: read a missing or previewed report by taskId. Use call_batch for independent lookups. "
+        "Wait up to 25 seconds when blocked. For verified=false, inspect task for the child status and report. "
+        "When NOT to use: the report was already delivered in full. Negative example: do not poll after every dispatch.",
         "read/debug", sub_agents.read, write=False,
     )
     register_tool(

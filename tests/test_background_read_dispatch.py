@@ -48,7 +48,10 @@ def test_main_progresses_during_read_and_consumes_one_result(tmp_path, ending):
             assert release.wait(4)
         times["end"] = time.monotonic()
         done.set()
-        return {"ok": True, "summaryText": "DISTINCT_CHILD_FINDING"}
+        report = "DISTINCT_CHILD_FINDING"
+        if ending == "notify":
+            report += " detail" * 300 + "notification-tail"
+        return {"ok": True, "summaryText": report[:1000], "finalReport": report}
 
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "children",
@@ -113,6 +116,8 @@ def test_main_progresses_during_read_and_consumes_one_result(tmp_path, ending):
             assert finding["actionId"] in reports[-1]
             if ending == "notify":
                 assert "no new user authorization" in reports[-1]
+                assert "previewTruncated" in reports[-1] and "notification-tail" not in reports[-1]
+                assert "nextRequest" in reports[-1] and "vrcforge_read_subagent" in reports[-1]
             assert len(model.requests) == (4 if ending == "read" else 3)
     finally:
         release.set()
@@ -148,3 +153,96 @@ def test_explicit_status_reads_return_first_snapshot_before_local_work(tmp_path,
     result = run(gateway, tmp_path)
     assert order == [0, 1]
     assert result["plan"]["nextStep"] == "done"
+
+
+def test_batch_reads_each_owned_report_and_uses_only_confirmed_findings(tmp_path):
+    from tests.test_native_call_batch import batch, batch_result, read
+    from tests.test_native_operation_projection import DELTA, create_todo
+    from tests.test_native_runtime_gateway import run
+
+    release = threading.Event()
+    running = threading.Event()
+    deliveries = []
+    long_report = "First section. " + ("detail " * 2800) + "Final finding."
+
+    def worker(params, _cancel):
+        name = params["task"]
+        if name == "busy":
+            running.set()
+            assert release.wait(8)
+        if name == "missing":
+            return {"ok": False, "status": "failed", "error": "Missing notes.md", "errorCode": "missing_file"}
+        report = long_report if name == "long" else f"{name}.txt"
+        coverage = {"sourceIncomplete": True} if name == "partial" else {}
+        return {"ok": True, "summaryText": report[:1000], "finalReport": report,
+                "plannerEvidence": {"evidenceCoverage": coverage}, "rawResult": {"private": "PRIVATE_SCAN"}}
+
+    gateway, model, invoked = setup_gateway(tmp_path, [])
+    ports = SubAgentCollaborationPorts(
+        artifact_dir=tmp_path / "children", gateway=gateway, lane_budget=RuntimeLaneBudget(),
+        build_roles=build_sub_agent_roles, build_handlers=lambda _: {"llm_readonly": worker},
+        task_finished=deliveries.append,
+    )
+    service = SubAgentCollaborationService(ports)
+    actions = SubAgentActions(service, gateway.turns.scope, tuple(build_sub_agent_roles()))
+    gateway.register_tool("vrcforge_read_subagent", "Read.", "read/debug", actions.read, write=False)
+    todo = create_todo(gateway, tmp_path)
+    ids = {}
+    try:
+        for name in ("missing", "partial", "busy", "long", "ready"):
+            ids[name] = service.create_task(
+                role="llm_readonly", task=name, display_name=name, parent_session_id="native-session",
+                project_path=str(tmp_path), params={"_taskSeed": {"_backgroundRead": True}},
+            )["task"]["id"]
+            if name == "busy":
+                assert running.wait(2)
+            else:
+                service._registry._threads[ids[name]].join(3)
+
+        def read_page(request):
+            rows = {row["stepId"]: row for row in batch_result(model)["observations"]}
+            return call("page", "vrcforge_read_tool_result", {
+                "resultRef": rows["long"]["handoffReceipt"]["resultRef"], "jsonPointer": "/summary",
+            })
+
+        def read_tail(request):
+            message = next(m for m in request["messages"] if m.get("tool_call_id") == "page")
+            cursor = json.loads(message["content"])["observations"][0]["next"]
+            return call("tail", cursor["tool"], cursor["arguments"])
+
+        model.replies = iter([batch(
+            *[{"id": name, "tool": "vrcforge_read_subagent", "arguments": {"taskId": task_id}}
+              for name, task_id in ids.items()],
+            *[read({"$from": name, "pointer": "/summary"}, "use-" + name)
+              for name in ("missing", "partial", "busy", "ready")], progressDelta=DELTA,
+        ), read_page, read_tail, {"role": "assistant", "content": "One source was missing."}])
+        result = run(gateway, tmp_path, maxAgenticTurns=4)
+        receipt = batch_result(model)
+        assert [row["stepId"] for row in receipt["observations"]] == [*ids, "use-ready"]
+        assert receipt["batch"]["notExecuted"] == ["use-missing", "use-partial", "use-busy"]
+        assert [item["path"] for item in invoked] == ["ready.txt"]
+        assert todo() == "pending"
+        assert receipt["observations"][0]["progressDelta"] == {"applied": False, "reason": "unconfirmed"}
+        assert len(model.requests) == 4 and not deliveries
+        wire = json.dumps(receipt)
+        assert "Missing notes.md" in wire and "sourceIncomplete" in wire and "PRIVATE_SCAN" not in wire
+        assert "Final finding." not in wire and "hasMore" in wire
+        pages = [step["result"] for step in result["steps"][-2:]]
+        assert not pages[-1]["hasMore"]
+        assert "".join(page["items"][0]["value"] for page in pages) == long_report
+        assert [row["childReceipt"]["status"] for row in result["plan"]["task"]["actions"]
+                if "childReceipt" in row] == ["failed", "partial", "running", "completed", "completed"]
+    finally:
+        release.set()
+        service.shutdown(timeout_seconds=5)
+
+    reopened = SubAgentCollaborationService(ports)
+    try:
+        owner = {"session_id": "native-session", "project_path": str(tmp_path)}
+        assert reopened.read_background_task(ids["long"], **owner)["summary"] == long_report
+        partial = reopened.read_background_task(ids["partial"], **owner)
+        assert partial["plannerEvidence"]["evidenceCoverage"]["sourceIncomplete"]
+        assert not reopened.read_background_task(ids["long"], session_id="other", project_path=str(tmp_path))["ok"]
+        assert not deliveries
+    finally:
+        reopened.shutdown(timeout_seconds=5)

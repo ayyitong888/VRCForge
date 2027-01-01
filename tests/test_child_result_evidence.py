@@ -105,3 +105,16 @@ def test_native_rejects_dispatch_claim_then_accepts_scoped_result(tmp_path):
     dispatch, check = result["plan"]["task"]["actions"]
     assert dispatch["completionReadActionId"] == check["actionId"]
     assert result["task"]["evidenceActionIds"] == [check["actionId"]]
+
+
+@pytest.mark.parametrize("task_status", ["reported", "unconfirmed"])
+def test_submitted_report_does_not_promote_the_child_or_require_a_new_claim(task_status):
+    loop = AgentTaskLoop("Check the source")
+    check = record(loop, "vrcforge_read_subagent", {
+        "ok": True, "taskId": "child", "status": "completed", "summary": "Here is the report.",
+        "plannerEvidence": {"evidenceCoverage": {"taskStatus": task_status}},
+    }, taskId="child")
+    assert check["childReceipt"]["status"] == task_status
+    assert not loop.completed_action_ids()
+    assert loop.gate_terminal({"nextStep": "done", "reply": "The child reported back."})["nextStep"] == "done"
+    assert complete(loop, check["actionId"])["task"]["status"] != "completed"

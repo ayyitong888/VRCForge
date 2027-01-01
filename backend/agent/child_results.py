@@ -14,6 +14,26 @@ _PENDING_CHILD_DELIVERY = frozenset({"pending", "dispatching"})
 PENDING_READ = frozenset({"queued", "running", "cancelling"})
 
 
+def finding_status(receipt):
+    """Keep the worker's delivery status separate from its business result."""
+    task = ensure_dict(receipt.get("task")) or receipt
+    if task.get("status") != "completed":
+        return task.get("status")
+    coverage = ensure_dict(ensure_dict(task.get("plannerEvidence")).get("evidenceCoverage"))
+    if coverage.get("sourceIncomplete") or not str(task.get("summary") or "").strip():
+        return "partial"
+    return coverage.get("taskStatus") or "completed"
+
+
+def query_receipt(task):
+    # A successful lookup must not present a pending or unsuccessful finding
+    # as a usable summary, or interrupt other independent lookups.
+    if not task.get("ok") or finding_status(task) == "completed":
+        return task
+    details = dict(task)
+    return {"ok": details.pop("ok"), "taskId": details.pop("taskId"), "verified": False, "task": details}
+
+
 def observe(actions, record, payload, arguments):
     """A successful control operation is distinct from the finding it requested."""
     tool = record["tool"]
@@ -26,14 +46,10 @@ def observe(actions, record, payload, arguments):
         if record["status"] == "completed":
             record["childReceipt"] = {"taskId": task_id, "status": "dispatched"}
         return
-    status = receipt.get("status")
+    status = finding_status(receipt)
     expected = ensure_dict(arguments).get("taskId")
     if not task_id or task_id != expected or receipt.get("ok") is not True:
         status = "unavailable"
-    elif status == "completed":
-        coverage = ensure_dict(ensure_dict(receipt.get("plannerEvidence")).get("evidenceCoverage"))
-        if coverage.get("sourceIncomplete") or not str(receipt.get("summary") or "").strip():
-            status = "partial"
     record["childReceipt"] = {"taskId": expected, "status": status}
     if status in PENDING_READ or not expected:
         return
@@ -48,7 +64,7 @@ def observe(actions, record, payload, arguments):
 def missing_evidence(actions, claim, confirmed):
     """Reject cited control receipts, without waiting for unrelated investigations."""
     claim = ensure_dict(claim)
-    if claim.get("satisfied") is False:
+    if claim.get("satisfied") is not True:
         return None
     controls = [row for row in actions if row.get("childReceipt") and not confirmed(row)]
     if not controls:
@@ -87,6 +103,10 @@ def drain(pending, task_loop, read, session_id, project_root):
         report = read(task_id, session_id=session_id, project_path=project_root)
         if report.get("status") in PENDING_READ:
             continue
+        summary = report.get("summary", "")
+        if len(summary) > 1000:
+            report = {**report, "summary": summary[:1000], "previewTruncated": True,
+                      "textTotalChars": len(summary), "nextRequest": {"tool": READ, "arguments": {"taskId": task_id}}}
         action = task_loop.record_action(
             kind="skill", tool=READ, arguments={"taskId": task_id}, raw_result=report,
             outcome=normalize_agent_tool_result(report, fallback_summary="Background inquiry", write=False),

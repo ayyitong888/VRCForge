@@ -235,7 +235,7 @@ def test_native_resume_uses_explicit_task_without_advertising_prior_inquiries(tm
         assert parent_result["plan"]["reply"] == "Parent received the resumed child report."
         launch, finding = parent_result["plan"]["task"]["actions"]
         assert launch["completionReadActionId"] == finding["actionId"]
-        assert finding["childReceipt"] == {"taskId": resumed_task["id"], "status": "completed"}
+        assert finding["childReceipt"] == {"taskId": resumed_task["id"], "status": "reported"}
         assert resumed_task["parentClientTurnId"] == "parent-resume-turn"
         report = service.read_background_task(resumed_task["id"], session_id="parent-session", project_path=str(tmp_path))
         assert report["status"] == "completed" and "Resumed child report" in report["summary"]

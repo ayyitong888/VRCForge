@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from backend.agent.child_results import query_receipt
 from backend.common.paths import authorized_path
 from backend.common.values import ensure_dict
 from dashboard_api_models import SubAgentCreateRequest, SubAgentHandoffAckRequest, SubAgentMergeRequest
@@ -185,9 +186,9 @@ class SubAgentActions:
 
     def read(self, params: dict[str, Any]) -> dict[str, Any]:
         session_id, project = self.scope.subagent_read_owner()
-        return self.tasks.read_background_task(
+        return query_receipt(self.tasks.read_background_task(
             str(params.get("taskId") or ""), session_id=session_id, project_path=project,
-        )
+        ))
 
     def resume(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         arguments = dict(params or {})

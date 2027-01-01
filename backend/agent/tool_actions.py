@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from backend.agent.child_results import PENDING_READ
+from backend.agent.child_results import PENDING_READ, finding_status
 from backend.diagnostics.dispatch_timing import tool_interval
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.tools.contracts import AgentTool, resolve_catalog_tool
@@ -550,7 +550,7 @@ class TurnToolDispatch:
         if step_tool == "vrcforge_read_subagent":
             step_payload, _ = agent_tool_wait.await_tool_observation(
                 execute_scoped_skill, wait_for_retry, timeout=step_params.get("waitSeconds", 0), interval=0.2,
-                is_pending=lambda payload: ensure_dict(payload.get("result")).get("status") in PENDING_READ,
+                is_pending=lambda payload: finding_status(ensure_dict(payload.get("result"))) in PENDING_READ,
             )
         elif (planned_definition and planned_definition.await_observation
                 and read_continuation_allowed(step_tool)):
