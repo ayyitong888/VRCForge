@@ -87,6 +87,47 @@ def test_term_feedback_keeps_query_spelling_and_covers_both_pages():
     for page in (first, second):
         assert page["matchedTerms"] == ["Straße", "avatar"]
         assert page["unmatchedTerms"] == ["カタカナ"]
+        row = page["matches"][0]
+        assert row["matchedTermsByTool"] == {
+            name: ["avatar"] if "avatar" in name else ["Straße"] for name in row["toolNames"]
+        }
+
+
+def test_filter_terms_are_distinct_from_words_in_the_result():
+    tools = (_tool("material_info", "vrcforge_material_info"),
+             _tool("paint_material", "vrcforge_paint_material", write=True))
+    read, write = search_tool_leaves(["check material", "change material"], tools, {})["results"]
+    for page, word, name in ((read, "check", "material_info"), (write, "change", "paint_material")):
+        assert page["filterTerms"] == [word]
+        assert page["unmatchedTerms"] == []
+        assert page["matches"][0]["matchedTermsByTool"] == {name: ["material"]}
+
+
+def test_writer_selection_reports_the_input_that_qualified_it():
+    tool = _tool("make_switch", "vrcforge_make_switch", write=True,
+                 input_schema={"type": "object", "properties": {"defaultOn": {"type": "boolean"}}})
+    result = search_tool_leaves("update on empty", (tool,), {})
+    assert result["matchedTerms"] == ["on"]
+    assert result["filterTerms"] == ["update"]
+    assert result["unmatchedTerms"] == ["empty"]
+    assert result["matches"][0]["matchedTermsByTool"] == {"make_switch": ["on"]}
+
+
+def test_composed_operation_reports_plural_description_used_for_selection():
+    tools = tuple(_tool(f"create_avatar_color_{suffix}", f"vrcforge_create_avatar_color_{suffix}",
+                        write=True, description=description) for suffix, description in (("a", "UVs"), ("z", "RGB")))
+    result = search_tool_leaves("set create avatar color UV", tools, {})
+    assert result["matches"][0]["toolNames"] == ["create_avatar_color_a"]
+    assert "UV" in result["matchedTerms"]
+    assert "UV" in result["matches"][0]["matchedTermsByTool"]["create_avatar_color_a"]
+
+
+@pytest.mark.parametrize("prefix", ["PREVİEW", "prevıew"])
+def test_preview_feedback_uses_the_command_that_was_parsed(prefix):
+    result = search_tool_leaves(f"{prefix} FX", _fx_tools(), {})
+    assert result["matchedTerms"] == [prefix, "FX"]
+    assert result["unmatchedTerms"] == []
+    assert result["matches"][0]["matchedTermsByTool"] == {"preview_fx_animator": [prefix, "FX"]}
 
 
 def test_search_required_bundle_uses_same_leaf_scope_family():

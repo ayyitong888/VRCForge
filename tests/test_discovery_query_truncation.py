@@ -162,6 +162,9 @@ def test_independent_search_results_keep_order_and_page_each_query(tmp_path, mon
     first, empty, clipped, last = receipt["toolSearch"]["results"]
     assert first == last and first["status"] == "truncated"
     assert first["matchedTerms"] == ["inspect", "meter"] and first["unmatchedTerms"] == ["缺词"]
+    assert first["matches"][0]["matchedTermsByTool"] == {
+        name: ["inspect", "meter"] for name in first["matches"][0]["toolNames"]
+    }
     assert empty["matchedTerms"] == [] and empty["unmatchedTerms"] == ["zzzzunmatched"]
     assert "dependencies" not in clipped["unmatchedTerms"]
     assert empty["status"] == "empty" and empty["matches"] == [] and not empty["hasMore"]

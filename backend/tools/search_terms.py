@@ -38,9 +38,9 @@ def term_sequence(value):
     return _WORD.findall(_CAMEL_BOUNDARY.sub(" ", str(value or "")).casefold())
 
 
-def term_feedback(query, hits, *, exact):
-    """Report each word once in input order, retaining its first spelling."""
-    words = {}
+def query_words(query, *, preview=""):
+    """Preserve the first spelling of each term, including the parsed command."""
+    words = {"preview": preview} if preview else {}
     text = _CAMEL_BOUNDARY.sub(" ", query)
     # Match on the same case-folded text as the scorer. One character can
     # expand to several, so keep the original position of each folded character.
@@ -53,7 +53,8 @@ def term_feedback(query, hits, *, exact):
             end = positions[offset + match.end() - 1] + 1
             words.setdefault(match.group(), text[start:end])
         offset += len(part)
-    return {
-        "matchedTerms": [word for key, word in words.items() if exact or key in hits],
-        "unmatchedTerms": [word for key, word in words.items() if not exact and key not in hits],
-    }
+    return words
+
+
+def matching_words(words, hits):
+    return [word for key, word in words.items() if key in hits]

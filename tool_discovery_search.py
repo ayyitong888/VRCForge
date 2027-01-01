@@ -8,7 +8,7 @@ from collections import defaultdict
 
 from backend.tools import QUERY_GUIDANCE
 from backend.tools.approval_fields import same_action_input_schema
-from backend.tools.search_terms import bounded_query, term_feedback, term_sequence
+from backend.tools.search_terms import bounded_query, matching_words, query_words, term_sequence
 
 
 _WRITE_INTENT = frozenset({
@@ -118,14 +118,15 @@ def _search_relevance(records, tokens, query):
         name, description, schema, block = documents[tool.name]
         if tool.write:
             schema_hits = len(content_tokens & schema) + sum(bool(words & schema) for words in prefixes.values())
-            if schema_hits or content_tokens & name or any(words & name for words in prefixes.values()):
+            input_terms = content_tokens & (name | schema)
+            if schema_hits or input_terms or any(words & name for words in prefixes.values()):
                 # A writer must match its name or inputs. Rank remaining candidates
                 # by catalog rarity, counting each term once per matching field.
                 score = sum(
                     idf[term] for term, words in terms_by_keyword.items()
                     for field in (name, description, schema) if words & field
                 )
-                writer_matches[tool.name] = (round(score, 6), schema_hits)
+                writer_matches[tool.name] = (round(score, 6), schema_hits, input_terms)
         subject_words = name | description | schema
         covered = set()
         topic_score = 0.0
@@ -180,7 +181,7 @@ def _is_write_intent(tokens):
     return bool(tokens & _WRITE_INTENT)
 
 
-def _composed_action_matches(records, tokens, relevance):
+def _composed_action_matches(records, tokens, relevance, term_hits):
     # Discover independently named operations from the visible catalog.
     # Previews may order the same words differently from the writer.
     actions = tokens & (_WRITE_INTENT | {"assign", "copy", "duplicate", "import", "install", "instantiate"})
@@ -192,8 +193,9 @@ def _composed_action_matches(records, tokens, relevance):
         signature = frozenset(_terms(tool.name) - {"unity", "vrcforge", "preview", "set", "assignment"})
         by_signature[signature].append(tool)
         words = _positive_description_terms(tool.description)
-        description_hits[tool.name] = sum(term in words or term + "s" in words
-                                          for term in tokens - actions - _QUERY_FILLER_WORDS)
+        description_hits[tool.name] = {
+            term for term in tokens - actions - _QUERY_FILLER_WORDS if term in words or term + "s" in words
+        }
     subjects = tokens - _WRITE_INTENT - _READ_INTENT - _QUERY_FILLER_WORDS
     remaining = set(subjects)
     selected = []
@@ -205,13 +207,17 @@ def _composed_action_matches(records, tokens, relevance):
             break
         def rank(signature):
             return (len(signature & remaining), len(signature & subjects),
-                    max(description_hits[t.name] for t in by_signature[signature]),
+                    max(len(description_hits[t.name]) for t in by_signature[signature]),
                     -len(signature - subjects - {"plan", "get", "inspect", "request", "status"}),
                     max(relevance[t.name] for t in by_signature[signature]), tuple(sorted(signature)))
         winner = max(candidates, key=rank)
         selected.extend(by_signature[winner])
         remaining -= winner
-    return selected if len(subjects - remaining) >= 2 else []
+    if len(subjects - remaining) < 2:
+        return []
+    for tool in selected:
+        term_hits[tool.name].update(description_hits[tool.name])
+    return selected
 
 
 def _source(tool):
@@ -230,7 +236,12 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None, s
         "ok": True, "schema": "vrcforge.internal_tool_search.v1",
         **({"status": "ok", "results": [page(term) for term in query]} if isinstance(query, list) else page(query)),
         "fallbackCall": {"tools": []},
-        "policy": "Copy a loadCall once for the needed leaf bundle; reuse loaded definitions. Loading never authorizes execution or writes.",
+        "policy": (
+            "matchedTerms covers all pages. Compare matchedTermsByTool for individual hits. "
+            "filterTerms guided selection and may also match tool text. "
+            "Copy a loadCall once for the needed leaf bundle. Reuse loaded definitions. "
+            "Loading never authorizes execution or writes."
+        ),
     }
 
 
@@ -241,10 +252,13 @@ def _search_page(query, records, selections, available_tool_names, source, curso
     preview_command = re.match(r"preview(?:\s+|$)", query, re.IGNORECASE)
     topic_query = query[preview_command.end():] if preview_command else query
     tokens = _terms(topic_query)
+    filters = set()
     if preview_command:
+        filters.add("preview")
         search_records = [tool for tool in records
                           if not tool.write and tool.runtime_name.startswith("vrcforge_preview_")]
     elif tokens & _READ_INTENT and not tokens & _WRITE_INTENT:
+        filters = tokens & _READ_INTENT
         search_records = [tool for tool in records if not tool.write]
     else:
         search_records = records
@@ -269,9 +283,10 @@ def _search_page(query, records, selections, available_tool_names, source, curso
         # A task-shaped query can omit an imperative (for example, a compact
         # request naming a controller and speed). Prefer a write-capable tool
         # only when the visible schema exposes multiple matching task fields.
-        write_capability = any(schema_hits >= 2 for _, schema_hits in writer_matches.values())
+        write_capability = any(schema_hits >= 2 for _, schema_hits, _ in writer_matches.values())
         write_intent = write_capability and ("preview" in tokens or numeric_change)
     if write_intent and not direct_matches:
+        filters = tokens & _WRITE_INTENT
         remote_matches = [t for t in matched if t.block == "mcp/servers" and t.write]
         candidates = [tool for tool in records if tool.write and tool.name in writer_matches
                       and tool.block != "mcp/servers"]
@@ -280,6 +295,8 @@ def _search_page(query, records, selections, available_tool_names, source, curso
                 candidates,
                 key=lambda tool: (writer_matches[tool.name][0], relevance[tool.name], tool.name),
             )
+            # Writer eligibility also considers input words excluded from topic scoring.
+            term_hits[selected.name].update(writer_matches[selected.name][2])
             selected_block = selected.block
             target = _target_terms(selected.runtime_name)
             pair_names = {selected.name}
@@ -308,7 +325,7 @@ def _search_page(query, records, selections, available_tool_names, source, curso
     elif not direct_matches and tokens & _READ_INTENT:
         matched = [tool for tool in matched if not tool.write]
     if not direct_matches and not preview_command:
-        additions = _composed_action_matches(search_records, tokens, relevance)
+        additions = _composed_action_matches(search_records, tokens, relevance, term_hits)
         if additions:
             matched = additions
         identifiers = set(re.findall(r"\b(?:vrcforge|unity)_\w+\b", query.casefold()))
@@ -334,11 +351,16 @@ def _search_page(query, records, selections, available_tool_names, source, curso
     ranked = [tool for block in ordered for tool in sorted(
         grouped[block], key=lambda t: (tuple(-part for part in rank(t)), t.name))]
     # Use all final candidates, not filtered-out tools or just the current page.
+    words = query_words(topic_query, preview=preview_command[0].rstrip() if preview_command else "")
+    if direct_matches:
+        filters.clear()
     hits = set()
     for tool in ranked:
-        hits.update(term_hits.get(tool.name, ()))
-    if preview_command and ranked:
-        hits.add("preview")
+        if direct_matches:
+            term_hits[tool.name] = set(words)
+        elif preview_command:
+            term_hits[tool.name].add("preview")
+        hits.update(term_hits[tool.name])
     page = ranked[cursor:cursor + 8]
     groups = defaultdict(list)
     for tool in page:
@@ -370,12 +392,14 @@ def _search_page(query, records, selections, available_tool_names, source, curso
             selected = selections.get(block, [])
             loaded = set(bundle) if selected is None else set(selected)
         missing = [n for n in bundle if n not in loaded]
+        names = [t.name for t in sorted(matches, key=lambda tool: (
+            -relevance.get(tool.name, (0, 0, 0, 0))[1] if prefixes and not direct_matches else 0,
+            tool.name,
+        ))]
         results.append({
             "leafPath": block,
-            "toolNames": [t.name for t in sorted(matches, key=lambda tool: (
-                -relevance.get(tool.name, (0, 0, 0, 0))[1] if prefixes and not direct_matches else 0,
-                tool.name,
-            ))],
+            "toolNames": names,
+            "matchedTermsByTool": {name: matching_words(words, term_hits[name]) for name in names},
             "requiredTools": required,
             "companionScope": "same-leaf exact preview/write pair with identical action arguments",
             "source": _source(matches[0]),
@@ -389,7 +413,9 @@ def _search_page(query, records, selections, available_tool_names, source, curso
     return {
         "query": query,
         **truncation,
-        **term_feedback(query, hits, exact=bool(direct_matches)),
+        "matchedTerms": matching_words(words, hits),
+        "unmatchedTerms": matching_words(words, words.keys() - hits - filters),
+        "filterTerms": matching_words(words, filters),
         "status": "truncated" if more_matches else "ok" if results else "empty", "matches": results,
         "truncated": more_matches, "hasMore": more_matches,
         **({"nextCursor": offset, "nextCall": {"query": query, "tools": [], "cursor": offset,

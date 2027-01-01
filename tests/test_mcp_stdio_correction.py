@@ -384,6 +384,9 @@ def test_stdio_independent_searches_preserve_scope_and_follow_one_page(monkeypat
     text_page = json.loads(result["content"][0]["text"])["results"][0]
     assert text_page["matchedTerms"] == page["matchedTerms"]
     assert text_page["unmatchedTerms"] == page["unmatchedTerms"]
+    assert text_page["matches"][0]["matchedTermsByTool"] == {
+        name: ["mixer", "channel"] for name in page["matches"][0]["toolNames"]
+    }
     assert [row["query"] for row in content["results"]] == args["queries"]
     assert empty["status"] == "empty" and not empty["hasMore"]
     assert exact["matches"][0]["loadCall"]["arguments"] == {"block": LEAF, "toolNames": [names[0]]}
