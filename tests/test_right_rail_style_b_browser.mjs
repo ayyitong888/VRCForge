@@ -31,9 +31,9 @@ const [theme, bundle] = await Promise.all([
             { progressId: "todo-2", status: "in_progress", title: "Review scene" },
           ] : []}
           activeDesktopActions={active ? [{ actionId: "step", status: "running", appConsent: "Target editor", action: "Open scene" }] : []}
-          workspaceSummary={{ status: "changed", fileCount: 2, branch: "main", files: [
+          workspaceSummary={active ? { status: "changed", fileCount: 2, branch: "main", files: [
             { status: "M", path: "scene.txt" }, { status: "??", path: "output.txt" },
-          ] }}
+          ] } : null}
           userAttachmentSources={active ? [
             { id: "first", name: "scene.png", size: 1000, type: "image/png", messageId: "message",
               attachment: { type: "image/png", dataUrl: "data:image/png;base64,fixture" } },
@@ -76,7 +76,9 @@ try {
     assert.equal(await count(card).textContent(), "0");
     assert.equal(await content(card).isVisible(), false);
   }
+  assert.equal(await section(labels.sources).count(), 0);
   await header(section("Fixture")).click();
+  await section("Fixture").getByText(labels.noWorkspaceSummary).waitFor();
   await show("active");
   assert.equal(await page.locator("[data-vrcforge-runtime-activity-panel]").count(), 0);
   await pending.getByText("Review update").waitFor();
@@ -96,6 +98,7 @@ try {
   assert.match(await count(pending).getAttribute("class"), /rounded-full.*bg-primary\/15/);
   const source = section(labels.sources);
   await source.getByText("scene.png").waitFor();
+  assert.equal(await source.locator('[data-vrcforge-user-attachment-source="second"] button').count(), 0);
   await source.getByRole("button", { name: labels.locateAttachment }).click();
   await source.getByRole("button", { name: labels.openAttachment }).click();
   assert.equal(await page.evaluate(() => window.located && window.previewed), true);
