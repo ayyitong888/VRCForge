@@ -72,6 +72,7 @@ def batch_dispatcher(single, tools):
         f"{availability}Adjacent group-capable writes share a checkpoint by default. "
         "Use different atomicityGroup values for separate commits. Each named group must be contiguous and share recovery. "
         'Use {"$from":"earlier-id","pointer":"/field"} for a verified public value, never for a new decision. '
+        "A following read can use a published /nextOffset or /nextTextOffset even on a partial page. "
         "When NOT to use: one action, a new decision, unsafely reversible high-level composite writes or nested dispatch. "
         "Negative example: never put session controls or unlisted writers in steps. Use separate top-level call_tool calls.",
         "runtime/dispatch", effect=ToolEffect.SESSION,

@@ -14,6 +14,30 @@ def result_reference(request, call_id):
     return re.search(r"\bresult_[0-9a-f]{32}\b", receipt["content"]).group()
 
 
+def test_read_pages_can_follow_the_published_offset_without_repeating_the_scan(tmp_path):
+    def pages(request):
+        args = {"resultRef": result_reference(request, "inspect"), "jsonPointer": "/items", "limit": 2}
+        return batch(
+            {"id": "first", "tool": "vrcforge_read_tool_result", "arguments": args},
+            {"id": "next", "tool": "vrcforge_read_tool_result", "arguments": {
+                **args, "offset": {"$from": "first", "pointer": "/nextOffset"}}},
+        )
+
+    gateway, model, calls = setup_gateway(tmp_path, [
+        call("inspect", "vrcforge_get_gameobject", {"gameObjectPath": "Avatar"}), pages, finish,
+    ])
+    values = [{"name": f"Item {i}", "detail": "data " * 80} for i in range(100)]
+    gateway.register_tool("vrcforge_get_gameobject", "Inspect.", "plan/preview",
+                          lambda args: calls.append(args) or {"ok": True, "items": values}, write=False)
+    run(gateway, tmp_path, maxAgenticTurns=3)
+    receipt = batch_result(model)
+    assert len(calls) == 1 and receipt["batch"]["notExecuted"] == []
+    first, second = (json.loads(row["observation"].split("; retainedResultPage=", 1)[1])
+                     for row in receipt["observations"])
+    assert first["hasMore"] and second["offset"] == first["nextRequest"]["arguments"]["offset"] == 2
+    assert second["resultRef"] == first["resultRef"]
+
+
 def test_last_page_with_omitted_values_keeps_each_field_readable_in_the_same_batch(tmp_path):
     def fields(request):
         ref = result_reference(request, "inspect")

@@ -8,6 +8,7 @@ from agent_tool_result_reader import select_result_field
 from backend.common.paths import matches_saved_path
 from backend.common.values import _unique_model_json_object
 from backend.context.observations import sanitize_planner_observation_text
+from backend.context.page_progress import page_progress, source_page_extent
 from backend.context.selection import model_operation, model_tool_payload
 from backend.tools.contracts import resolve_catalog_tool
 from backend.tools.modes import operation_target
@@ -69,6 +70,12 @@ def _contains_reference(value):
 def _field(source, pointer, field, *, for_write):
     """The original public value, never a clipped display string or a hidden field."""
     sanitize = sanitize_planner_observation_text
+    # The receipt publishes exact page coordinates even when the collection is partial.
+    # Only a read may consume them. Keep the raw continuation arguments private.
+    if not for_write and isinstance(source, dict) and source.get("hasMore") is True and not source.get("ambiguous"):
+        coordinates = source_page_extent(page_progress(source))
+        if pointer[1:] in coordinates:
+            source = coordinates
     try:
         value = select_result_field(source, pointer, sanitize)
     except (ValueError, PermissionError, TypeError, IndexError) as exc:

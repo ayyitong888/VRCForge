@@ -181,6 +181,17 @@ def test_in_flight_reads_retained_on_failure_and_dependent_not_run(tmp_path):
     assert "finished alongside a" in json.dumps(receipt)
 
 
+def test_page_position_is_read_only_and_keeps_continuation_arguments_private():
+    from backend.agent.batch_arguments import BatchError, _field
+
+    page = {"hasMore": True, "nextOffset": 40, "nextRequest": {"arguments": {"offset": 40}}}
+    assert _field(page, "/nextOffset", "offset", for_write=False) == 40
+    with pytest.raises(BatchError, match="incomplete_source"):
+        _field(page, "/nextOffset", "target", for_write=True)
+    with pytest.raises(BatchError, match="field_unavailable"):
+        _field(page, "/nextRequest/arguments/offset", "offset", for_write=False)
+
+
 def test_dereferenced_data_cannot_create_a_new_transaction_reference():
     from backend.agent.batch_arguments import BatchError, _field
 
