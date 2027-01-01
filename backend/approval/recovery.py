@@ -2391,7 +2391,7 @@ class AgentCheckpointRecoveryService:
             and self._checkpoint_restore_handler is not None
             and (payload.get("ok") or restore_prepare.get("ok"))
         )
-        asset_changes = {}
+        archive_paths = []
         if should_reload_unity:
             reload_context = {
                 **restore_prepare,
@@ -2418,9 +2418,10 @@ class AgentCheckpointRecoveryService:
             elif import_paths is not None:
                 payload["importRestoreObservation"] = {"verified": False, "assetCount": 0}
             elif not baseline_required and shell_plan is None:
-                asset_changes = restore_readback.archive_baseline(checkpoint, payload)
-                if asset_changes:
-                    reload_context["restoreAssetPaths"] = sorted({name.removesuffix(".meta") for name in asset_changes})
+                archive_changes = restore_readback.archive_baseline(checkpoint, payload)
+                archive_paths = restore_readback.asset_identity_paths(archive_changes)
+                if archive_paths:
+                    reload_context["restoreAssetPaths"] = archive_paths
             try:
                 with tool_interval("reloadAndReadback"):
                     reload_result = ensure_dict(
@@ -2488,8 +2489,8 @@ class AgentCheckpointRecoveryService:
         if payload.get("ok") and not scene_precision_restore and archive_scene_preview(checkpoint):
             merge_scene_restore(checkpoint, payload, self._restore_scene_precision_checkpoint)
         if payload.get("ok") and not payload.get("partialRestore"):
-            if asset_changes and ("sceneRestore" not in payload or payload["sceneRestore"].get("readbackVerified")):
-                restore_readback.observe_restored_assets(project_root, asset_changes, reload_context["restoreAssetPaths"],
+            if archive_paths and ("sceneRestore" not in payload or payload["sceneRestore"].get("readbackVerified")):
+                restore_readback.observe_restored_assets(project_root, archive_changes, archive_paths,
                                                          payload, "assetRestoreObservation")
             payload["rollbackCoverageAudit"] = self._build_checkpoint_rollback_coverage_audit(
                 checkpoint,

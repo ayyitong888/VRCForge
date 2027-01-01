@@ -70,3 +70,43 @@ def test_restored_footprint_requires_matching_file_and_loaded_object_evidence(pr
         assert outcome["status"] == "done" and result["persistedReadback"]
         assert result["readback"]["checkpointId"] == checkpoint["id"]
         assert result["readback"]["fileCount"] == 4 and result["readback"]["assetCount"] == 2
+
+
+@pytest.mark.parametrize("fault", ["", "rewritten", "missing_identity", "project_only"])
+def test_operation_undo_observes_each_file_but_only_requests_unity_asset_identities(tmp_path, fault):
+    from tests.test_checkpoint_operation_undo import _begin, _unity_project
+
+    root, gateway = _unity_project(tmp_path)
+    scene = "Assets/Added.unity"
+    settings = "ProjectSettings/Generated.json"
+    checkpoint = _begin(gateway, root)
+    if fault != "project_only":
+        (root / scene).write_bytes(b"scene")
+        (root / (scene + ".meta")).write_text("guid: " + "a" * 32)
+    else:
+        (root / "Packages/manifest.json").write_bytes(b'{"updated":true}')
+    (root / settings).write_bytes(b"generated")
+    gateway.approval_transactions._finish_operation_checkpoint(checkpoint, {"ok": True})
+
+    requested = []
+    def reload(project, context):
+        requested.extend(context.get("restoreAssetPaths", []))
+        if fault == "rewritten":
+            (project / settings).write_bytes(b"regenerated")
+        identities = {} if fault == "missing_identity" else {scene: {"guid": "", "mainAssetType": ""}}
+        return {"ok": True, "coreReady": True, "mainThreadReadVerified": True, "assetIdentities": identities}
+
+    recovery = gateway.checkpoint_recovery
+    recovery.checkpoint_restore_prepare_handler = lambda *_args, **_kwargs: {"ok": True}
+    recovery.checkpoint_restore_handler = reload
+    result = recovery.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert result["ok"] and not (root / scene).exists()
+    assert requested == ([] if fault == "project_only" else [scene])
+    status = normalize_agent_tool_result(result, write=True, tool_name="vrcforge_restore_checkpoint")["status"]
+    if fault:
+        assert status == "pending" and not result.get("persistedReadback")
+        if fault != "project_only":
+            assert result["assetRestoreObservation"]["unverifiedPaths"] == [settings if fault == "rewritten" else scene]
+    else:
+        assert status == "done"
+        assert result["readback"]["fileCount"] == 3 and result["readback"]["assetCount"] == 1
