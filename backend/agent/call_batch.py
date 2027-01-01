@@ -102,7 +102,6 @@ class CallBatch:
         parsed.incomplete = list(resume.get("incompleteStepIds") or ())
         if inspect_invocation("pending", result):
             parsed.pending_step_ids = completed_ids
-            parsed.delta = None
         else:
             parsed._accept_group(completed_ids, result)
         return parsed
@@ -213,7 +212,8 @@ class CallBatch:
                 self._plan_reads(tools, catalog, classify)
         if self.delta:
             evidence = self.delta.get("stepId")
-            whole = not self.incomplete and not self.blocked_steps and self.index + (len(self.group) or 1) == len(self.steps)
+            whole = (not self.incomplete and not self.blocked_steps and not self.pending_step_ids
+                     and self.index + (len(self.group) or 1) == len(self.steps))
             selected = evidence == step.id or evidence in batch_write_step_ids(self.group)
             if selected or (not evidence and whole):
                 payload["progressDelta"] = self.delta
@@ -310,7 +310,6 @@ class CallBatch:
             if (was_write_group and inspect_invocation(status, result) and self.index < len(self.steps)
                     and not any(item.target.write for item in self.steps[self.index:])):
                 self.pending_step_ids = current_group_ids
-                self.delta = None
             elif not success:
                 self.stop_reason = self.stop_reason or str(status or "unverified")
                 self.stop_kind = "write" if was_write_group else "observation" if self.committed else "step"

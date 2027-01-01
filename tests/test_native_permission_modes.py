@@ -455,8 +455,10 @@ def test_native_question_stop_is_exact_and_blocks_only_that_continuation(
 
 
 @pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
-def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_completion(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("evidence", [None, "invoke", "inspect"])
+def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_completion(tmp_path, monkeypatch, mode, evidence):
     from tests.test_native_call_batch import batch
+    from tests.test_native_operation_projection import DELTA, create_todo
     from tests.test_native_runtime_continuations import _binding
     from tests.test_native_approval_success import _project
 
@@ -465,9 +467,11 @@ def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_compl
     inspect = "vrcforge_inspect_editor_capabilities"
     args = {"projectPath": str(project), "menuItemPath": "Window/Test", "selectionGlobalObjectIds": []}
     proposal = batch({"id": "invoke", "tool": menu, "arguments": args},
-                     {"id": "inspect", "tool": inspect, "arguments": {"projectPath": str(project), "kind": "windows"}})
+                     {"id": "inspect", "tool": inspect, "arguments": {"projectPath": str(project), "kind": "windows"}},
+                     progressDelta={**DELTA, "stepId": evidence} if evidence else DELTA)
     model = NativeModel([proposal, finish])
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    todo = create_todo(gateway, project)
     _set_mode(gateway, mode)
     owner = gateway.approval_transactions
     calls = []
@@ -497,6 +501,7 @@ def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_compl
     assert calls == ["invoke", "inspect"], str(wire)[:480]
     assert wire["batch"]["pendingStepIds"] == ["invoke"] and not wire["batch"].get("committedStepIds")
     assert "invoked" in str(wire["observations"]) and "Test" in str(wire["observations"])
+    assert todo() == ("completed" if evidence == "inspect" else "pending")
 
 
 @pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
