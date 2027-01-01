@@ -94,7 +94,10 @@ def test_stdio_search_returns_callable_load_route_in_current_exposure(monkeypatc
     control = next(
         item for item in request()["result"]["tools"] if item["name"] == "vrcforge_list_tool_blocks"
     )
-    assert "query" in control["inputSchema"]["properties"]
+    # A client may show only the tool description or a single argument's help.
+    assert "English" in control["description"]
+    for field in ("query", "queries"):
+        assert "English" in control["inputSchema"]["properties"][field]["description"]
     result = request("tools/call", name=control["name"], arguments={
         "query": "preview material scalar propertyChanges",
     })

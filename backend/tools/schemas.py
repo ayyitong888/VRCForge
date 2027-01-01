@@ -12,6 +12,7 @@ from copy import deepcopy
 from typing import Any
 
 from agent_memory_tools import MEMORY_TOOL_SCHEMAS
+from backend.tools import QUERIES_GUIDANCE, QUERY_GUIDANCE, QUERY_MAX_CHARS
 from backend.tools.argument_validation import tool_argument_issues, tool_argument_validator
 from general_agent_write_tools import GENERAL_AGENT_WRITE_INPUT_PROPERTIES
 from provider_runtime_adapters import SHELL_COMMAND_FORMAT_DESCRIPTION, SHELL_CWD_FORMAT_DESCRIPTION
@@ -273,10 +274,14 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
                            "description": "Optional search scope: native or mcp:<exact server id>. Omit to search all sources."},
                 "cursor": {"type": "integer", "minimum": 0, "description": "Continue the same search using nextCursor."},
                 "queries": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": r"\S"},
-                            "description": "Independent tasks in order with tools:[]. Omit block, query and cursor. "
-                                           "Each entry in results has its own matches and nextCall when more candidates exist."},
+                            "description": f"{QUERIES_GUIDANCE} Pass tools:[]. Omit block, query and cursor. "
+                                           "Follow each result's nextCall for more matches."},
                 "query": {"type": "string", "minLength": 1,
-                          "description": 'Search with short English task keywords, e.g. {"query":"change Animator state speed","tools":[]}; omit block. Effective search limit: 160 characters. Longer queries use the leading whole keywords within that limit and return queryTruncated=true. Returns full leaf paths, exact names and same-leaf preview/write bundles for edits, or read tools for inspection.'},
+                          "description": f'{QUERY_GUIDANCE} Omit block. '
+                                         'For example, use {"query":"change Animator state speed","tools":[]}. '
+                                         f'Search uses whole keywords up to {QUERY_MAX_CHARS} characters. Longer queries return '
+                                         'queryTruncated=true. Results include full leaf paths, exact names and same-leaf '
+                                         'preview/write bundles for edits, or read tools for inspection.'},
                 "tools": {
                     "type": "array", "items": {"type": "string", "minLength": 1},
                     "description": "Required. [] browses unless allTools is true. Exact public or model names load once across leaves, regardless of block. Check unavailableTools for misses. No wildcards.",

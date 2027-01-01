@@ -7,11 +7,7 @@ from backend.tools.contracts import PlannerTool
 from tool_discovery_search import search_tool_leaves
 
 
-@pytest.mark.parametrize(
-    "query",
-    ["弹窗", "窗口", "卡住", "没反应", "modal", "dialog", "frozen", "not responding",
-     "Unity 卡住", "查看弹窗"],
-)
+@pytest.mark.parametrize("query", ["modal", "dialog", "frozen", "not responding"])
 def test_unity_dialog_probe_is_discoverable_when_editor_stops_responding(query):
     catalogue = composition.create_runtime_planner_catalog().read("execution", project_context_active=True)
     assert not catalogue.computer_use_model_invocable
@@ -22,6 +18,41 @@ def test_unity_dialog_probe_is_discoverable_when_editor_stops_responding(query):
         "unity_inspect_unity_editor_dialogs" in match["toolNames"]
         for match in result["matches"][:3]
     ), result["matches"]
+
+
+@pytest.mark.parametrize(
+    ("layer", "queries", "expected_tool"),
+    [
+        ("execution", ["弹窗", "窗口", "卡住", "没反应", "查看弹窗"], "unity_inspect_unity_editor_dialogs"),
+        ("planning", ["查看衣服导入任务状态"], "unity_get_unitypackage_import_status"),
+    ],
+)
+def test_unmatched_queries_can_browse_to_the_visible_tool(layer, queries, expected_tool):
+    load = composition.INTERNAL_TOOL_BLOCKS.load
+    scope = {"exposureLayer": layer, "projectContextActive": True}
+    for query in queries:
+        result = load({**scope, "query": query, "tools": []})
+        assert result["status"] == "empty" and result["matches"] == [], query
+        assert result["fallbackCall"] == {"tools": []}, query
+
+    roots = load({**scope, **result["fallbackCall"]})
+    for root in roots["blocks"]:
+        category = load({**scope, **root["expandArguments"]})
+        for leaf in category["blocks"]:
+            if expected_tool in leaf["toolNames"]:
+                directory = load({**scope, **leaf["expandArguments"]})
+                assert expected_tool in {tool["name"] for tool in directory["tree"]["tools"]}
+                return
+    pytest.fail(f"{expected_tool} was not listed in the {layer} directory")
+
+
+def test_mixed_unity_query_can_be_refined_to_find_the_dialog_probe():
+    load = composition.INTERNAL_TOOL_BLOCKS.load
+    scope = {"tools": [], "exposureLayer": "execution", "projectContextActive": True}
+    mixed = load({**scope, "query": "Unity 卡住"})
+    assert mixed["ok"] and mixed["query"] == "Unity 卡住"
+    refined = load({**scope, "query": "inspect Unity editor dialogs"})
+    assert any("unity_inspect_unity_editor_dialogs" in row["toolNames"] for row in refined["matches"][:3])
 
 
 @pytest.mark.parametrize(
@@ -228,7 +259,7 @@ def test_composed_requests_retain_independently_loadable_actions_in_visible_cata
         ("install VPM Gesture Manager package and instantiate its prefab", {
             "execution": {"unity_package_install_request", "unity_instantiate_prefab"},
         }),
-        ("查看衣服导入任务状态", {"planning": {"unity_get_unitypackage_import_status"}}),
+        ("check unitypackage import status", {"planning": {"unity_get_unitypackage_import_status"}}),
         ("import copy external asset file into project", {
             "planning": {"unity_plan_outfit_import"},
             "execution": {"unity_import_outfit_package"},

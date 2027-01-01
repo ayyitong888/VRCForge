@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping
 from collections import defaultdict
 
-QUERY_MAX_CHARS = 160
+from backend.tools import QUERY_GUIDANCE, QUERY_MAX_CHARS
 
 
 def _bounded_query(query):
@@ -427,6 +427,6 @@ def _search_page(query, records, selections, available_tool_names, source, curso
         "truncated": more_matches, "hasMore": more_matches,
         **({"nextCursor": offset, "nextCall": {"query": query, "tools": [], "cursor": offset,
             **({"source": source} if source else {})}} if more_matches else {}),
-        **({"nextAction": "Load a match that fits. Only if none does, use nextCall for more candidates, or search again with one operation and one target (for example, inspect material)."} if more_matches else
-           {"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if not results else {}),
+        **({"nextAction": "Load a suitable match. If none fits, follow nextCall or refine the search. " + QUERY_GUIDANCE} if more_matches else
+           {"nextAction": QUERY_GUIDANCE + " Try 'inspect material', for example, or use fallbackCall to browse."} if not results else {}),
     }

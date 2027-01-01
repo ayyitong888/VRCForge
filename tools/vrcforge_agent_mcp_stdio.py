@@ -27,6 +27,7 @@ if str(ROOT_DIR) not in sys.path:
 from dashboard_foundation import read_vrcforge_version
 from backend.external.resource_contract import McpWriteReceiptUnavailable, WRITE_RECEIPT_READBACK_GUIDANCE, is_write_receipt_alias
 from backend.transport.stdio import request_connection
+from backend.tools import QUERY_GUIDANCE
 from backend.tools.argument_validation import tool_argument_issues, tool_argument_validator
 from agent_mcp_2026 import (
     PROTOCOL_VERSION, TOOL_EXECUTION_GUIDANCE,
@@ -58,8 +59,8 @@ from external_mcp_stdio_catalog import (
 DEFAULT_BASE_URL = "http://127.0.0.1:8757"
 DEFAULT_SERVER_NAME = "VRCForge Agent Bridge"
 STDIO_SERVER_INSTRUCTIONS = (
-    "For an unfamiliar task, search with vrcforge_list_tool_blocks and a short query naming the "
-    "target and operation, or omit arguments to browse the catalogue. Follow the returned loadCall "
+    f"Find tools with vrcforge_list_tool_blocks. {QUERY_GUIDANCE} "
+    "Pass independent tasks in queries or omit arguments to browse the catalogue. Follow the returned loadCall "
     "or load exact toolNames across leaves without block. Reuse already loaded definitions. "
     "Use each invocationTemplates entry with its own activationHandle and selected schema. "
     "Use the read bridge for previews. "

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
+from backend.tools import QUERIES_GUIDANCE, QUERY_GUIDANCE, QUERY_MAX_CHARS
 from external_mcp_result_projection import TOOL_SELECTION, project_tool
 from internal_tool_blocks import (
     CANONICAL_TOOL_BLOCKS,
@@ -19,7 +20,7 @@ from internal_tool_blocks import (
     group_tool_selection,
 )
 from mcp_tool_descriptor import standardize_tool_descriptor
-from tool_discovery_search import QUERY_MAX_CHARS, search_tool_leaves
+from tool_discovery_search import search_tool_leaves
 
 
 BATCH_TOOL = "vrcforge_call_batch"
@@ -161,7 +162,8 @@ class StdioToolCatalogue:
             {
                 "name": "vrcforge_list_tool_blocks",
                 "description": (
-                    'When to use: Search available tools by task, for example {"query":"preview material scalar propertyChanges"}. '
+                    f'When to use: Find available tools. {QUERY_GUIDANCE} For example, use '
+                    '{"query":"preview material scalar propertyChanges"}. '
                     'For independent tasks use {"queries":["inspect material","find object"]}. '
                     'Copy a match\'s loadCall or reuse the already loaded tools. Pass {"block":"appearance"} to browse one directory '
                     "or {} to browse the root. Search uses the current exposure layer and does not load tools.\n"
@@ -180,13 +182,13 @@ class StdioToolCatalogue:
                         "cursor": {"type": "integer", "minimum": 0, "description": "Continue the same query using nextCursor."},
                         "queries": {
                             "type": "array", "minItems": 1, "items": {"type": "string", "pattern": r"\S"},
-                            "description": "Independent tasks in order within the optional block. Omit query and cursor. "
-                                           "See each entry in results for matches and a nextCall when more exist.",
+                            "description": f"{QUERIES_GUIDANCE} The block is optional. Omit query and cursor. "
+                                           "Follow each result's nextCall for more matches.",
                         },
                         "query": {
                             "type": "string", "pattern": "\\S",
-                            "description": f"Search by target and operation, a schema field, or an exact tool name. "
-                            f"The matcher uses up to {QUERY_MAX_CHARS} characters.",
+                            "description": f"{QUERY_GUIDANCE} A schema field or exact tool name also works. "
+                                           f"Search uses up to {QUERY_MAX_CHARS} characters.",
                         },
                     },
                 },
@@ -484,7 +486,8 @@ class StdioToolCatalogue:
             "catalogGeneration": self.tool_list_revision,
             "selectedBlock": selected_block,
             "selectionHint": (
-                'Search by task with vrcforge_list_tool_blocks {"query":"preview material scalar propertyChanges"}. '
+                f'{QUERY_GUIDANCE} Call vrcforge_list_tool_blocks with '
+                '{"query":"preview material scalar propertyChanges"}. '
                 'For directory browsing, use tree.tools[].name for exact named loads in the current exposure layer. '
                 'Call vrcforge_load_tool_block with toolNames across leaves for selected schemas and invocationTemplates. '
                 'Supply block to browse names only or to load an entire leaf with allTools:true. '
