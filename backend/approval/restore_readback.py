@@ -84,6 +84,12 @@ def import_not_started(recovery, status, job_id, audit_path):
     return {"status": "not_executed", "readback": status}
 
 
+def asset_identity_paths(changes):
+    """Project files stay in the disk baseline. Only Unity asset paths have identities."""
+    return sorted({name.removesuffix(".meta") for name in changes
+                   if name.startswith("Assets/") or (name.startswith("Packages/") and name.count("/") > 1)})
+
+
 def import_asset_paths(checkpoint, payload):
     prepared = ensure_dict(checkpoint.get("unityPrepare"))
     if not (prepared.get("assetIdentityReadbackRequired") or prepared.get("codeBearingPaths")):
@@ -91,8 +97,7 @@ def import_asset_paths(checkpoint, payload):
     if (checkpoint.get("restoreMode") != "operation" or not payload.get("restored")
             or payload.get("conflicts") or payload.get("afterStateSkippedFiles")):
         return []
-    return sorted({name.removesuffix(".meta") for name in ensure_dict(checkpoint.get("fileChanges"))
-                   if name.startswith(("Assets/", "Packages/"))})
+    return asset_identity_paths(ensure_dict(checkpoint.get("fileChanges")))
 
 
 def archive_baseline(checkpoint, payload):
@@ -116,9 +121,7 @@ def archive_baseline(checkpoint, payload):
         changes.update({name: {"before": None} for name in checkpoint.get("archiveAbsentFiles", ())})
         return changes
     if checkpoint.get("restoreMode") == "operation":
-        changes = ensure_dict(checkpoint.get("fileChanges"))
-        if all(name.startswith("Assets/") for name in changes):
-            return changes
+        return ensure_dict(checkpoint.get("fileChanges"))
     return {}
 
 
