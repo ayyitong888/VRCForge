@@ -11,6 +11,7 @@ from agent_progress_evidence import completion_checks, investigation_refs, match
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_list
 from backend.tasks import todo_gates, todo_milestones
+from backend.tasks.todo_progress_schema import TODO_LINKS
 from backend.tools.contracts import AgentGatewayError
 from credential_redaction import redact_credential_text
 
@@ -164,24 +165,65 @@ def scoped_completion_receipts(receipts, items):
     return routed
 
 
-def bind_acceptance(values, turn):
+def bind_reopened_owner(entry, previous, turn):
+    """An explicit repair belongs to the new assignment, not to an unrelated progress inquiry."""
+    if (turn and turn.task_id and previous.get("status") in {"completed", "cancelled"}
+            and entry["status"] in todo_gates.UNCHECKED_TODO_STATUSES):
+        entry["ownerTaskId"] = turn.task_id
+
+
+def bind_links(entry, values, targets):
+    """Resolve names once. A replacement with the same display ID is not the same work."""
+    if "todoLinks" not in values:
+        return
+    links = values["todoLinks"]
+    allowed = TODO_LINKS["items"]["properties"]["relation"]["enum"]
+    if not isinstance(links, list):
+        raise AgentGatewayError("todoLinks must be an array.", status_code=400)
+    entry["todoLinks"] = []
+    for link in links:
+        target = link.get("progressId") if isinstance(link, dict) else None
+        row = targets.get(target) if isinstance(target, str) else None
+        if (not row or row.get("status") == "deleted" or target == entry["progressId"]
+                or link.get("relation") not in allowed):
+            raise AgentGatewayError("Link to a different TODO in this scope using a valid relation.", status_code=400)
+        entry["todoLinks"].append({"relation": link["relation"], "progressId": target, "instanceId": row.get("instanceId")})
+
+
+def bind_acceptance(entry, values, turn, questions):
+    """Keep the human source separate from the model's interpretation and from receipt evidence."""
+    if "acceptanceQuote" not in values:
+        if "acceptanceScope" in values or "acceptanceInputId" in values:
+            raise AgentGatewayError("Include the original acceptanceQuote with its attribution.", status_code=400)
+        return
+    quote = values["acceptanceQuote"]
+    if quote is None:
+        entry["userAcceptance"] = None
+        return
     if "completionChecks" in values or values.get("scopeChanges"):
         raise AgentGatewayError("Record acceptance separately from changes to the checks.", status_code=400)
-    latest = turn.user_inputs[-1:] if turn else ()
-    source = _quote_source(values["acceptanceQuote"], latest)
-    if values["acceptanceQuote"].strip() != latest[0][1].strip():
+    inputs = turn.user_inputs if turn else ()
+    source_id = values.get("acceptanceInputId") or (inputs[-1][0] if inputs else "")
+    if not isinstance(source_id, str) or not turn:
+        raise AgentGatewayError("Quote an authenticated user input verbatim.", status_code=400)
+    question = questions.get(source_id) or {}
+    text = next((value for key, value in reversed(inputs) if key == source_id), None)
+    answered = question.get("status") == "answered" and question.get("questionId") == source_id
+    if answered:
+        text = question.get("answer")
+    if not isinstance(text, str) or quote not in (text, "user: " + text):
         raise AgentGatewayError("Quote the full acceptance message verbatim, including its target and qualifications.", status_code=400)
-    return source
-
-
-def apply_acceptance(entry, previous, source):
-    """A verbatim preference is neither a receipt nor a withdrawal of an open review."""
-    if previous.get("pendingVisualReviewIds"):
-        return
+    source = _quote_source(text, [(source_id, text)])
+    if answered:
+        source.update(questionId=source_id, question=redact_credential_text(str(question.get("question") or "")))
+    if scope := values.get("acceptanceScope"):
+        if not isinstance(scope, str) or len(scope) > 300:
+            raise AgentGatewayError("Describe the scope of the choice in at most 300 characters.", status_code=400)
+        source["scope"] = redact_credential_text(scope)
     entry["userAcceptance"] = source
-    if todo_gates.open_completion_checks(entry.get("completionChecks", ()), entry.get("completionEvidence", {})):
-        if entry["status"] == "completed":
-            entry["status"] = "in_progress"
+    if entry["status"] == "completed" and todo_gates.open_completion_checks(
+            entry.get("completionChecks", ()), entry.get("completionEvidence", {})):
+        entry["status"] = "in_progress"
 
 
 def bind_checks(entry, values, previous, turn, graph):
@@ -221,7 +263,10 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
                       and previous.get("status") not in {"completed", "cancelled", "deleted"})
     if "deferSceneSave" in values or previous.get("deferSceneSave"):
         entry["deferSceneSave"] = defer_save
-    pending_reviews = ensure_list(entry.get("pendingVisualReviewIds", previous.get("pendingVisualReviewIds")))
+    pending_reviews = ensure_list(previous.get("pendingVisualReviewIds"))
+    if pending_reviews and entry["status"] == "completed":
+        # The question journal still owns these issues. A TODO decision does not resolve a review.
+        entry["pendingVisualReviewIds"] = []
     checks = entry.get("completionChecks")
     entry["milestones"] = todo_milestones.merge(
         previous.get("milestones"), facts.receipt_facts,
@@ -253,13 +298,11 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             return {"progressId": entry["progressId"],
                     "reason": "Unresolved subtasks: " + ", ".join(check["subtaskId"] for check in remaining)}
         if (checks and not pending_reviews and entry["status"] not in {"cancelled", "deleted"}
+                and set(evidence.values()) - set(old_evidence.values())
+                and not any(receipt.get("visualAcceptance") for receipt in receipts)
                 and all(evidence.get(str(index)) for index in range(len(checks)))):
             entry["status"] = "completed"
             return None
-    if pending_reviews and entry["status"] == "completed":
-        entry["status"] = "in_progress"
-        return {"progressId": entry["progressId"], "questionId": pending_reviews[-1],
-                "reason": "The user's visual feedback is still open. Obtain a fresh, linked visual acceptance."}
     return None
 
 

@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import {
-  buildTimelinePresentation,
-  isFinalAssistantTimelineEvent,
-  isFinalAssistantPresentationEntry,
-  materializeRuntimeTimeline,
-  projectRuntimeResponseForDisplay,
-} from "../src/lib/chat-timeline-presentation.ts";
-import { applyAgentRuntimeDeltaToStreamingItem, finalizeCancelledStreamingTurn, normalizeAgentRuntimeTimelineEvent } from "../src/lib/chat-streaming.ts";
-import { agentReplyPreviewText, copyableAgentDialogueText } from "../src/lib/conversation-utils.ts";
+import { deliveryPage, loadChatModules } from "./fixtures/chat-delivery.mjs";
+
+const {
+  buildTimelinePresentation, isFinalAssistantTimelineEvent, isFinalAssistantPresentationEntry,
+  materializeRuntimeTimeline, projectRuntimeResponseForDisplay, applyAgentRuntimeDeltaBatch,
+  applyAgentRuntimeDeltaToStreamingItem, finalizeCancelledStreamingTurn, normalizeAgentRuntimeTimelineEvent,
+  agentReplyPreviewText, copyableAgentDialogueText, filterPersistableChats, normalizeStoredChatSnapshot,
+  responseFromRuntimeTurnEvent,
+} = await loadChatModules(`
+  export * from "./src/lib/chat-timeline-presentation";
+  export * from "./src/lib/chat-streaming";
+  export * from "./src/lib/conversation-utils";
+  export { filterPersistableChats } from "./src/lib/chat-thread";
+  export { normalizeStoredChatSnapshot } from "./src/features/chat/history/stored-chat";
+  export { responseFromRuntimeTurnEvent } from "./src/hooks/use-runtime-turn-continuation";
+`);
 
 const commentary = {
   id: "assistant-commentary-1",
@@ -106,10 +111,6 @@ const projectedFinalOnlyInPlan = projectRuntimeResponseForDisplay({ ...response,
 assert.equal(projectedFinalOnlyInPlan.plan.reply, response.plan.reply);
 assert.equal(materializeRuntimeTimeline(projectedFinalOnlyInPlan).at(-1).payload.summary, finalAnswer.payload.summary);
 assert.equal(copyableAgentDialogueText(projectedFinalOnlyInPlan), finalAnswer.payload.summary);
-const timelineSource = await readFile(resolve(import.meta.dirname, "../src/components/chat/conversation-timeline.tsx"), "utf8");
-assert.match(timelineSource, /native_final_answer_missing/, "missing-final reason is handled explicitly");
-assert.match(timelineSource, /data-vrcforge-missing-final-answer/, "missing-final status has a stable DOM marker");
-
 const materialized = materializeRuntimeTimeline(response);
 assert.equal(materialized[0].payload.phase, "commentary");
 assert.equal(materialized[0].payload.messageId, "public-message-1");
@@ -125,20 +126,15 @@ assert.equal(materializeRuntimeTimeline(longResponse)[0].payload.summary, longMo
   "the exact public model text wins over the shorter timeline copy");
 assert.equal(copyableAgentDialogueText(longResponse), longModelReply);
 
-const chatStorageSource = await readFile(resolve(import.meta.dirname, "../src/lib/chat-thread.ts"), "utf8");
-assert.match(chatStorageSource, /items: referencedItems/, "chat persistence keeps durable response items in its storage projection");
-const continuationSource = await readFile(resolve(import.meta.dirname, "../src/hooks/use-runtime-turn-continuation.ts"), "utf8");
-assert.match(continuationSource, /publicMessages/, "continuation response retains the public message contract");
-assert.match(continuationSource, /reason: event\.plan\?\.reason/, "continuation response retains the missing-final reason");
-const persisted = JSON.parse(JSON.stringify([{
-  id: "chat-phase",
-  sessionId: "session-phase",
-  title: "phase fixture",
+const continued = responseFromRuntimeTurnEvent(commentaryOnlyResponse);
+assert.equal(continued.plan.reason, "native_final_answer_missing");
+assert.deepEqual(continued.plan.publicMessages, commentaryOnlyResponse.plan.publicMessages);
+const persisted = normalizeStoredChatSnapshot(JSON.parse(JSON.stringify(filterPersistableChats([{
+  id: "chat-phase", sessionId: "session-phase", title: "phase fixture",
   items: [{ id: "item-phase", type: "agent", response }],
-}]))[0];
-assert.equal(persisted.items[0].response.timeline[0].payload.phase, "commentary", "chat storage retains assistant phase");
-assert.equal(persisted.items[0].response.timeline[0].payload.messageId, "public-message-1", "chat storage retains public message identity");
-console.log("chat public message phase contract: ok");
+}])))).chats[0];
+assert.equal(persisted.items[0].timeline[0].payload.phase, "commentary");
+assert.equal(persisted.items[0].timeline[0].payload.messageId, "public-message-1");
 
 const accepted = { ...finalAnswer, id: "accepted-control", sequence: 3,
   timestamp: "2026-10-14T01:00:03.000Z", payload: { summary: "Accepted final.", status: "done" } };
@@ -158,7 +154,6 @@ assert.equal(cancelledProjection.timeline[0].payload.summary, "same public text"
 assert.equal(cancelledProjection.timeline.length, 2, "display never mutates saved timeline entries");
 assert.doesNotMatch(copyableAgentDialogueText(cancelledProjection), /Request cancelled/);
 assert.equal(cancelledProjection.terminalNotice.text, "Failure notice.");
-assert.match(timelineSource, /\.find\(isFinalAssistantPresentationEntry\)/, "folding uses the shared final predicate");
 
 const runtimeOnly = { ...cancelled, id: "host-final", sequence: 90, payload: {
   status: "done", phase: "final_answer", summary: "This supervisor summary is private.", authorRole: "runtime", messageId: "host-id",
@@ -204,8 +199,9 @@ const privateDelta = { type: "agentRuntimeDelta", clientTurnId: "turn", authorRo
     payload: { ...runtimeOnly.payload, authorRole: undefined } } };
 const withPrivateDelta = applyAgentRuntimeDeltaToStreamingItem(streaming, privateDelta);
 assert.equal(withPrivateDelta.text, streaming.text);
-const sparseHostDelta = applyAgentRuntimeDeltaToStreamingItem(withPrivateDelta, { ...privateDelta, textDelta: "A sparse host update", authorRole: undefined,
-  timelineEvent: { ...privateDelta.timelineEvent, payload: { status: "done" } } });
+const sparse = { ...privateDelta, textDelta: "A sparse host update", authorRole: undefined,
+  timelineEvent: { ...privateDelta.timelineEvent, payload: { status: "done" } } };
+const sparseHostDelta = applyAgentRuntimeDeltaToStreamingItem(withPrivateDelta, sparse);
 assert.equal(sparseHostDelta.text, streaming.text);
 assert.equal(sparseHostDelta.timeline.find(event => event.id === runtimeOnly.id).payload.authorRole, "runtime");
 assert.equal(sparseHostDelta.timeline.find(event => event.id === runtimeOnly.id).payload.summary, undefined);
@@ -218,3 +214,92 @@ const jsonReplyStream = applyAgentRuntimeDeltaToStreamingItem({ ...streaming, te
 });
 const stoppedJsonReply = finalizeCancelledStreamingTurn(jsonReplyStream, { elapsedSeconds: 1, cancelledText: "Cancellation status" });
 assert.equal(copyableAgentDialogueText(stoppedJsonReply.response), "Partial model words");
+
+const batch = [privateDelta, sparse, {
+  ...sparse, textDelta: " from model", timelineEvent: { ...sparse.timelineEvent, id: "different", sequence: 91 },
+}].map(delta => ({delta, nowIso: runtimeOnly.timestamp}));
+assert.equal(applyAgentRuntimeDeltaBatch(streaming, batch).text, "Model words from model",
+  "a host update never consumes a separate model fragment in the same frame");
+assert.equal(withPrivateDelta.timeline[0].payload.summary, runtimeOnly.payload.summary,
+  "later patches do not mutate a published snapshot");
+
+await deliveryPage(`
+  import { initializeI18n } from "./src/i18n";
+  import { ConversationCard } from "./src/components/chat/conversation-card";
+  import { publishRuntimeTurnDelta, materializeLiveTurns } from "./src/lib/live-chat-turn";
+  import { finalizeCancelledStreamingTurn, finalizeInterruptedStreamingTurn } from "./src/lib/chat-streaming";
+  import { conversationItemText, buildChatHistory } from "./src/lib/conversation-utils";
+  import { filterPersistableChats } from "./src/lib/chat-thread";
+  import { normalizeStoredChatSnapshot } from "./src/features/chat/history/stored-chat";
+  await initializeI18n();
+  const stream = ${JSON.stringify(streaming)};
+  const chat = { id:"chat", title:"Saved", sessionId:"session", items:[stream] };
+  const copy = async item => { window.copied = conversationItemText(item); return true; };
+  const show = item => render(<ConversationCard key={item.id} item={item} onCopyItem={copy}/>);
+  show(stream);
+  window.update = deltas => {
+    for (const delta of deltas) publishRuntimeTurnDelta(stream, delta);
+    return materializeLiveTurns(chat).items[0];
+  };
+  window.stop = (snapshot, interrupted) => {
+    const finalize = interrupted ? finalizeInterruptedStreamingTurn : finalizeCancelledStreamingTurn;
+    const item = finalize(snapshot, {elapsedSeconds:3, sessionId:chat.sessionId, cancelledText:"Cancellation status"});
+    const archived = filterPersistableChats([{...chat,items:[item]}]);
+    const restored = normalizeStoredChatSnapshot(JSON.parse(JSON.stringify(archived))).chats[0]?.items || [];
+    show(interrupted ? restored[0] : item);
+    return restored.length;
+  };
+  window.reply = (response, timeline) => {
+    const item = { id:"response", type:"agent", response, timeline };
+    show(item);
+    return buildChatHistory([item], key => key);
+  };
+`, async page => {
+  const snapshot = await page.evaluate(deltas => window.update(deltas), [privateDelta, sparse]);
+  assert.equal(await page.locator("[data-chat-live-reply]").innerText(), streaming.text);
+  for (const interrupted of [false, true]) {
+    const count = await page.evaluate(args => window.stop(...args), [snapshot, interrupted]);
+    assert.equal(count, interrupted ? 1 : 0, "only an unconfirmed interruption remains after recovery");
+    assert.doesNotMatch(await page.locator("body").innerText(), /sparse host|supervisor summary/);
+    await page.locator("[data-chat-message-actions] button").first().click();
+    assert.equal(await page.evaluate(() => window.copied), streaming.text);
+    await page.evaluate(() => { window.copied = undefined; });
+  }
+  const missing = { ...commentaryOnlyResponse, plan: { ...continued.plan, plannerFailure: undefined } };
+  await page.evaluate(r => window.reply(r), missing);
+  assert.equal(await page.locator("[data-vrcforge-missing-final-answer]").count(), 1);
+  assert.equal(await page.locator("[data-vrcforge-final-reply]").count(), 0);
+  const unpublished = { ...response, timeline: [], plan: {
+    nextStep:"paused", reply:"Draft never sent", summary:"Host explanation", publicMessages:[],
+    businessStatus:{code:"native_incomplete_reply_limit",message:"Rejected proposal"},
+  } };
+  const hidden = await page.evaluate(r => window.reply(r), unpublished);
+  assert.deepEqual(hidden, []);
+  assert.doesNotMatch(await page.locator("body").innerText(), /Draft never sent|Rejected proposal|Host explanation/);
+  assert.equal(await page.locator("[data-chat-message-actions] button").count(), 0);
+  const notices = ["Invoked. Result unverified.\n- Tools/Example", "One action remains unconfirmed."];
+  const noticeResponse = {
+    ...response, plan: { nextStep: "done", reply: finalAnswer.payload.summary,
+      publicMessages: response.plan.publicMessages.slice(1) },
+    timeline: [finalAnswer, runtimeOnly, ...notices.map((summary, index) => ({
+      ...runtimeOnly, id: "event-" + index, sequence: 91 + index, payload: { authorRole: "runtime", status: "notice", summary },
+    }))],
+  };
+  const saved = filterPersistableChats([{ id: "chat", title: "Saved", sessionId: response.sessionId,
+    items: [{ type: "agent", id: "response", response: noticeResponse }] }]);
+  const reloaded = normalizeStoredChatSnapshot(JSON.parse(JSON.stringify(saved))).chats[0].items[0];
+  for (const received of [{ response: responseFromRuntimeTurnEvent(noticeResponse) }, reloaded]) {
+    const history = await page.evaluate(item => window.reply(item.response, item.timeline), received);
+    assert.deepEqual(history.map(item => item.text), [finalAnswer.payload.summary]);
+    assert.deepEqual(await page.locator("[data-vrcforge-final-reply]").allInnerTexts(), [finalAnswer.payload.summary]);
+    assert.deepEqual(await page.locator("[data-vrcforge-terminal-status] p").allTextContents(), notices);
+    assert.doesNotMatch(await page.locator("body").innerText(), /supervisor summary/);
+    await page.evaluate(() => { window.copied = undefined; });
+    await page.locator("[data-chat-message-actions] button").first().click();
+    assert.equal(await page.evaluate(() => window.copied), finalAnswer.payload.summary);
+  }
+  const published = await page.evaluate(r => window.reply(r), response);
+  assert.equal(await page.locator("[data-vrcforge-final-reply]").innerText(), finalAnswer.payload.summary);
+  assert.equal(published.at(-1).text, finalAnswer.payload.summary);
+});
+console.log("chat public message phase contract: ok");

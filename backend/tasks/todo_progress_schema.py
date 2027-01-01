@@ -42,3 +42,32 @@ SCOPE_CHANGES = {
         },
     },
 }
+
+TODO_LINKS = {
+    "type": "array", "uniqueItems": True,
+    "description": "Relationships from this item to other TODOs in this list. Use belongs_to for a child, depends_on for "
+                   "a prerequisite and related_to for context. No status changes propagate. Omit to retain, [] to clear.",
+    "items": {
+        "type": "object", "required": ["progressId", "relation"], "additionalProperties": False,
+        "properties": {
+            "progressId": {"type": "string", "minLength": 1},
+            "relation": {"type": "string", "enum": ["belongs_to", "depends_on", "related_to"]},
+        },
+    },
+}
+
+USER_DECISION = {
+    "acceptanceQuote": {
+        "type": ["string", "null"], "minLength": 1, "maxLength": 606,
+        "description": "Full verbatim user answer, optionally prefixed by 'user: '. Null removes this item's attribution "
+                       "without changing the conversation. A quote never completes a TODO or verifies technical checks.",
+    },
+    "acceptanceInputId": {
+        "type": "string", "minLength": 1,
+        "description": "Source input or answered question ID for this quote. Defaults to the latest user input.",
+    },
+    "acceptanceScope": {
+        "type": "string", "minLength": 1, "maxLength": 300,
+        "description": "Your interpretation of exactly what the quoted choice or acceptance covers.",
+    },
+}

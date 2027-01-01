@@ -202,6 +202,10 @@ export function buildAgentTimelineRows({
   ] : rows;
   const finishStatusRows = (rows: ReactNode[]): ReactNode[] => [
     ...finishTurnState(rows),
+    ...durableTimeline.flatMap(event =>
+      isRuntimeAssistantEvent(event) && event.payload.status === "notice" && event.payload.summary
+        ? [<Fragment key={event.id}>{renderRuntimeTerminalStatus({ code: event.payload.status, text: event.payload.summary }, t)}</Fragment>]
+        : []),
     ...(response.businessNotice ? [renderRuntimeTerminalStatus(response.businessNotice, t)] : []),
     ...(response.terminalNotice ? [renderRuntimeTerminalStatus(response.terminalNotice, t)] : []),
     ...(truncation ? [

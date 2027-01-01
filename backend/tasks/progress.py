@@ -228,12 +228,16 @@ class AgentProgressDomain:
             {**existing.get(row["progressId"], {}), **row, "status": existing.get(row["progressId"], {}).get("status")}
             for row in normalized_items
         ]) if turn and turn.completion_receipts else {}
+        targets = {row["progressId"]: row for row in normalized_items}
         for entry in normalized_items:
             key = entry["progressId"]
+            todo_progress_state.bind_links(entry, inputs[key], targets)
+            todo_progress_state.bind_acceptance(entry, inputs[key], turn, evidence.questions)
             if pending := todo_progress_state.bind_completion(
                 entry, inputs[key], existing.get(key, {}), evidence, routed.get(key, ()),
             ):
                 completion_pending.append(pending)
+            todo_progress_state.bind_reopened_owner(entry, existing.get(key, {}), turn)
             todo_gates.require_no_open_terminal(entry)
         todo_progress_state.validate_requirements(requested_requirements, session_id, evidence.graph)
         changes = todo_progress_state.require_retained_completion_checks(existing.values(), normalized_items, params, turn)
@@ -328,8 +332,8 @@ class AgentProgressDomain:
         todo_gates.retain_progress_state(event, existing)
         self._bind_todo_investigation(event, params, evidence, existing)
         turn = self._completion_turn(event["sessionId"], event["projectRoot"])
-        acceptance = todo_progress_state.bind_acceptance(params, turn) if "acceptanceQuote" in params else None
-        pending = self._bind_completion(event, params, existing, evidence, turn, acceptance)
+        pending = self._bind_completion(event, params, existing, evidence, turn)
+        todo_progress_state.bind_reopened_owner(event, existing, turn)
         requested_requirements = todo_progress_state.bind_requirements(event, params, existing)
         if requested_requirements:
             todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
@@ -343,13 +347,15 @@ class AgentProgressDomain:
                 **({"completionPending": [pending]} if pending else {}),
                 **todo_progress_state.removed_completion_checks(before, [progress], changes)}
 
-    def _bind_completion(self, entry, values, previous, evidence, turn, acceptance=None):
+    def _bind_completion(self, entry, values, previous, evidence, turn):
         todo_progress_state.bind_checks(entry, values, previous, turn, evidence.graph)
-        if acceptance:
-            todo_progress_state.apply_acceptance(entry, previous, acceptance)
+        todo_progress_state.bind_acceptance(entry, values, turn, evidence.questions)
         receipts = ()
-        if turn and turn.completion_receipts and "completionChecks" in values:
+        match_checks = turn and turn.completion_receipts and "completionChecks" in values
+        if match_checks or "todoLinks" in values:
             items = {row["progressId"]: row for row in self.scoped_todos(entry["sessionId"], entry["projectRoot"])}
+            todo_progress_state.bind_links(entry, values, items)
+        if match_checks:
             key = entry["progressId"]
             items[key] = {**previous, **entry, "status": previous.get("status")}
             receipts = todo_progress_state.scoped_completion_receipts(turn.completion_receipts, items.values())[key]
@@ -580,6 +586,11 @@ class AgentProgressDomain:
         for key, item in progress.items():
             if mark_unlisted and key in deleted:
                 item["_unlisted"] = True
+            if links := item.get("todoLinks"):
+                scope = key.rpartition("\0")[0]
+                item["todoLinks"] = [link for link in links
+                    if (target := scope + "\0" + link["progressId"]) not in deleted
+                    and target in progress and progress[target].get("instanceId") == link["instanceId"]]
             todo_gates.discard_retired_checks(item)
             todo_pointer.discard_legacy_wardrobe_pointer(item)
             if item.get("investigation") is None:
@@ -675,7 +686,8 @@ class AgentProgressDomain:
                 "createdAt": previous.get("createdAt") or event.get("createdAt"),
                 "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
             }
-            if (event.get("userAcceptance") and event["userAcceptance"] != previous.get("userAcceptance")
+            if ("pendingVisualReviewIds" not in event and event.get("userAcceptance")
+                    and event["userAcceptance"] != previous.get("userAcceptance")
                     and previous.get("pendingVisualReviewIds")):
                 # Older quote events could erase a failure without a linked verdict.
                 progress[item_key]["pendingVisualReviewIds"] = previous["pendingVisualReviewIds"]

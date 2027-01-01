@@ -14,7 +14,7 @@ from backend.unity.transaction_contract import PREVIEW as TRANSACTION_TOOL, SCHE
 from backend.unity.udon_contract import PREVIEWS as UDON_PREVIEWS, SCHEMAS as UDON_SCHEMAS
 from backend.external.catalog import CONTEXT_PROPERTY
 from backend.unity.scene_schemas import _SCENE_SCOPE_PATH_PROPERTY, SCENE_READ_SCHEMAS
-from backend.tasks.todo_progress_schema import COMPLETION_CHECKS, SCOPE_CHANGES
+from backend.tasks.todo_progress_schema import COMPLETION_CHECKS, SCOPE_CHANGES, TODO_LINKS, USER_DECISION
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA
 from pdf_document_reader import PDF_READ_PROPERTIES
 from unity_asset_move import MOVE_INPUT_SCHEMA
@@ -1291,6 +1291,8 @@ _PROGRESS_ITEM_PROPERTIES = {
         "description": "Exact userRequirement node IDs from this conversation's current handoff graph that this concrete TODO implements. Omit to keep this item's existing links; use [] to clear them.",
     },
     "completionChecks": COMPLETION_CHECKS,
+    "todoLinks": TODO_LINKS,
+    **USER_DECISION,
 }
 _PROGRESS_ITEM_SCHEMA = {
     "type": "object", "additionalProperties": True, "properties": _PROGRESS_ITEM_PROPERTIES,
@@ -1315,8 +1317,6 @@ PROGRESS_MUTATION_SCHEMAS = {
         "type": "object", "additionalProperties": True,
         "properties": {
             **{name: schema for name, schema in _PROGRESS_ITEM_PROPERTIES.items() if name not in {"step", "content"}},
-            "acceptanceQuote": {"type": "string", "minLength": 1, "maxLength": 600,
-                                "description": "Quote the full latest preference or acceptance verbatim. This only records the choice. Include status in the same update when the item is complete. A quote cannot verify checks or close a failed review."},
             "scopeChanges": SCOPE_CHANGES,
         },
         "anyOf": [{"required": ["progressId"]}, {"required": ["id"]}],

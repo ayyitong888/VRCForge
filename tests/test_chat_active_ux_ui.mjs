@@ -1,78 +1,17 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { build } from "esbuild";
-const bundle = await build({
-  stdin: {
-    contents: 'export * from "./src/lib/chat-streaming"; export { mergeRuntimeTimelines } from "./src/lib/chat-timeline-presentation";',
-    resolveDir: resolve(import.meta.dirname, ".."),
-  },
-  bundle: true, format: "esm", platform: "node", write: false,
-});
-const { visibleParts, normalizeAgentRuntimePhase, normalizeAgentRuntimeTimelineEvent, applyAgentRuntimeDeltaToStreamingItem, mergeRuntimeTimelines } =
-  await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+import { deliveryPage, loadChatModules, runController, startRun } from "./fixtures/chat-delivery.mjs";
 import { RuntimeQueueArbitrator, takeNextRunnableQueuedTurn } from "../src/lib/runtime-queue-arbitration.ts";
 
-const root = resolve(import.meta.dirname, "..");
-const read = (path) => readFile(resolve(root, path), "utf8");
-const [app, workspace, card, composer, projection, streaming, runController, capture, timeline, chatThread, timelinePresentation, queue, delivery] = await Promise.all([
-  read("src/App.tsx"),
-  read("src/components/chat/chat-history.tsx"),
-  read("src/components/chat/conversation-card.tsx"),
-  read("src/components/chat/composer.tsx"),
-  read("src/lib/conversation-utils.ts"),
-  read("src/lib/chat-streaming.ts"),
-  read("src/features/chat/turns/use-chat-run-controller.ts"),
-  read("src/lib/path-to-skill-context.ts"),
-  read("src/components/chat/conversation-timeline.tsx"),
-  read("src/lib/chat-thread.ts"),
-  read("src/lib/chat-timeline-presentation.ts"),
-  read("src/components/chat/pending-queue.tsx"),
-  read("src/components/chat/chat-input-dock.tsx"),
-]);
+const { visibleParts, normalizeAgentRuntimePhase, normalizeAgentRuntimeTimelineEvent, applyAgentRuntimeDeltaToStreamingItem, mergeRuntimeTimelines } =
+  await loadChatModules(`
+    export * from "./src/lib/chat-streaming";
+    export { mergeRuntimeTimelines } from "./src/lib/chat-timeline-presentation";
+  `);
 
-const receipt = await read("src/features/chat/turns/turn-receipt.ts");
-const request = await read("src/features/chat/turns/prepare-turn-request.ts");
-const userBranch = card.slice(card.indexOf('if (item.type === "user")'), card.indexOf('if (item.type === "question_answer")'));
-const streamingBranch = card.slice(card.indexOf("const streamingRows = isStreaming"), card.indexOf("{[...unplacedQuestions].map", card.indexOf("const streamingRows = isStreaming")));
-const streamingStatus = card.slice(card.indexOf("function StreamingPhaseStatus"), card.indexOf("function currentStreamingOperation"));
-
-assert.match(userBranch, /onCopy=\{onCopyItem \? \(\) => onCopyItem\(\{ \.\.\.item, text \}\) : undefined\}/, "every durable user message must expose copy");
-assert.match(projection, /if \(item\.type === "user" \|\| \(item\.type === "system_trigger"[\s\S]*return item\.text/);
-assert.match(userBranch, /relative flex min-w-0 max-w-\[78%\] flex-col gap-1\.5", humanUser \? "items-end"/);
-
-assert.match(composer, /queueAllowed/);
-assert.match(composer, /data-composer-primary-action=\{primaryAction\}/);
-assert.match(composer, /data-composer-queue=\{primaryAction === "queue"/);
-assert.match(composer, /primaryAction === "stop" \? onStop : undefined/);
-assert.match(composer, /primaryAction === "stop" \? "button" : "submit"/);
-assert.match(composer, /primaryAction === "stop" \? stopDisabled : !canSubmit/);
-assert.match(composer, /ArrowUp/);
-assert.match(composer, /fill-current/);
-assert.doesNotMatch(streamingStatus, /Loader2|animate-spin/, "the duplicate streaming spinner is removed while the real phase label remains");
-assert.match(delivery, /queueAllowed: \(Boolean\(foreground\) \|\| pendingParentWork\) && !foreground\?\.stopRequested/, "foreground and question-continuation runs allow durable Enter queues; compaction alone and stopping runs do not");
-
-assert.match(streaming, /export type AgentRuntimePhase/);
-assert.match(streaming, /normalizeAgentRuntimePhase/);
-assert.match(runController, /normalizeAgentRuntimePhase\(delta\.phase\)/);
-assert.match(runController, /normalizeAgentRuntimeTimelineEvent\(delta\.timelineEvent\)/);
-assert.match(runController, /admitted && !lane\.stopping && !lane\.sending && nextQueueTurn\(visibleOwnerChatId\) === durableTurn/, "queue fallback must self-drain if run ends after settlement but before enqueue");
 const live = applyAgentRuntimeDeltaToStreamingItem({ type: "streaming", text: "", clientTurnId: "t" }, { textDelta: "reply" });
 assert.equal(live.phase, "receiving_response");
-assert.doesNotMatch(runController, /delta\.label/);
-assert.match(streamingBranch, /StreamingPhaseStatus/);
-assert.match(card, /function StreamingPhaseStatus/);
-assert.match(card, /Loader2/);
-assert.match(card, /streamingPhaseLabel/);
-assert.match(streamingBranch, /data-vrcforge-live-runtime-timeline/);
-assert.match(
-  streamingBranch,
-  /buildDurableTimelineRows\(item\.timeline(?:,[\s\S]*?)?\)/,
-  "safe tool events must appear while the turn is still running",
-);
 assert.equal(applyAgentRuntimeDeltaToStreamingItem(live, { phase: "waiting_for_model" }).text, "",
   "a new model pass clears the previous reply");
-assert.ok(streamingBranch.includes("<LiveReply ") && streamingBranch.indexOf("StreamingPhaseStatus") > streamingBranch.indexOf("<LiveReply "), "phase status must render after the optional text block, independently of whether text exists");
 for (const regime of ["raw", "summary", "opaque"]) {
   const part = { itemId: "r1", regime, delta: "visible fragment", signature: "private" };
   const stream = applyAgentRuntimeDeltaToStreamingItem(live, { reasoningDelta: part });
@@ -125,27 +64,9 @@ const afterStop = arb.reserve("after-stop", 0);
 assert.ok(afterStop, "stop must release every pending reservation");
 arb.stop();
 assert.equal(await afterStop.decision, "drop");
-assert.match(runController, /const dispatch = lane\.dispatchTail[\s\S]*lane\.dispatchTail = dispatch\.then/, "queue API mutations must be serialized in submit order");
-assert.match(runController, /void submitTurn\(durableTurn\)/, "a race-started follow-up must retain the normal FIFO drain loop");
-assert.match(runController, /item\.queueStatus === "steering"[\s\S]*queueStatus: "delivery_unverified"/, "a crash-interrupted steer must become explicit and must not replay");
-assert.match(runController, /!manual && \(head\.queueStatus === "paused" \|\| head\.queueStatus === "delivery_unverified"\)/, "ambiguous delivery must remain visible without automatic duplicate execution");
-assert.match(runController, /result\.status === "acked"[\s\S]*"delivery_unverified"/, "an ack tombstone without a committed chat response must not be executed again");
 await import("./test_chat_steer_terminal_delivery.mjs");
-assert.match(chatThread, /mergeRuntimeTimelines/);
-assert.match(timelinePresentation, /timestampValue\(left\.timestamp\) - timestampValue\(right\.timestamp\)/, "live phases and durable Runtime events must merge by their authoritative timestamps");
 const events = ["02", "01"].map(id => ({ id, sequence: 7, timestamp: "2026-01-01T00:00:" + id + "Z", kind: "phase", payload: {} }));
 assert.deepEqual(mergeRuntimeTimelines(events).map(event => [event.id, event.sequence]), [["01", 0], ["02", 1]]);
-assert.match(receipt, /mergeRuntimeTimelines\(streamedTimeline, durableTimeline\)/);
-assert.match(runController, /requestAgentRunCancel\(owner\.endpoint, \{\s*sessionId,\s*clientTurnId,/, "Stop must target the exact active session and client turn");
-assert.match(request, /item\.type !== "user" && item\.type !== "system_trigger"\) \|\| item\.clientTurnId !== turn\.id/, "the pre-persisted queued user input must not be duplicated in provider history");
-assert.match(runController, /resumeQueuedTurns/);
-assert.match(runController, /cancelQueuedTurns/);
-assert.doesNotMatch(runController, /MAX_QUEUED_TURNS|queue_full/);
-assert.match(queue, /data-chat-resume-followups/);
-assert.match(queue, /data-chat-cancel-followups/);
-for (const forbidden of ["ReasoningTracePanel", "thinkingTraceLabel", "thinking.provider", "hiddenSummary", "opaqueRetained"]) {
-  assert.doesNotMatch(timeline, new RegExp(forbidden.replace(/[.]/g, "\\.")), `timeline must not expose ${forbidden}`);
-}
 for (const phase of ["preparing", "waiting_for_model", "receiving_response", "running_tool", "waiting_for_approval", "verifying"]) {
   assert.equal(normalizeAgentRuntimePhase(phase), phase);
 }
@@ -158,12 +79,118 @@ assert.deepEqual(
 );
 assert.equal(normalizeAgentRuntimeTimelineEvent({ kind: "reasoning", payload: { summary: "hidden" } }), undefined);
 
-assert.doesNotMatch(app, /<RuntimeActivityPanel|activityPanel=\{runtimeActivityPanel\}/);
-assert.doesNotMatch(workspace, /activityPanel\??:|\{activityPanel\}/);
-assert.match(capture, /matchPathToSkillRuntimeOperation/);
-assert.match(capture, /response\.clientTurnId/);
-assert.match(workspace, /matchPathToSkillRuntimeOperation\(item\.response, runtimeRuns\)/);
-assert.match(card, /data-vrcforge-save-operation-as-skill/);
-assert.match(card, /onSaveOperationAsSkill\?\.\(saveOperationSummary\)/);
+await deliveryPage(runController + `
+  import { initializeI18n } from "./src/i18n";
+  import { ChatPresentation } from "./src/components/chat/chat-presentation";
+  import { ChatHistory } from "./src/components/chat/chat-history";
+  import { ChatInputDock, deliveryControls } from "./src/components/chat/chat-input-dock";
+  import { ConversationCard } from "./src/components/chat/conversation-card";
+  import { PendingQueue } from "./src/components/chat/pending-queue";
+  import { conversationItemText } from "./src/lib/conversation-utils";
+  await initializeI18n();
+  const ui = createRoot(document.body.appendChild(document.createElement("main")));
+  const user = { id:"user", type:"user", clientTurnId:"active", text:"Copy this" };
+  const run = { sessionId:"session", clientTurnId:"active", status:"completed",
+    steps:[{ kind:"validation", tool:"vrcforge_build_test_readiness", status:"completed" }] };
+  const agent = { id:"result", type:"agent", response:{ ...run,
+    plan:{ nextStep:"done", publicMessages:[{ id:"final", phase:"final_answer", text:"Done" }] } } };
+  const queued = ["one","two"].map(id => ({ id, text:id, attachments:[], queueStatus:"paused" }));
+  const actions = window.actions = [];
+  window.show = ({foreground, sending = true, pendingParentWork = false, input = "", runtimeRuns = [],
+    waitingForUser = false, phase = "running_tool", stopRequested = false, suppressed = false} = {}) => {
+    const stream = { id:"live", type:"streaming", clientTurnId:"live", text:"Progress", phase, stopRequested,
+      timeline:phase === "running_tool" ? [{ id:"reading", kind:"tool_call", sequence:1, timestamp:new Date().toISOString(),
+        payload:{actionId:"read", tool:"vrcforge_read_text_file", status:"started", arguments:{secret:"hidden input"} } }] : [] };
+    const controls = deliveryControls({sending, foreground, pendingParentWork, runtimeRuns,
+      activeChat:{ sessionId:"session", items:[stream] },
+      submitMessage:(event, mode) => { event?.preventDefault(); actions.push(mode || "send"); },
+      stopInteractiveActivity:() => actions.push("stop"),
+    });
+    flushSync(() => ui.render(<ChatPresentation conversation={[user,agent]} sessionHandoffSourceChatId=""
+      runtimeRuns={[run]} agentQuestions={[]} editingItemId="" onAnswerQuestion={()=>{}} onDismissQuestion={()=>{}}>
+      {({history,dock}) => <>
+        <ChatHistory view={history} hasQueue={false} sending={false} backgroundGoalDeliveries={[]}
+          backgroundGoalProviderWarnings={[]} approvalActions={{}} pendingApprovalForResponse={()=>null}
+          conversationEndRef={null} onBeginReading={()=>{}} onCopyItem={async item => { actions.push(conversationItemText(item)); return true; }}
+          onSaveOperationAsSkill={summary => actions.push(summary.steps[0].tool)} />
+        <ConversationCard item={stream} streamingStatus={{waitingForUser, suppressed}} runtimeActive />
+        <PendingQueue queued={queued} sending={false}
+          onResumeQueue={() => actions.push("resume")} onCancelQueue={() => actions.push("cancel")} />
+        <ChatInputDock view={dock} {...controls} input={input} setInput={()=>{}} scopedPendingApprovals={[]} approvalActions={{}}/>
+      </>}
+    </ChatPresentation>));
+  };
+`, async page => {
+  const show = args => page.evaluate(args => window.show(args), args);
+  const primary = page.locator("[data-composer-primary-action]");
+  await show({ foreground: {}, input:"follow up" });
+  const user = page.locator('[data-conversation-item-id="user"]');
+  await user.locator("[data-chat-message-actions] button").first().click();
+  await page.locator("[data-vrcforge-save-operation-as-skill]").click();
+  const status = page.locator("[data-chat-current-activity]");
+  assert.equal(await status.count(), 1);
+  assert.equal(await status.getAttribute("data-vrcforge-streaming-phase"), "running_tool");
+  assert.ok(await page.locator("[data-vrcforge-live-runtime-timeline]").innerText());
+  assert.ok(await page.locator("[data-chat-live-reply]").evaluate(el =>
+    Boolean(el.compareDocumentPosition(document.querySelector("[data-chat-current-activity]")) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  assert.doesNotMatch(await page.locator("main").innerText(), /hidden input/);
+  assert.equal(await primary.getAttribute("type"), "submit");
+  await primary.click();
+  await show({foreground:{}, waitingForUser:true, phase:"waiting_for_model"});
+  assert.equal(await status.getAttribute("data-vrcforge-streaming-phase"), "waiting_for_user");
+  assert.equal(await status.locator("[data-chat-phase-elapsed], [data-active]").count(), 0);
+  assert.equal(await primary.getAttribute("type"), "button");
+  await primary.click();
+  await show({input:"during compaction", suppressed:true});
+  assert.equal(await status.count(), 0);
+  assert.equal(await primary.getAttribute("data-composer-primary-action"), "stop");
+  for (const state of [{foreground:{stopRequested:true}}, {pendingParentWork:true,stopRequested:true},
+    {pendingParentWork:true, runtimeRuns:[{sessionId:"session",status:"cancel_requested",waitingForStep:true}]}]) {
+    await show({...state, input:"late input"});
+    assert.equal(await primary.getAttribute("data-composer-primary-action"), "stop");
+    assert.equal(await primary.isDisabled(), true);
+  }
+  await show({sending:false, input:"ready"});
+  await primary.click();
+  await page.locator("[data-chat-resume-followups]").click();
+  await page.locator("[data-chat-cancel-followups]").click();
+  assert.deepEqual(await page.evaluate(() => window.actions),
+    ["Copy this", "vrcforge_build_test_readiness", "queue", "stop", "send", "resume", "cancel"]);
 
+  const parent = await startRun(page);
+  const cancel = page.waitForRequest("**/api/app/agent/runs/cancel");
+  await page.route("**/api/app/agent/runs/cancel", route => route.fulfill({json:{ok:true,dispatchStopped:true}}));
+  assert.equal(await page.evaluate(() => {
+    window.controller.applyRuntimeDelta({sessionId:"session", clientTurnId:"parent", turnId:"server", phase:"preparing"});
+    window.late = window.submit("late");
+    return window.controller.stopCurrentRun("owner");
+  }), true);
+  assert.deepEqual((await cancel).postDataJSON(), {sessionId:"session",clientTurnId:"parent",turnId:"server",reason:"user_stop"});
+  await page.evaluate(() => window.run);
+  await parent.abort();
+  await page.evaluate(() => window.late);
+  const late = await page.evaluate(() => window.events.filter(e => e.clientTurnId === "late").map(e => e.stage));
+  assert.ok(late.includes("dispatch_skipped_stop"));
+  assert.ok(!late.includes("rpc_started"));
+
+  await page.route("**/api/app/agent/questions?**", route => route.fulfill({json:{ok:true, questions:[]}}));
+  const admissions = [];
+  await page.route("**/api/app/agent/runs/queue", route => {
+    admissions.push(route.request().postDataJSON().clientTurnId);
+    return route.fulfill({json:{ok:true,accepted:true,mode:"followup",queueId:"recovered",status:"acked"}});
+  });
+  await page.evaluate(() => {
+    const restored = (id,status) => ({id,type:"user",text:id,clientTurnId:id,queuedFrom:true,queueStatus:status,
+      composerQueued:status !== "steering",queueEnvelope:{sessionId:"session",laneId:"owner"}});
+    window.mountController([restored("interrupted","steering"),restored("unconfirmed","delivery_unverified")]);
+    return window.controller.resumeQueuedTurns();
+  });
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(await page.evaluate(() => window.chat.items.map(i=>i.queueStatus)),
+    ["delivery_unverified","delivery_unverified"]);
+  await page.evaluate(() => window.controller.resumeQueuedTurns(true));
+  assert.deepEqual(admissions, ["unconfirmed"]);
+  assert.equal(await page.evaluate(() => window.chat.items[1].queueEnvelope.queueId), "recovered");
+  assert.equal(await page.evaluate(() => window.chat.items[1].queueStatus), "delivery_unverified");
+});
 console.log("active chat UX contract: ok");
