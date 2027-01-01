@@ -191,6 +191,8 @@ export function ChatGptOAuthSettings({
     if (nextId !== selectedAccountId) {
       actionGeneration.current += 1;
       modelGeneration.current += 1;
+      // The invalidated action can no longer clear its busy state in finally.
+      setBusy("");
       setSelectedAccountId(nextId);
       setSelectedModel("");
       setModels([]);
