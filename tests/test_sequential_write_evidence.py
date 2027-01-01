@@ -54,16 +54,23 @@ def test_menu_description_can_change_but_project_identity_and_effects_remain_sea
     handler = composition.AGENT_GATEWAY.approval_transactions.registered_write_handler("vrcforge_add_wardrobe_outfit")
     args = {"projectPath": str(tmp_path)}
     plan = _plan("GlobalObjectId_V1-2-" + "a" * 32 + "-10-0")
+    plan.update(offObjects=["Original", "Other"], missingSceneBaselinePaths=["Original"],
+                warnings=["No scene baseline for existing binding: Original"])
     def prepare(*_):
         return args, {"ok": True, "preview": True, "plans": [deepcopy(plan)]}
     proposal = handler.batch_member(handler, args, prepare, [])
     proposal["id"] = "next"
     plan["menuPathDisplay"] = "(existing wardrobe menu)"
+    plan["warnings"] = ["Scene baseline unavailable for Original"]
     current = handler.batch_rebind(proposal, handler, prepare, [], [])
+    assert current["preview"]["plans"][0]["warnings"] == plan["warnings"]
     assert current["preview"]["plans"][0]["menuPathDisplay"] == "(existing wardrobe menu)"
     assert proposal["preview"]["plans"][0]["menuPathDisplay"] == "(root menu)"
     for key, value in (("objectGlobalObjectIds", ["GlobalObjectId_V1-2-" + "b" * 32 + "-10-0"]),
-                       ("value", 2), ("unexpectedEffect", True), ("menuPath", "Assets/FX.controller")):
+                       ("value", 2), ("unexpectedEffect", True), ("menuPath", "Assets/FX.controller"),
+                       ("missingSceneBaselinePaths", ["Other"]), ("writeDefaultsConsistent", False),
+                       ("uneditableExistingStates", [{"stateName": "Original", "reason": "empty_state"}]),
+                       ("skippedExistingClips", [{"clipPath": "Assets/Locked.anim"}])):
         original = deepcopy(plan)
         plan[key] = value
         with pytest.raises(ValueError, match="reviewed"):
@@ -233,33 +240,49 @@ def test_copy_then_edit_curves_consumes_the_new_guid_and_retains_first_baseline(
 def test_saved_plan_and_live_preflight_retain_non_display_evidence(tmp_path, monkeypatch):
     from backend.approval import group_plan
     from backend.tools.contracts import AgentGatewayError
-    from prepared_unity_execution import install_prepared_calls
+    from unity_wardrobe_checkpoint import prepare_wardrobe_request
 
     handler = composition.AGENT_GATEWAY.approval_transactions.registered_write_handler("vrcforge_add_wardrobe_outfit")
     plan = _plan("GlobalObjectId_V1-2-" + "a" * 32 + "-10-0")
-    args = {"projectPath": str(tmp_path)}
+    plan.update(action="add_wardrobe_outfit", offObjects=["Original"], missingSceneBaselinePaths=["Original"],
+                warnings=["No scene baseline for existing binding: Original"])
+    args = {"projectPath": str(tmp_path), "avatarPath": "Root", "value": 1,
+            "parameterName": "Look", "outfitName": "Part", "objectPaths": ["Part"]}
     def prepare(*_):
-        sealed = install_prepared_calls(args, [("vrc_add_wardrobe_outfit", {"value": plan["value"]})],
-                                        {"plans": [plan]})
-        return sealed, {"ok": True, "preview": True, "plans": [deepcopy(plan)]}
+        return prepare_wardrobe_request(
+            args, None, operation="add_wardrobe_outfit",
+            preview=lambda *_: {"ok": True, "preview": True, "plan": deepcopy(plan)},
+        )
     proposal = handler.batch_member(handler, args, prepare, [])
     task = {"sessionId": "session", "turnId": "turn", "projectRoot": str(tmp_path)}
     witness = {"sessionId": "session", "inputVersion": "turn", "projectRoot": str(tmp_path),
-               "writerRuntime": handler.name, "arguments": {},
+               "writerRuntime": handler.name, "arguments": deepcopy(args),
                "preview": {"ok": True, "preview": True, "plan": deepcopy(plan)}}
     row = {"id": "edit", "tool": handler.name, "planWitness": witness}
     plan["menuPathDisplay"] = "(existing wardrobe menu)"
+    plan["warnings"] = ["Scene baseline unavailable for Original"]
     live = handler.batch_member(handler, args, prepare, [])
     group_plan._check_preview(row, live, task, handler.batch_effects)
     approval = {"taskContext": task, "arguments": {"_authoring": {"members": [proposal]}}}
     monkeypatch.setattr(group_plan, "check_live", lambda *_: [(handler, None, None)])
     monkeypatch.setattr(group_plan, "_members", lambda *_: ([live], []))
     group_plan.revalidate(None, approval, None)
-    live["preview"]["plans"][0]["value"] = 2
-    with pytest.raises(AgentGatewayError, match="planRef"):
-        group_plan._check_preview(row, live, task, handler.batch_effects)
-    with pytest.raises(AgentGatewayError, match="drifted"):
-        group_plan.revalidate(None, approval, None)
+    for field, change in (("value", 2), ("missingSceneBaselinePaths", [])):
+        old = live["preview"]["plans"][0][field]
+        live["preview"]["plans"][0][field] = change
+        with pytest.raises(AgentGatewayError, match="planRef"):
+            group_plan._check_preview(row, live, task, handler.batch_effects)
+        with pytest.raises(AgentGatewayError, match="drifted"):
+            group_plan.revalidate(None, approval, None)
+        live["preview"]["plans"][0][field] = old
+
+
+def test_unstructured_wardrobe_warning_is_preserved_without_scene_baseline_evidence():
+    from unity_wardrobe_checkpoint import binding_effects
+
+    original = {"preview": {"plans": [{"warnings": ["No baseline for Original"]}]}}
+    changed = {"preview": {"plans": [{"warnings": ["No baseline for Other"]}]}}
+    assert binding_effects(original) != binding_effects(changed)
 
 
 def test_new_identity_passes_to_independently_approved_setup(supervised, monkeypatch):

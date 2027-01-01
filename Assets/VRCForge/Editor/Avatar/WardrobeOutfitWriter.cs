@@ -302,6 +302,7 @@ namespace VRCForge.Editor
                 var menuAssetPath = addMenuToggle && menuPlan.createsSubMenu
                     ? GeneratedAssetPaths.UniqueAssetPath($"{menuAssetDir}/{Sanitize(subMenuName, "Wardrobe")}_SubMenu.asset") : "";
 
+                var missingSceneBaselinePaths = new List<string>();
                 var warnings = new List<string>();
                 if (writeDefaultsConsistent == false)
                 {
@@ -320,7 +321,11 @@ namespace VRCForge.Editor
                     var target = ResolveUnderRoot(avatarRoot, path);
                     if (target != null && RelativePath(avatarRoot, target) == path)
                         restore[path] = target.gameObject.activeSelf;
-                    else warnings.Add("No scene baseline for existing binding: " + path);
+                    else
+                    {
+                        missingSceneBaselinePaths.Add(path);
+                        warnings.Add("No scene baseline for existing binding: " + path);
+                    }
                 }
                 var existingClipChanges = PlanExistingClipChanges(existingClips, restore, skippedExistingClips);
                 if (uneditableExistingStates.Count != 0 || skippedExistingClips.Count != 0)
@@ -371,6 +376,7 @@ namespace VRCForge.Editor
                     menuOverflowToSubMenu = menuPlan.createsSubMenu,
                     checkpointAssetPaths,
                     existingOutfitCount = existingValues.Count,
+                    missingSceneBaselinePaths,
                     warnings
                 };
 
@@ -669,6 +675,7 @@ namespace VRCForge.Editor
                         menuToggleAdded,
                         menuPath = appliedMenuTarget != null ? AssetDatabase.GetAssetPath(appliedMenuTarget) : "",
                         menuPathDisplay = appliedMenuPath,
+                        missingSceneBaselinePaths,
                         warnings,
                         transaction = BuildTransaction(receipts, transactionHandle),
                         schema = "vrcforge.wardrobe_outfit_write.receipt.v1",
