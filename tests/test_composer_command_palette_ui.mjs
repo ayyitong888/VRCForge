@@ -40,9 +40,10 @@ try {
   await composer.press("Enter");
   await page.locator('[data-composer-agent-mode-trigger][data-agent-mode="orchestrator"]').waitFor();
   await menu.waitFor({ state: "hidden" });
-  await composer.fill("/comp");
-  await row("compact").waitFor();
-  await composer.press("Enter");
+  // Queue the real input and Enter back to back. Waiting for another render
+  // here masks an invalid selection while a long list shrinks to one row.
+  await composer.selectText();
+  await Promise.all([page.keyboard.insertText("/comp"), page.keyboard.press("Enter")]);
   assert.equal(await composer.inputValue(), "/compact ", "filtering clamps a previously high selection to the remaining row");
 
   await composer.fill("keep this draft");
@@ -69,7 +70,8 @@ try {
     const root = createRoot(host);
     window.actionEvents = [];
     const render = actions => root.render(React.createElement(Composer, {
-      input: "", setInput: () => {}, sending: false, onSubmit: () => {}, onSwitchMode: () => {},
+      input: "retain this draft", setInput: () => {}, sending: false,
+      onSubmit: () => window.actionEvents.push("submit"), onSwitchMode: () => {},
       actions, onAction: id => window.actionEvents.push(id),
     }));
     render([{ id: "screenshot", label: "Capture", description: "Capture scene",
@@ -82,7 +84,9 @@ try {
   assert.equal(await disabled.isDisabled(), true);
   const box = await disabled.boundingBox();
   await page.mouse.click(box.x + 12, box.y + box.height / 2);
-  assert.deepEqual(await page.evaluate(() => window.actionEvents), []);
+  await sample.locator("textarea").press("Enter");
+  assert.deepEqual(await page.evaluate(() => window.actionEvents), [], "a disabled item cannot submit the underlying draft");
+  assert.equal(await sample.locator("textarea").inputValue(), "retain this draft");
   await page.evaluate(() => window.clearActions());
   const chooser = page.waitForEvent("filechooser");
   await sample.locator('[data-composer-action="attach"]').click();

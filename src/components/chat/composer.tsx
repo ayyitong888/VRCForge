@@ -268,9 +268,9 @@ export function Composer({
     && !sending && !editing && !questionPromptVisible && !paletteOpen ? inputSuggestion : undefined;
   const paletteCommands: ComposerSlashCommand[] = actionMenuOpen ? commandActions : slashMatches;
   const modelName = chatModelName(model, mainProvider);
-  useEffect(() => {
-    setPaletteIndex((current) => Math.min(current, Math.max(0, paletteCommands.length - 1)));
-  }, [actionMenuOpen, paletteCommands.length, slashQuery]);
+  // Keep the selected row valid in the same render that filters the menu.
+  const lastPaletteIndex = Math.max(0, paletteCommands.length - 1);
+  if (paletteIndex > lastPaletteIndex) setPaletteIndex(lastPaletteIndex);
   const dragActive = nativeDragActive || dragDepth > 0;
   const hasDraggedFiles = (event: DragEvent) =>
     Array.from(event.dataTransfer.types || []).includes("Files") ||
@@ -483,9 +483,9 @@ export function Composer({
               return;
             }
             if (paletteOpen && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
               const command = paletteCommands[paletteIndex];
               if (command && !command.action?.disabled) {
-                event.preventDefault();
                 if (command.action) {
                   setActionMenuOpen(false);
                   if (command.action.id === "plan") {
@@ -504,8 +504,8 @@ export function Composer({
                   if (command.action.id === "attach") fileInputRef.current?.click();
                   else onAction?.(command.action.id);
                 } else setInput(`/${command.name} `);
-                return;
               }
+              return;
             }
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
