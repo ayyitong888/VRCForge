@@ -224,12 +224,17 @@ def _binding_effects(plan, arguments, staged_members):
     return effects
 
 
-def binding_plan(plan):
-    # The exact asset path and the overflow destination determine the write.
-    # The breadcrumb belongs to the human preview only.
-    facts = dict(plan)
-    facts.pop("menuPathDisplay", None)
-    return facts
+def binding_plan(*, menuPathDisplay=None, warnings=None, **effects):
+    """Project the wardrobe writer's public preview to its binding facts.
+
+    Menu placement is in the asset paths, toggle and overflow decision. Write
+    defaults, uneditable states and skipped clips already describe their risks.
+    Without the missing baseline paths the warning text is still evidence.
+    Keep all other fields, including new effects from the writer.
+    """
+    if warnings is not None and not isinstance(effects.get("missingSceneBaselinePaths"), list):
+        effects["warnings"] = warnings
+    return effects
 
 
 def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
@@ -279,7 +284,7 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
         checkpoint_files.extend(protected_paths)
         targets.extend(item for item in plan.get("objectGlobalObjectIds", [])
                        if isinstance(item, str) and item)
-        plan_facts.append({**binding_plan(plan), "writes": sorted(set(actual_writes))})
+        plan_facts.append({**binding_plan(**plan), "writes": sorted(set(actual_writes))})
     if len(scene_paths) > 1:
         raise ValueError("Wardrobe preview spans multiple scenes. Submit it separately.")
     scene = next(iter(scene_paths), "")
