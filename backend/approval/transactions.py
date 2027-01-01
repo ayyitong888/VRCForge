@@ -26,7 +26,7 @@ from backend.approval.audit import apply_run_fields, iter_applied_events
 from backend.tools.mcp_client.runtime import McpAgentTools
 from backend.approval.review import WriteReview, WriteReviewer, review_decision
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
-from backend.approval.write_jobs import WriteJobCheckpoints
+from backend.approval.write_jobs import WriteJobCheckpoints, running_job
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
 from backend.common.redaction import redact_sensitive, summarize_params
 from backend.common.values import (
@@ -4898,7 +4898,9 @@ class AgentApprovalTransactionService:
         completion_outcome: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         status = (completion_outcome or {}).get("status") or "unknown"
-        if gm_entry_pending:
+        job = running_job(result) if job_pending else ""
+        writer = self.registered_write_handler(recovery["targetTool"]) if job else None
+        if gm_entry_pending or (writer and writer.await_observation):
             status, resolution = "pending", "write_pending"
         elif dispatch_invoked:
             status, resolution = "done", "dispatch_completed"
@@ -4912,6 +4914,7 @@ class AgentApprovalTransactionService:
             recovery,
             status=status,
             resolution=resolution,
+            job_id=job,
             result_summary=summarize_params(summary_source),
             readback=ensure_dict(completion_outcome.get("readback")) if isinstance(completion_outcome, Mapping) and isinstance(completion_outcome.get("readback"), Mapping) else None,
             needs_user_attention=False,

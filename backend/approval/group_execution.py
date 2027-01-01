@@ -63,7 +63,9 @@ def _call(ports, approval, recovery, operation, member, handler, call, receipt, 
         raw = call(handler, handler.name, approval["id"], recovery["checkpoint"], args, "",
                    member["executionPlan"], baseline, task, approval=approval, execution_plan=execution)
     finally:
-        if execution.consumed:
+        if not execution.may_have_dispatched:
+            child.update(dispatched=False, notExecuted=True, mutationStarted=False, changed=False)
+        elif execution.consumed:
             child["dispatched"] = True
     facts = ensure_dict(raw)
     if (execution.consumed and not facts.get("pending")
@@ -125,7 +127,7 @@ def dispatch(ports, approval, recovery, call, receipt, freeze, validate, create)
         return _committed(ports, recovery, operation)
     except Exception as exc:
         current = operation.get("current")
-        operation["terminal"] = not current or current.get("returned") is True
+        operation["terminal"] = not current or current.get("returned") is True or current.get("dispatched") is False
         operation["failure"] = {"failedStep": key, "error": str(exc)}
         recovery["transactionOperation"] = operation
         results = step_results(operation)

@@ -68,7 +68,7 @@ def test_late_refusal_retains_the_unmodified_transaction_after_restart(group, mo
     outcome = reopened.recheck_apply_recovery(active["id"], lambda _: pytest.fail("generic probe"))
     assert outcome["settled"] and outcome["recheck"]["status"] == "not_executed"
     rows = outcome["recheck"]["readback"]["stepResults"]
-    assert rows[0]["status"] == "failed" and all(row["changed"] is False for row in rows)
+    assert all(row["status"] == "not_executed" and row["changed"] is False for row in rows)
     assert not any(row["recoveryRequired"] for row in rows)
     assert len(group["apply"]) == 1
 
@@ -182,6 +182,7 @@ def test_stop_needs_fresh_memory_and_reference_readback(group, monkeypatch, drif
 
     monkeypatch.setattr(transaction.asset_previews, "_invoke_authoritative_unity_preview", preview)
     group["result"] = {"ok": False, "mutationStarted": True, "failedStep": "y", "cancelled": True,
+                       "startedStepIds": ["x", "y"], "completedStepIds": ["x"],
                        "rolledBack": True, "rollbackErrors": [], "createdAssetPaths": [], "error": "stop"}
     result = group["run"]()
     assert result["result"]["transactionReadback"]["scopeMatched"] is not drift
@@ -612,3 +613,35 @@ def test_incident_appearing_in_queue_rejects_before_approval_transition(unsettle
     key, acquired = owner._try_acquire_project_write(project)
     assert acquired
     owner._release_project_write(key)
+
+
+@pytest.mark.parametrize("started,restored", [([], False), (["x"], False), (["x"], True), (["x", "y"], True)])
+def test_recovery_only_claims_steps_that_entered_apply(group, started, restored):
+    from backend.approval.transaction_steps import batch_write_failure
+    group["result"] = {"ok": False, "error": "cancelled", "cancelled": True,
+                       "failedStep": started[-1] if started else "x", "mutationStarted": bool(started),
+                       "startedStepIds": started, "completedStepIds": started[:-1],
+                       "rolledBack": restored, "rollbackErrors": [] if restored else ["not reverted"],
+                       "createdAssetPaths": []}
+    result = group["run"]()["result"]
+    summary = batch_write_failure(group["source"], result)
+    assert summary.get("notExecuted", []) == ["x", "y"][len(started):]
+    assert summary.get("restoredStepIds", []) == (started if restored else [])
+    assert bool(summary.get("recoveryRequired")) == bool(started and not restored)
+    for row in result["stepResults"][len(started):]:
+        assert row["dispatched"] is False and row["changed"] is False
+
+
+def test_recovery_aggregates_by_source_without_guessing_from_failed_position():
+    from backend.approval.transaction_results import step_results
+
+    operation = {"steps": [{"id": key} for key in ("a", "b", "c")],
+                 "sourceStepIds": {"a": "first", "b": "first", "c": "second"},
+                 "failure": {"mutationStarted": True, "failedStep": "b",
+                             "startedStepIds": ["a"], "completedStepIds": ["a"]}}
+    first, second = step_results(operation, restored=True)
+    assert first["id"] == "first" and first["recoveryVerified"]
+    assert second["id"] == "second" and not second["dispatched"] and not second["recoveryVerified"]
+    del operation["failure"]["startedStepIds"]
+    del operation["failure"]["completedStepIds"]
+    assert not any(row["recoveryVerified"] for row in step_results(operation, restored=True))

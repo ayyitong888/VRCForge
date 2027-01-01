@@ -4,6 +4,13 @@ import copy
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol
 
+from backend.unity.setup_progress import (
+    is_setup_outfit_job_pending,
+    normalize_setup_outfit_terminal_payload,
+    preserve_setup_outfit_terminal_authority,
+    setup_outfit_timeout_payload,
+)
+
 
 class WardrobeOutfitWorkflowError(RuntimeError):
     def __init__(self, message: str, status_code: int = 400) -> None:
@@ -376,7 +383,7 @@ class SetupOutfitApprovedWritePorts:
     poll_existing_job: Callable[[Any, str], dict[str, Any]]
     retryable_poll_error: type[Exception]
     monotonic: Callable[[], float]
-    sleep: Callable[[float], None]
+    wait: Callable[[float], bool]
     log: ClothingFxLogPort
 
 
@@ -386,14 +393,26 @@ class SetupOutfitApprovedWriteService:
     def __init__(self, ports: SetupOutfitApprovedWritePorts) -> None:
         self._ports = ports
 
-    def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def execute(self, params: dict[str, Any] | None = None, *, defer_wait=False) -> dict[str, Any]:
         normalized = params or {}
         request = build_setup_outfit_request(normalized, True)
         if not request["outfitPath"]:
             return {"ok": False, "error": "outfitPath is required."}
         settings = self._ports.load_settings(normalized)
         payload = self._ports.start_approved(settings, request)
+        if defer_wait and is_setup_outfit_job_pending(payload):
+            job = payload.get("jobId") or payload["job_id"]
+            timeout, interval, request_timeout = setup_poll_options(normalized, settings)
+            args = {"jobId": job, "projectPath": normalized.get("projectPath") or normalized.get("project_path"),
+                    "setupOutfitPollRequestTimeoutSeconds": request_timeout}
+            if normalized.get("executionTarget"):
+                args["executionTarget"] = normalized["executionTarget"]
+            return {**payload, "jobId": job, "pending": True, "status": "pending",
+                    "pollTimeoutSeconds": timeout, "pollIntervalSeconds": interval,
+                    "nextAction": {"tool": "vrcforge_get_setup_outfit_status", "arguments": args}}
         payload = self.wait_for_existing_job(settings, normalized, payload)
+        if payload.get("waitStatus") == "cancelled":
+            return payload
         if str(payload.get("status") or "").lower() in {"error", "timeout"}:
             payload["ok"] = False
         else:
@@ -423,64 +442,75 @@ class SetupOutfitApprovedWriteService:
         job_id = str(payload.get("jobId") or payload.get("job_id") or "").strip()
         if not job_id or not is_setup_outfit_job_pending(payload):
             return normalize_setup_outfit_terminal_payload(payload)
-        timeout_seconds = coerce_setup_outfit_float_param(
-            params,
-            ("setup_outfit_poll_timeout_seconds", "setupOutfitPollTimeoutSeconds"),
-            180.0,
-            0.0,
-            3600.0,
-        )
+        timeout_seconds, interval_seconds, request_timeout_seconds = setup_poll_options(params, settings)
         if timeout_seconds <= 0:
             return setup_outfit_timeout_payload(job_id, payload, None)
-        interval_seconds = coerce_setup_outfit_float_param(
-            params,
-            ("setup_outfit_poll_interval_seconds", "setupOutfitPollIntervalSeconds"),
-            1.0,
-            0.0,
-            30.0,
-        )
-        request_timeout_seconds = int(
-            coerce_setup_outfit_float_param(
-                params,
-                (
-                    "setup_outfit_poll_request_timeout_seconds",
-                    "setupOutfitPollRequestTimeoutSeconds",
-                ),
-                min(float(getattr(settings, "unity_mcp_timeout_seconds", 30) or 30), 8.0),
-                1.0,
-                60.0,
-            )
-        )
         poll_settings = copy.copy(settings)
         try:
             poll_settings.unity_mcp_timeout_seconds = request_timeout_seconds
         except Exception:
             pass
-        deadline = self._ports.monotonic() + timeout_seconds
+        from agent_tool_wait import await_tool_observation
+        last_error = None
         last_payload = payload
-        last_error: str | None = None
-        while self._ports.monotonic() < deadline:
-            if interval_seconds > 0:
-                self._ports.sleep(
-                    min(
-                        interval_seconds,
-                        max(0.0, deadline - self._ports.monotonic()),
-                    )
-                )
-                if self._ports.monotonic() >= deadline:
-                    break
+
+        def read():
+            nonlocal last_error, last_payload
             try:
                 polled = self._ports.poll_existing_job(poll_settings, job_id)
+                if (polled.get("jobId") or polled.get("job_id")) != job_id:
+                    last_error = "The response did not match the original Setup Outfit job."
+                    return last_payload
                 last_error = None
             except self._ports.retryable_poll_error as exc:
                 last_error = str(exc)
-                continue
+                return last_payload
             if not is_setup_outfit_job_pending(polled):
                 return normalize_setup_outfit_terminal_payload(
-                    preserve_setup_outfit_terminal_authority(last_payload, polled)
-                )
+                    preserve_setup_outfit_terminal_authority(last_payload, polled))
             last_payload = polled
-        return setup_outfit_timeout_payload(job_id, last_payload, last_error)
+            return polled
+
+        observed, expired = await_tool_observation(
+            read, self._ports.wait, initial=payload, is_pending=is_setup_outfit_job_pending,
+            timeout=timeout_seconds, interval=interval_seconds, clock=self._ports.monotonic,
+        )
+        if expired:
+            return setup_outfit_timeout_payload(job_id, observed, last_error)
+        if is_setup_outfit_job_pending(observed):
+            return {**observed, "pending": True, "waitStatus": "cancelled",
+                    "summary": "Stopped waiting. The original Setup Outfit job may still finish."}
+        return observed
+
+
+def setup_poll_options(params, settings):
+    timeout_seconds = coerce_setup_outfit_float_param(
+        params,
+        ("setup_outfit_poll_timeout_seconds", "setupOutfitPollTimeoutSeconds"),
+        180.0,
+        0.0,
+        3600.0,
+    )
+    interval_seconds = coerce_setup_outfit_float_param(
+        params,
+        ("setup_outfit_poll_interval_seconds", "setupOutfitPollIntervalSeconds"),
+        1.0,
+        0.0,
+        30.0,
+    )
+    request_timeout_seconds = int(
+        coerce_setup_outfit_float_param(
+            params,
+            (
+                "setup_outfit_poll_request_timeout_seconds",
+                "setupOutfitPollRequestTimeoutSeconds",
+            ),
+            min(float(getattr(settings, "unity_mcp_timeout_seconds", 30) or 30), 8.0),
+            1.0,
+            60.0,
+        )
+    )
+    return timeout_seconds, interval_seconds, request_timeout_seconds
 
 
 def _coerce_wardrobe_path_list(
@@ -1925,95 +1955,6 @@ class CreateWardrobeApprovedWriteService:
             ],
             "steps": steps,
         }
-
-
-def _carry_setup_progress(result: dict[str, Any], progress: dict[str, Any]) -> None:
-    steps = progress.get("steps") or []
-    written = any(isinstance(step, dict) and isinstance(step.get("result"), dict)
-                  and (step["result"].get("committed") is True or step["result"].get("changed") is True)
-                  for step in steps)
-    for field in ("steps", "mutationStarted", "committed"):
-        if field in progress:
-            result.setdefault(field, progress[field])
-    if written or progress.get("committed") is True:
-        result.update(committed=True, commitState="partial", checkpointRecoveryRequired=True)
-    elif progress.get("mutationStarted") is True:
-        result.setdefault("committed", None)
-        result.update(commitState="unknown", checkpointRecoveryRequired=True)
-
-
-def normalize_setup_outfit_terminal_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    status = str(payload.get("status") or "").lower()
-    if status in {"error", "timeout", "unavailable"}:
-        payload["ok"] = False
-        _carry_setup_progress(payload, payload)
-    elif status in {"completed", ""}:
-        payload.setdefault("ok", True)
-    return payload
-
-
-def preserve_setup_outfit_terminal_authority(
-    previous: dict[str, Any], terminal: dict[str, Any]
-) -> dict[str, Any]:
-    result = dict(terminal)
-    status = str(result.get("status") or "").lower()
-    if status == "completed":
-        complete_receipt = (
-            result.get("committed") is True
-            and result.get("commitState") == "complete"
-            and result.get("checkpointRecoveryRequired") is False
-            and bool(str(result.get("outfitGlobalObjectId") or "").strip())
-        )
-        if complete_receipt:
-            return result
-        result["ok"] = False
-        result["status"] = "error"
-        result["error"] = (
-            "Setup Outfit completed without its exact committed readback receipt."
-        )
-        status = "error"
-    if status not in {"error", "timeout", "unavailable"}:
-        return result
-    for field in ("avatarPath", "outfitPath", "outfitGlobalObjectId"):
-        if not result.get(field) and previous.get(field):
-            result[field] = previous[field]
-    _carry_setup_progress(result, previous)
-    return result
-
-
-def is_setup_outfit_job_pending(payload: dict[str, Any]) -> bool:
-    status = str(payload.get("status") or "").lower()
-    return bool(payload.get("jobId") or payload.get("job_id")) and (
-        payload.get("pending") is True or status in {"pending", "running"}
-    )
-
-
-def setup_outfit_timeout_payload(
-    job_id: str,
-    last_payload: dict[str, Any],
-    last_error: str | None,
-) -> dict[str, Any]:
-    result: dict[str, Any] = {
-        "ok": False,
-        "pending": False,
-        "status": "timeout",
-        "jobId": job_id,
-        "lastStatus": last_payload.get("status"),
-        "error": f"Setup Outfit job {job_id} did not finish before the poll timeout.",
-        "lastPayload": last_payload,
-    }
-    if last_error:
-        result["lastPollError"] = last_error
-    for field in (
-        "avatarPath",
-        "outfitPath",
-        "outfitGlobalObjectId",
-        "mutationStarted",
-    ):
-        if field in last_payload:
-            result[field] = last_payload[field]
-    _carry_setup_progress(result, last_payload)
-    return result
 
 
 def coerce_setup_outfit_float_param(

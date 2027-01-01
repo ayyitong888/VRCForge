@@ -290,7 +290,7 @@ def _is_final(result):
 
 
 def _failure(result):
-    return {k: result[k] for k in ("failedStep", "rolledBack", "rollbackErrors", "cancelled",
+    return {k: result[k] for k in ("failedStep", "startedStepIds", "completedStepIds", "rolledBack", "rollbackErrors", "cancelled",
                                     "error", "createdAssetPaths", "mutationStarted") if k in result}
 
 

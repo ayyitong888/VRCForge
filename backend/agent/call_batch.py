@@ -6,7 +6,7 @@ from itertools import takewhile
 
 from backend.agent.batch_arguments import BatchError, is_compiled_group, parse_batch, write_group
 from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
-from backend.approval.transaction_steps import batch_write_failure, batch_write_step_ids
+from backend.approval.transaction_steps import batch_write_failure, batch_write_step_ids, pending_write
 from backend.common.paths import matches_saved_path
 from backend.common.values import ensure_dict
 from backend.context.selection import model_operation
@@ -33,6 +33,7 @@ class CallBatch:
         self.stop_reason = ""
         self.stop_kind = ""
         self.failed_step_ids = []
+        self.pending_step_ids = []
         self.write_failure = {}
         self.group = []
         self.sources = {}
@@ -279,6 +280,9 @@ class CallBatch:
             success = status in {"ok", "done", "completed", "success"} or (
                 not step.target.write and status in {"empty", "truncated"})
             success = success and ensure_dict(result).get("ok") is not False
+            if status == "suppressed":
+                self.stop_reason = status
+                return False
             if not success:
                 self.write_failure = batch_write_failure(self.group, result)
             if not self.write_failure and (row.get("argumentValidation") or status in {"not_executed", "blocked", "denied", "rejected"}):
@@ -293,7 +297,10 @@ class CallBatch:
             if not success:
                 self.stop_reason = self.stop_reason or str(status or "unverified")
                 self.stop_kind = "write" if was_write_group else "observation" if self.committed else "step"
-                self.failed_step_ids = [] if self.write_failure else current_group_ids
+                if was_write_group and pending_write(status, rows[-1]):
+                    self.pending_step_ids = current_group_ids
+                elif not self.write_failure:
+                    self.failed_step_ids = current_group_ids
                 self.blocked_inputs = [field for later in self.steps[self.index:]
                                        for field in later.dependencies.get(step.id, ())]
             elif self.group:
@@ -342,6 +349,8 @@ class CallBatch:
             result["committedStepIds"] = self.committed
             if self.stop_kind == "observation" or self.blocked_steps:
                 result.update(observationComplete=False, summary="写已提交、观察未完成")
+        if self.pending_step_ids:
+            result["pendingStepIds"] = self.pending_step_ids
         if self.failed_step_ids:
             result["failedStepIds"] = self.failed_step_ids
             result["failureKind"] = self.stop_kind or "step"

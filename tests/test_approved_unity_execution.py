@@ -735,3 +735,24 @@ def test_bound_plan_does_not_consume_the_direct_read_lane(
     assert observed[1][0] == "vrc_write"
     assert isinstance(observed[1][1], dict)
     assert plan.consumed is True
+
+
+def test_stop_before_transport_does_not_make_the_approved_plan_reusable_or_require_a_receipt(tmp_path, monkeypatch):
+    _descriptor(tmp_path)
+
+    class StoppedClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        def call_tool(self, *a, **kw):
+            raise agent.UnityMcpRuntimeStopped("Stopped before sending the write.")
+
+    monkeypatch.setattr(agent, "UnityMcpCoreClient", StoppedClient)
+    plan = create_approved_unity_execution_plan(_context(tmp_path), [("vrc_write", {"value": 1})])
+    with bind_approved_unity_execution(plan):
+        with pytest.raises(agent.UnityMcpError) as exc:
+            agent.invoke_unity_mcp(_settings(tmp_path), "vrc_write", {"value": 1})
+        assert exc.value.external_error["toolRoutingStarted"] is False
+        assert plan.may_have_dispatched is False
+        with pytest.raises(agent.UnityMcpError, match="uncertain"):
+            agent.invoke_unity_mcp(_settings(tmp_path), "vrc_write", {"value": 1})

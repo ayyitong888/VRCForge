@@ -272,3 +272,70 @@ def test_direct_control_and_menu_click_are_independent_steps_in_one_running_play
     wire = batch_result(model)
     assert calls == requests, str(wire)[-1100:]
     assert wire["batch"]["committedStepIds"] == ["1", "2"]
+
+
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+@pytest.mark.parametrize("stopping", [False, True])
+def test_waiting_on_approved_job_keeps_original_owner_and_does_not_fail_write(tmp_path, monkeypatch, mode, stopping):
+    from backend.agent import cancellation, loop
+    from tests.test_native_runtime_continuations import _binding
+
+    project = _project(tmp_path)
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    owner = gateway.approval_transactions
+    _set_mode(gateway, mode)
+    args = {"projectPath": str(project), "avatarPath": "Avatar", "waitForResult": True,
+            "stateBatch": {"states": [{"parameterName": "Selector", "value": 1}]}}
+    proposal = batch({"id": "sample", "tool": START, "arguments": args},
+                     {"id": "after", "tool": "vrcforge_read_text_file", "arguments": {"path": "summary"}})
+    model = NativeModel([proposal, {"role": "assistant", "content": "Waiting for the original observation."}])
+    calls, stops = [], []
+
+    def start(_):
+        calls.append("start")
+        return receipt(nextAction=target(project, "a"*32))
+
+    def read(_):
+        calls.append("read")
+        if stopping:
+            run_row, = gateway.runtime_runs.read_events(session_id="native-session", limit=1,
+                                                         contains="runtime_turn_started")
+            ids = {key: run_row[key] for key in ("turnId", "sessionId", "clientTurnId")}
+            for _ in range(2):
+                gateway.turns.cancellation.request_runtime_cancel(ids)
+        return receipt()
+
+    def stop(root, **ids):
+        stops.append((root, ids))
+        return {"unityStopRequested": True, "unityStopAcknowledged": True}
+
+    monkeypatch.setattr(cancellation, "stop_build_test", stop)
+    monkeypatch.setattr(loop, "REPEATED_JOB_POLL_WINDOW_SECONDS", .05)
+    owner.register_write_handler(START, "Start observation.", "medium", start, pre_write_checkpoint_required=False,
+        manual_approval_resolver=lambda *_: "Confirm observation." if mode == "approval" else "",
+        batch_independent=True, await_observation=composition.AGENT_GATEWAY._write_handlers[START].await_observation)
+    gateway.register_tool("vrcforge_read_text_file", "Read summary.", "read/debug",
+                          lambda _: calls.append("after") or {"text": "done"}, write=False)
+    gateway.register_tool(READ, "Read observation.", "runtime/observation", read, polling=True, write=False)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=composition.create_runtime_planner_catalog(), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=model, turn=NativeTurn(),
+    ))
+    first = run(gateway, project, message="Observe and return the results.", maxAgenticTurns=2)
+    if mode == "approval":
+        pending = gateway._approvals[first["approval_id"]]
+        owner.approve(pending["id"])
+        applied = owner.apply_approved({"approval_id": pending["id"]})
+        gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    assert calls == ["start", "read"]
+    expected = {"session_id": "native-session", "turn_id": first["turnId"], "client_turn_id": "native-turn"}
+    assert stops == ([(str(project), expected)] if stopping else [])
+    snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(project))
+    wire, = [json.loads(row["content"]) for row in snapshot["messages"] if row.get("tool_call_id") == "group"]
+    summary = wire["batch"]
+    assert not summary.get("failedStepIds") and not summary.get("failureKind")
+    assert summary["stopped"] == ("cancelled" if stopping else "pending")
+    assert summary["notExecuted"] == ["after"]
+    assert summary["pendingStepIds"] == ["sample"]
+    assert "a"*32 in str(wire["observations"])

@@ -877,7 +877,7 @@ def test_setup_outfit_owners_separate_preview_from_single_approved_poll_owner() 
             poll_existing_job=poll,
             retryable_poll_error=RuntimeError,
             monotonic=lambda: 0.0,
-            sleep=lambda _seconds: None,
+            wait=lambda _seconds: True,
             log=lambda level, scope, message, data=None: calls.append(
                 ("log", level, scope, message, data)
             ),
@@ -918,7 +918,7 @@ def test_setup_outfit_owners_missing_target_have_no_settings_or_unity_side_effec
             poll_existing_job=lambda _settings, _job_id: calls.append("poll"),
             retryable_poll_error=RuntimeError,
             monotonic=lambda: 0.0,
-            sleep=lambda _seconds: None,
+            wait=lambda _seconds: True,
             log=lambda *_args, **_kwargs: calls.append("log"),
         )
     )

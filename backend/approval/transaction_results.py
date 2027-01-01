@@ -54,7 +54,8 @@ def _supervised(operation, committed, restored):
                 details["error"] = error
             if started is False and "safeToRetry" in current:
                 details["safeToRetry"] = current["safeToRetry"]
-            yield _row(key, "failed" if returned and not current.get("unverifiedSuccess") else "unknown",
+            status = "failed" if returned and not current.get("unverifiedSuccess") else "unknown"
+            yield _row(key, "not_executed" if current.get("dispatched") is False else status,
                        True if returned else current.get("dispatched"), started, changed, state,
                        committed, restored, **details)
         else:
@@ -64,19 +65,32 @@ def _supervised(operation, committed, restored):
 def step_results(operation, *, committed=False, restored=False):
     if operation.get("kind") == "supervised":
         return list(_supervised(operation, committed, restored))
-    # A single Core RPC can own many model requests. Its failure identifies a
-    # step, but does not prove which earlier actions modified their targets.
     owners = operation.get("sourceStepIds") or {}
     failure = operation.get("failure") or {}
     failed = failure.get("failedStep")
-    unmodified = failure.get("mutationStarted") is False
-    ids = dict.fromkeys(owners.get(step["id"], step["id"]) for step in operation.get("steps", ()))
-    rows = []
     verified = committed or operation.get("verified") is True
-    for key in ids:
-        status = "verified" if verified else "failed" if key == owners.get(failed, failed) else "unknown"
-        state = "persisted" if verified else "not_started" if unmodified else "unknown"
-        rows.append(_row(key, status, True if verified or failure else None,
-                         False if unmodified else None, False if unmodified else None, state, committed, restored,
-                         executionId=operation.get("executionId")))
+    started = failure.get("startedStepIds")
+    completed = failure.get("completedStepIds", ())
+    members = {}
+    for step in operation.get("steps", ()):
+        child = step["id"]
+        members.setdefault(owners.get(child, child), []).append(child)
+    rows = []
+    for key, actions in members.items():
+        entered = [child for child in actions if child in (started or ())]
+        details = {"executionId": operation.get("executionId")}
+        if started is not None:
+            details.update(startedStepIds=entered, completedStepIds=[child for child in actions if child in completed])
+        if not verified and (failure.get("mutationStarted") is False or started is not None and not entered):
+            rows.append(_row(key, "not_executed", False, False, False, "not_started", committed, restored, **details))
+            continue
+        # A legacy failure position can come from planning, apply or verification.
+        # A restored snapshot does not prove that every member ran.
+        known = verified or bool(entered)
+        status = "verified" if verified else "failed" if failed in actions else "unknown"
+        row = _row(key, status, True if known else None, True if known else None, None,
+                   "persisted" if verified else "unknown", committed, restored, **details)
+        if not known:
+            row["recoveryVerified"] = False
+        rows.append(row)
     return rows
