@@ -7,8 +7,12 @@ from collections.abc import Mapping
 from PIL import Image, ImageDraw, ImageFont
 
 from backend.common.media import MAX_PREVIEW_BYTES, MAX_PREVIEW_EDGE
+from backend.unity.observation_series import sample_position
 
 SHEET = "vrcforge.runtime_observation_sheet.v1"
+SOURCE_FIELDS = ("jobId", "avatarPath", "avatarInstanceId", "observationRunId", "taskIndex", "parameterName")
+POSITION_FIELDS = ("sampleIndex", "viewIndex", "sourceViewIndex", "viewRegion", "sampleRole", "stateIndex",
+                   "actualElapsedSeconds", "triggerElapsedSeconds", "stability", "parameterValue")
 
 
 def groups(result, limit):
@@ -33,12 +37,12 @@ def groups(result, limit):
                     or (not scene and view.get("viewIndex", 0 if batch is None else None) != index)):
                 yield {"error": "Observation sample or view order is unavailable."}
                 return
-            cells.append({"schema": "vrcforge.runtime_observation_frame.v1", "jobId": result.get("jobId"),
-                          **({"scenePath": result["scenePath"]} if scene else {"avatarPath": result.get("avatarPath")}),
-                          "fileIndex": len(cells),
-                          **({"viewRegion": view["viewRegion"]} if view.get("viewRegion") else {}),
+            cells.append({"schema": "vrcforge.runtime_observation_frame.v1",
+                          **{key: result[key] for key in SOURCE_FIELDS if key in result},
+                          **({"scenePath": result["scenePath"]} if scene else {}),
+                          **sample_position(result, frame, view), "fileIndex": len(cells),
                           "width": result.get("width"), "height": result.get("height"),
-                          "sampleIndex": sample, "viewIndex": view["viewIndex"] if scene else index, "resourceUri": view.get("resourceUri")})
+                          "resourceUri": view.get("resourceUri")})
     width, height = result.get("width"), result.get("height")
     if not all(type(n) is int and 0 < n <= MAX_PREVIEW_EDGE for n in (width, height)):
         yield {"error": "Observation dimensions are unavailable or exceed the image limit."}
@@ -65,7 +69,8 @@ def render(group, reader, project, cache, limit):
     cells, columns = group["cells"], group["columns"]
     labels, images = [], []
     for cell in cells:
-        label = f"sample {cell['sampleIndex']}, view {cell['viewIndex']}"
+        sample = "baseline" if cell.get("sampleRole") == "baseline" else f"sample {cell['sampleIndex']}"
+        label = f"{sample}, view {cell.get('sourceViewIndex', cell['viewIndex'])}"
         if cell.get("viewRegion"):
             label += " " + cell["viewRegion"]
         labels.append(label)

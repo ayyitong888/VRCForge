@@ -6,6 +6,20 @@ import { ChatImagePreview, type ChatImageSource } from "../media/chat-image-prev
 import type { ChatResourceImageScope } from "../media/load-chat-resource-image";
 import type { QuestionCapturePreview } from "./capture-previews";
 
+function CaptureCaption({ capture }: { capture: QuestionCapturePreview }) {
+  const { t } = useTranslation();
+  const source = capture.observation;
+  if (!source) return null;
+  const parts = [
+    source.avatarPath + (source.avatarInstanceId != null ? " #" + source.avatarInstanceId : ""),
+    capture.label,
+    t("questionCard.visualCheckpoint.camera", { index: (source.sourceViewIndex ?? source.viewIndex) + 1 }),
+    source.sampleRole && t(`questionCard.visualCheckpoint.${source.sampleRole}`),
+    source.actualElapsedSeconds != null && source.actualElapsedSeconds.toFixed(2) + " s",
+  ];
+  return <p className="break-words px-1 py-0.5 text-xs text-muted-foreground">{parts.filter(Boolean).join(" · ")}</p>;
+}
+
 export function QuestionCaptureGallery({ captures, context, unavailableCaptureIds = [], historyQuestionId, featured = false, reviewFacts }: {
   reviewFacts?: QuestionReviewFacts;
   captures: QuestionCapturePreview[];
@@ -31,6 +45,7 @@ export function QuestionCaptureGallery({ captures, context, unavailableCaptureId
             <ChatCaptureThumbnail uri={captures[0].resourceUri} alt={captures[0].label} className="h-[min(55vh,28rem)] min-h-48 w-full"
               onOpen={setPreview} />
           </ChatResourceImageContext.Provider>
+          <CaptureCaption capture={captures[0]} />
         </div>
         {captures.length > 1 ? <div className="flex gap-2 overflow-x-auto pb-1" aria-label={t("questionCard.visualCheckpoint.additionalCaptures")}>
           {captures.slice(1).map(capture => <div key={capture.resourceUri} className="w-24 shrink-0 overflow-hidden rounded-md border border-border bg-muted/20">
@@ -41,6 +56,7 @@ export function QuestionCaptureGallery({ captures, context, unavailableCaptureId
             } : null}>
               <ChatCaptureThumbnail uri={capture.resourceUri} alt={capture.label} className="h-20 w-full" onOpen={setPreview} />
             </ChatResourceImageContext.Provider>
+            <CaptureCaption capture={capture} />
           </div>)}
         </div> : null}
       </div> : <div className="flex gap-2 overflow-x-auto">
@@ -54,10 +70,11 @@ export function QuestionCaptureGallery({ captures, context, unavailableCaptureId
             <ChatCaptureThumbnail uri={capture.resourceUri} alt={capture.label} className="h-36"
               onOpen={setPreview} />
           </ChatResourceImageContext.Provider>
+          <CaptureCaption capture={capture} />
         </div>
         ))}
       </div> : null}
-      {reviewFacts?.status ? <div className="mt-2 space-y-1 text-xs text-amber-700 dark:text-amber-400" role="status" data-review-facts>
+      {reviewFacts && (reviewFacts.status || reviewFacts.observations?.some(state => state.transientFindings?.length)) ? <div className="mt-2 space-y-1 text-xs text-amber-700 dark:text-amber-400" role="status" data-review-facts>
         {reviewFacts.status === "clipping" && <p>{t("questionCard.visualCheckpoint.clipping")}</p>}
         {reviewFacts.temporaryHidden && <p>{t("questionCard.visualCheckpoint.hidden")}</p>}
         {reviewFacts.changedSinceCapture && <p>{t("questionCard.visualCheckpoint.stale")}</p>}
@@ -67,6 +84,11 @@ export function QuestionCaptureGallery({ captures, context, unavailableCaptureId
         {reviewFacts.observations?.map((state, index) => <div key={index}>
           {state.confirmedFindings.map((finding, i) => <p key={i}>
             {state.avatarPath} · {finding.region} · {t("questionCard.visualCheckpoint.protrusions", { count: finding.confirmedProtrudingCount })}
+          </p>)}
+          {state.transientFindings?.map((finding, i) => <p key={i}>
+            {state.avatarPath} · {finding.region} · {t("questionCard.visualCheckpoint.transient", {
+              samples: finding.sampleIndices.join(", "), count: finding.confirmedProtrudingCount,
+            })}
           </p>)}
           {state.unreadTaskIndices.length > 0 && <p>{t("questionCard.visualCheckpoint.unread", { tasks: state.unreadTaskIndices.join(", ") })}</p>}
           {state.uncoveredRegions.length > 0 && <p>{t("questionCard.visualCheckpoint.uncovered", { regions: state.uncoveredRegions.join(", ") })}</p>}

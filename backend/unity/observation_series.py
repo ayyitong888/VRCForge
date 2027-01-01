@@ -109,6 +109,20 @@ def prepare_series(args, root, detail):
     return dict(tasks[0], stateDetail=detail, observationTasks=tasks[1:])
 
 
+def sample_position(result, frame, view):
+    """Describe the recorded position without treating a delayed sample as proof of stability."""
+    position = {key: frame[key] for key in ("sampleIndex", "stateIndex", "actualElapsedSeconds",
+                "triggerElapsedSeconds", "stability", "parameterValue") if key in frame}
+    position.update({key: view[key] for key in ("viewIndex", "sourceViewIndex", "viewRegion") if key in view})
+    position.setdefault("viewIndex", 0)
+    sample = frame.get("sampleIndex")
+    if sample == -1:
+        position["sampleRole"] = "baseline"
+    elif type(sample) is int and "stateIndices" in (result.get("stateBatch") or {}):
+        position["sampleRole"] = "follow_up" if sample % 2 else "switch"
+    return position
+
+
 def settled_sample_indices(result):
     """Return sample indices with complete delayed state evidence."""
     if "stateIndices" in (result.get("stateBatch") or {}):

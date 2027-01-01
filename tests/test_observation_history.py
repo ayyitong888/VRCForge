@@ -168,3 +168,20 @@ def test_review_reopens_the_original_local_preview_without_rereading_the_file(tm
         runtime_review.observation_index([source], source["actionId"], "f" * 32 + ":0")
     [other] = frame_requests(gateway.runtime_runs, {**question, "reviewedVisualReceiptIds": ["different"]})
     assert "nextRequest" not in other
+
+
+def test_partial_observation_reports_counts_without_publishing_or_borrowing_later_images(tmp_path):
+    gateway, _, _ = setup_gateway(tmp_path, [])
+    later = archived_read(gateway, tmp_path)
+    partial = {"actionId": "partial", "tool": runtime_review.READ,
+               "result": {"schema": "vrcforge.runtime_observation.v1", "jobId": "a" * 32,
+                          "avatarPath": "Root/ActualAvatar", "status": "partial", "ok": False, "verified": False,
+                          "requestedFrameCount": 14, "sampledFrameCount": 4, "error": "sampling deadline expired",
+                          "frames": [{"sampleIndex": i, "imagePath": "local-only"} for i in range(-1, 4)]}}
+    page = runtime_review.observation_index([partial, later], "partial", None)
+    assert page["sourceStatus"] == "partial" and page["sourceVerified"] is False
+    assert page["requestedFrameCount"] == 14 and page["sampledFrameCount"] == 4
+    assert page["sourceError"] == "sampling deadline expired"
+    assert not page["views"] and "local-only" not in str(page)
+    with pytest.raises(ValueError, match="verified completed"):
+        runtime_review.observation_index([partial, later], "partial", "a" * 32 + ":0")

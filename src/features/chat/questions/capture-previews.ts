@@ -1,12 +1,10 @@
 import { runtimeSessionForCapture } from "../media/chat-resource-uri";
-import type { AgentQuestion } from "../../../lib/api/types";
+import type { AgentQuestion, ReviewedCapture } from "../../../lib/api/types";
 import type { ConversationItem } from "../../../lib/chat-types";
 import { normalizeTimelineCaptures } from "../../../lib/chat-streaming";
 import { responseWithItemTimeline } from "../../../lib/chat-timeline-presentation";
 
-export type QuestionCapturePreview = {
-  resourceUri: string;
-  label: string;
+export type QuestionCapturePreview = Pick<ReviewedCapture, "resourceUri" | "label" | "observation"> & {
   sessionId: string;
   clientTurnId?: string;
 };

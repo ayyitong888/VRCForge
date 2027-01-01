@@ -256,7 +256,8 @@ def frame_images(frames):
     for frame in frames:
         yield frame
         for view in frame.get("additionalViews", []):
-            yield {**{k: frame[k] for k in ("sampleIndex", "unityFrame", "actualElapsedSeconds")}, **view}
+            yield {**{k: frame[k] for k in ("sampleIndex", "unityFrame", "actualElapsedSeconds", "stateIndex",
+                    "triggerElapsedSeconds", "stability", "parameterValue") if k in frame}, **view}
 
 
 def validate_result(payload, request, *, read_png=_checked_bytes):

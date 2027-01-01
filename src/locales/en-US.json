@@ -2730,6 +2730,11 @@
       "unread": "Unread task indices {{tasks}}",
       "uncovered": "Unmeasured regions {{regions}}",
       "preference": "Approval here records an appearance preference only. Technical checks remain open.",
+      "camera": "View {{index}}",
+      "baseline": "Baseline",
+      "switch": "Switch",
+      "follow_up": "Follow-up",
+      "transient": "Before stability was established, samples {{samples}} measured {{count}} protruding vertices.",
       "additionalCaptures": "Other review photos"
     },
     "label": "Agent question",

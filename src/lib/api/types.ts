@@ -1361,6 +1361,17 @@ export type AgentQuestionOption = {
 };
 
 export type ReviewedCapture = {
+  observation?: {
+    avatarPath: string;
+    avatarInstanceId?: number;
+    observationRunId?: string;
+    taskIndex?: number;
+    sampleIndex: number;
+    sampleRole?: "baseline" | "switch" | "follow_up";
+    viewIndex: number;
+    sourceViewIndex?: number;
+    actualElapsedSeconds?: number;
+  };
   resourceUri: string;
   clientTurnId: string;
   sessionId?: string;
@@ -1384,6 +1395,7 @@ export type QuestionReviewFacts = {
     stateIndex: number;
     coverageComplete: boolean;
     confirmedFindings: Array<{ region: string; confirmedProtrudingCount: number }>;
+    transientFindings?: Array<{ region: string; confirmedProtrudingCount: number; sampleIndices: number[] }>;
     unreadTaskIndices: number[];
     uncoveredRegions: string[];
   }>;

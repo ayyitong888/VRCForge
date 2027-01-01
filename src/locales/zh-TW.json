@@ -2717,6 +2717,11 @@
       "unread": "未讀取的子任務編號 {{tasks}}",
       "uncovered": "未測區域 {{regions}}",
       "preference": "在此通過只記錄外觀偏好，技術驗收仍待完成。",
+      "camera": "機位 {{index}}",
+      "baseline": "基準",
+      "switch": "剛切換",
+      "follow_up": "稍後複查",
+      "transient": "穩定性未確認時，取樣 {{samples}} 測到 {{count}} 個穿出頂點。",
       "additionalCaptures": "其他實拍"
     },
     "label": "智慧體提問",

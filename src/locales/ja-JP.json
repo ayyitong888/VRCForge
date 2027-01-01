@@ -2717,6 +2717,11 @@
       "unread": "未読のサブタスク番号 {{tasks}}",
       "uncovered": "未計測の領域 {{regions}}",
       "preference": "ここでの承認は見た目の好みとして記録されます。技術的な検証は未完了です。",
+      "camera": "視点 {{index}}",
+      "baseline": "切り替え前",
+      "switch": "切り替え直後",
+      "follow_up": "時間経過後",
+      "transient": "安定を確認する前のサンプル {{samples}} で、{{count}} 個の頂点の突き抜けを検出しました。",
       "additionalCaptures": "その他の確認写真"
     },
     "label": "エージェントの質問",

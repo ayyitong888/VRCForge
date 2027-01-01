@@ -327,8 +327,8 @@ def _provider_content(
     if uri:
         provenance["sourceUri"] = uri
     if cells:
-        keys = ("sampleIndex", "viewIndex", "viewRegion", "fileIndex")
-        provenance["jobId"] = cells[0]["jobId"]
+        keys = (*observation_sheets.POSITION_FIELDS, "fileIndex")
+        provenance.update({key: cells[0][key] for key in observation_sheets.SOURCE_FIELDS if key in cells[0]})
         provenance["views"] = [{key: cell[key] for key in keys if key in cell}
                                for cell in cells]
     if frame is not None:

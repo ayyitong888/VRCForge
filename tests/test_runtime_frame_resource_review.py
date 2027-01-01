@@ -41,6 +41,9 @@ def test_png_resource_bytes_pixels_and_recorded_identity_survive_reopen(tmp_path
     assert hashlib.sha256(decoded).hexdigest() == content["_meta"]["sha256"]
     assert content["mimeType"] == "image/png" and content["_meta"]["historical"] is True
     assert content["_meta"]["identity"]["executionTarget"] == target
+    assert content["_meta"]["observation"]["sampleIndex"] == 1
+    assert content["_meta"]["observation"]["actualElapsedSeconds"] == .5
+    assert reopened.read(frames[0]["resourceUri"])["contents"][0]["_meta"]["observation"]["sampleRole"] == "baseline"
     assert content["_meta"]["identity"]["avatarPath"] == "Root/ActualAvatar"
     with Image.open(io.BytesIO(decoded)) as image:
         assert image.size == (128, 128) and image.getpixel((0, 0)) == (13, 34, 56)

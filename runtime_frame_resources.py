@@ -9,6 +9,7 @@ import stat
 from pathlib import Path
 from PIL import Image
 from backend.common.media import MAX_IMAGE_SOURCE_BYTES
+from backend.unity.observation_series import sample_position
 
 RESOURCE_TYPE = "runtime_observation_frame"
 MAX_FRAME_BYTES = MAX_IMAGE_SOURCE_BYTES
@@ -77,6 +78,9 @@ def publish_verified_frames(registry, receipt, artifact_root, execution_target, 
     if not isinstance(frames, list) or not (1 if scene else 2) <= len(frames) <= (16 if scene else 33):
         raise ValueError("Verified observation frames missing or unbounded.")
     identity = {"executionTarget": execution_target or {}, **({"scenePath": receipt["scenePath"]} if scene else {"avatarPath": receipt["avatarPath"]}), "coreIdentity": receipt.get("coreIdentity"), "jobId": receipt["jobId"]}
+    if not scene:
+        identity.update({key: receipt[key] for key in ("observationRunId", "avatarInstanceId", "animatorInstanceId",
+                         "taskIndex", "parameterName") if key in receipt})
     # Only an absolute target root identifies a registry partition. publish_many
     # also compares it with the dispatch scope before committing the batch.
     target_root = (identity["executionTarget"].get("project") or {}).get("root")
@@ -87,6 +91,8 @@ def publish_verified_frames(registry, receipt, artifact_root, execution_target, 
         data = {"jobId": receipt["jobId"], "fileIndex": index, "artifactRoot": str(Path(artifact_root).resolve()),
             "imagePath": frame["imagePath"], "sha256": frame["sha256"], "mimeType": "image/png", "width": receipt["width"], "height": receipt["height"],
             "sampleIndex": frame["sampleIndex"], "unityFrame": frame["unityFrame"], "actualElapsedSeconds": frame["actualElapsedSeconds"]}
+        if not scene:
+            data["observation"] = sample_position(receipt, frame, frame)
         if "rendererProbes" in frame:
             data["rendererProbes"] = frame["rendererProbes"]
         read_png(data)  # Preflight every referenced file before publishing any frame.
@@ -105,4 +111,4 @@ def read_published_frame(envelope):
     content = _checked_bytes(data)
     return {"contents": [{"uri": envelope["uri"], "mimeType": "image/png", "blob": base64.b64encode(content).decode("ascii"),
         "_meta": {"identity": envelope["identity"], "sha256": data["sha256"], "capturedAt": envelope["capturedAt"], "stale": envelope["stale"], "historical": True,
-            **({"rendererProbes": data["rendererProbes"]} if "rendererProbes" in data else {})}}]}
+            **{key: data[key] for key in ("rendererProbes", "observation") if key in data}}}]}

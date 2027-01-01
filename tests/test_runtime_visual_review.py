@@ -94,6 +94,10 @@ def test_native_observation_frames_bind_to_exact_question_and_run(tmp_path):
     assert evidence["reviewFacts"]["observations"][0]["coverageComplete"]
     assert not evidence["reviewFacts"].get("status")
     assert [img["label"] for img in evidence["reviewedCaptures"]] == ["full","upper","lower"]
+    source = evidence["reviewedCaptures"][1]["observation"]
+    assert source["avatarPath"] == AVATAR and source["avatarInstanceId"] == 17
+    assert source["sourceViewIndex"] == 1 and source["sampleIndex"] == 1
+    assert source["actualElapsedSeconds"] == 2.4 and source["observationRunId"] == JOB
     service = _service(tmp_path, threading.RLock(), [])
     question = service.create({**args,"sessionId":"parent","projectRoot":"Project"})["question"]
     with pytest.raises(AgentQuestionServiceError,match="display"):
@@ -455,7 +459,7 @@ def test_successful_media_history_uses_the_post_budget_cells_only(monkeypatch):
     read["result"].pop("observationRunId")
     rows = []
     for index in range(5):
-        label = {"tool": read["tool"], "jobId": JOB,
+        label = {"tool": read["tool"], "jobId": JOB, "actionId": read["actionId"],
                  "views": [{"fileIndex": index, "sampleIndex": index // 3 - 1, "viewIndex": index % 3}]}
         rows.append({"runtimeToolMedia": True, "content": tool_images.MESSAGE_MARKER + " " + json.dumps(label),
                      "runtimeTurnMedia": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}]})
@@ -465,7 +469,10 @@ def test_successful_media_history_uses_the_post_budget_cells_only(monkeypatch):
     tool_images.guard_tool_request({}, {}, request)
     history = ToolMediaHistory(None)
     history.remember(rows, request["messages"], {"first"})
-    visual_review.record_seen([read], history)
+    pending = {**read, "actionId": "pending", "result": {"jobId": JOB, "status": "pending"}}
+    other_page = {**read, "actionId": "other_page"}
+    visual_review.record_seen([read, pending, other_page], history)
+    assert "modelSeenCaptureIds" not in pending and "modelSeenCaptureIds" not in other_page
     assert read["modelSeenCaptureIds"] == [f"{JOB}:{n}" for n in range(1, 5)]
 
 
@@ -498,3 +505,18 @@ def test_failed_model_dispatch_does_not_mark_any_image_seen(tmp_path):
     assert len(model.requests) == 2
     observed, = [s for s in turn["steps"] if s["tool"] == read["tool"]]
     assert "modelSeenCaptureIds" not in observed
+
+
+def test_first_sample_finding_is_not_erased_or_promoted_by_a_clean_delayed_sample():
+    steps = observation()
+    result = steps[-1]["result"]
+    result["stateBatch"] = {"stateIndices": [0], "additionalViews": [{}, {}]}
+    for frame in result["frames"][:2]:
+        frame["regions"][0]["measurement"]["meshCoverage"]["pairs"][0]["confirmedProtrudingCount"] = 3
+    result["frames"][1]["stability"] = "in_transition"
+    facts = prepare(steps)["_validatedVisualEvidence"]["reviewFacts"]
+    group, = facts["observations"]
+    assert not group["confirmedFindings"]
+    finding, = group["transientFindings"]
+    assert finding["sampleIndices"] == [0] and finding["confirmedProtrudingCount"] == 3
+    assert finding["taskIndices"] == [0] and facts.get("status") != "clipping"
