@@ -229,7 +229,7 @@ class CallBatch:
                 self.prefetch.append((current, self.child_id(step), *proposal))
             scope = current
 
-    def _skip_missing_inputs(self):
+    def _skip_missing_inputs(self, *, resuming=False):
         """A missing field bars its consumers, not the other reads in this run."""
         while self.index < len(self.steps):
             step = self.steps[self.index]
@@ -246,6 +246,10 @@ class CallBatch:
                 source = next(name for name, paths in step.dependencies.items() if field in paths)
                 self.source_id = self.source_id or source
                 self.blocked_inputs.append(field)
+                # Admission of a resumed call needs either a runnable read or a rejection.
+                # Never advance past a missing observation into the next write group.
+                if resuming and (self.index + 1 == len(self.steps) or self.steps[self.index + 1].target.write):
+                    raise
                 self.blocked_steps[step.id] = {"source": source, **exc.issues[0]}
                 self.index += 1
             else:
@@ -331,7 +335,7 @@ class CallBatch:
             result["sourceReceipt"] = {"executionId": self.call_id, "stepId": self.source_id or self.steps[self.index - 1].id}
         if self.committed:
             result["committedStepIds"] = self.committed
-            if self.stop_kind == "observation":
+            if self.stop_kind == "observation" or self.blocked_steps:
                 result.update(observationComplete=False, summary="写已提交、观察未完成")
         if self.failed_step_ids:
             result["failedStepIds"] = self.failed_step_ids
@@ -356,6 +360,7 @@ def next_action(turn, call, tools, catalog, project_root, classify):
                     plans=turn.preview_plans,
                 )
                 turn.batch.prior_observations = resume["receipt"]["observations"]
+                turn.batch._skip_missing_inputs(resuming=True)
             else:
                 turn.batch = CallBatch(call["id"], raw, tools, catalog, plans=turn.preview_plans,
                                        project_root=project_root)

@@ -288,3 +288,38 @@ def test_interruption_before_a_write_group_never_opens_the_transaction(group, mo
     assert content["observations"][0]["stepId"] == "source"
     if event == "steer":
         assert any("Hold off on changes." in str(msg.get("content")) for msg in model.requests[-1]["messages"])
+
+
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+def test_missing_post_write_output_keeps_independent_read_and_its_evidence(group, monkeypatch, mode):
+    def observations(steps):
+        steps.extend([
+            {"id": "missing", "tool": "vrcforge_read_text_file",
+             "arguments": {"path": {"$from": "source", "pointer": "/absent"}}},
+            {"id": "dependent", "tool": "vrcforge_read_text_file",
+             "arguments": {"path": {"$from": "missing", "pointer": "/path"}}},
+            {"id": "independent", "tool": "vrcforge_read_text_file", "arguments": {"path": "other"}},
+        ])
+
+    gateway, model = setup_group(group, monkeypatch, mode, propose=observations)
+    seen = []
+
+    def read(args):
+        seen.append(args["path"])
+        return {"path": "Assets/x.mat" if args["path"] == "manifest" else "other-file"}
+
+    gateway._tools["vrcforge_read_text_file"].handler = read
+    result = run(gateway, group["project"], message="Create the materials and inspect both files.")
+    if mode == "approval":
+        pending = gateway._approvals[result["approval_id"]]
+        group["owner"].approve(pending["id"])
+        applied = group["owner"].apply_approved({"approval_id": pending["id"]})
+        gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    receipt = batch_result(model)
+    assert len(group["apply"]) == 1 and seen == ["manifest", "other"], str(receipt)[-720:]
+    assert receipt["batch"]["committedStepIds"] == ["x", "y"]
+    assert receipt["batch"]["observationComplete"] is False
+    assert receipt["batch"]["notExecuted"] == ["missing", "dependent"]
+    assert receipt["batch"]["blockedSteps"]["missing"]["path"] == "steps[3].arguments.path"
+    assert receipt["observations"][-1]["stepId"] == "independent"
+    assert "other-file" in json.dumps(receipt["observations"][-1])

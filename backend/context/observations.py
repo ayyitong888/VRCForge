@@ -17,9 +17,10 @@ from backend.tools import contracts as tool_contracts
 from backend.tools.modes import model_operations
 from backend.context.directory import native_definition
 from backend.context.receipt_projection import compact_native_receipt
-from backend.context.receipt_summary import native_metadata, progress_summary, source_page_extent
+from backend.context.page_progress import source_completeness
+from backend.context.receipt_summary import native_metadata, progress_summary
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
-from external_tool_result_contract import OPERATION_PROGRESS_FIELDS, page_progress
+from external_tool_result_contract import OPERATION_PROGRESS_FIELDS
 from tool_usage_contract import tool_usage_description
 
 
@@ -46,24 +47,7 @@ def model_source_completeness(step: Mapping[str, object]) -> list[dict[str, obje
         return []
     if step.get("tool") == "vrcforge_read_tool_result" and "lookup" in result:
         return []  # Match pagination does not describe source completeness.
-    scopes = [("", result)] + [
-        ("/" + name, result[name])
-        for name in ("summary", "recognitionCoverage", "coverage", "paging")
-        if isinstance(result.get(name), Mapping)
-    ]
-    keys = ("truncated", "captureComplete", "menuTraversalComplete",
-            "candidateEnumerationComplete", "generalTopologyComplete",
-            "missingMatchProvesAbsence", "hasMore", "itemCount", "totalItems",
-            "skipped_resource_limit", "totalDiscoveredClips", "scannedClipCount",
-            "totalBindingCount", "matchedBindingCount", "returnedBindingCount",
-            "returnedKeyCount", "keyDetailsOmitted", "allSelectedDetailsReturned",
-            "clipOffset", "bindingOffset", "nextBindingOffset", "nextClipOffset")
-    nullable_offsets = ("nextBindingOffset", "nextClipOffset")
-    return [{"jsonPointer": pointer, "facts": facts}
-            for pointer, fields in scopes
-            if (facts := source_page_extent(page_progress(fields)) | {
-                key: fields[key] for key in keys if type(fields.get(key)) in (bool, int)
-                or (key in nullable_offsets and key in fields and fields[key] is None)})]
+    return source_completeness(result)
 
 
 def runtime_operation_state(observe: Mapping[str, object]) -> dict[str, object]:
