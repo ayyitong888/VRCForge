@@ -1,4 +1,5 @@
 """First-touch disk and editor evidence for a supervised write group."""
+import re
 from pathlib import Path
 
 from backend.unity import checkpoint_io
@@ -57,12 +58,43 @@ def editor_baseline(root, paths, scene):
     return report
 
 
+def _scene_objects(member, field):
+    """One member's relative bindings share the scene of its previewed objects, even on disk."""
+    items = member.get(field)
+    if not items:
+        return
+    target = member["arguments"].get("executionTarget") or {}
+    selected = target.get("scene") or {}
+    editor = (target.get("editor") or {}).get("coreInstanceId")
+    guids = set()
+    for item in items:
+        match = re.fullmatch(r"GlobalObjectId_V1-2-([0-9a-fA-F]{32})-[0-9]+-[0-9]+", item.get("globalObjectId") or "")
+        if match:
+            guids.add(match[1].lower())
+    if re.fullmatch(r"[0-9a-fA-F]{32}", selected.get("guid") or ""):
+        guids.add(selected["guid"].lower())
+    guids.discard("0" * 32)
+    for item in items:
+        yield {**item, "sceneGuids": guids, "editor": editor, "source": member["id"]}
+
+
 def _overlaps_removal(removed, reference):
-    if removed["globalObjectId"] and removed["globalObjectId"] == reference["globalObjectId"]:
-        return True
-    if not reference["scene"] or removed["scene"] != reference["scene"]:
+    same_id = removed["globalObjectId"] and removed["globalObjectId"] == reference["globalObjectId"]
+    path = removed["path"]
+    if not same_id and reference["path"] != path and not reference["path"].startswith(path + "/"):
         return False
-    return reference["path"] == removed["path"] or reference["path"].startswith(removed["path"] + "/")
+    # A path can be reused, and animation bindings still depend on that path.
+    # Conflicting identities do not prove either a shared object or independent edits.
+    scene_matches = {removed[key] == reference[key] for key in ("scene", "sceneGuids")
+                     if removed[key] and reference[key]}
+    other_editor = removed["editor"] and reference["editor"] and removed["editor"] != reference["editor"]
+    if not other_editor and len(removed["sceneGuids"]) <= 1 and len(reference["sceneGuids"]) <= 1:
+        if scene_matches == {False} and not same_id:
+            return False
+        if scene_matches == {True} and (same_id or not reference["globalObjectId"] or reference["path"] != path):
+            return True
+    raise ValueError(f"{removed['source']} and {reference['source']}: ambiguous object identity at {path}. "
+                     "Check the scene, editor and current binding.")
 
 
 def build_scope(root, members):
@@ -73,16 +105,16 @@ def build_scope(root, members):
     removed, retained = [], []
     saved = False
     for row in members:
-        for item in row.get("removedObjects", ()):
-            for source, reference in retained:
+        for item in _scene_objects(row, "removedObjects"):
+            for reference in retained:
                 if _overlaps_removal(item, reference):
-                    raise ValueError(f"{row['id']} removes {item['path']} still referenced by {source}.")
-            removed.append((row["id"], item))
-        for item in row.get("retainedObjects", ()):
-            for source, target in removed:
+                    raise ValueError(f"{row['id']} removes {item['path']} still referenced by {reference['source']}.")
+            removed.append(item)
+        for item in _scene_objects(row, "retainedObjects"):
+            for target in removed:
                 if _overlaps_removal(target, item):
-                    raise ValueError(f"{row['id']} needs {target['path']} already removed by {source}.")
-            retained.append((row["id"], item))
+                    raise ValueError(f"{row['id']} needs {target['path']} already removed by {target['source']}.")
+            retained.append(item)
         scene = row.get("scene")
         if row.get("persistence") == "memory" and not scene:
             raise ValueError(f"{row['id']}: no saved scene for durable recovery. Submit separately.")

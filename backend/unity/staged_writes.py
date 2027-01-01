@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from itertools import zip_longest
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
@@ -297,10 +298,10 @@ def wardrobe(handler: Any, arguments: dict[str, Any], prepare: Callable,
     for effect in plan_facts:
         paths = effect.get("onObjects") or []
         owner = effect.get("avatarPath")
-        for index, identity in enumerate(effect.get("objectGlobalObjectIds") or []):
-            path = f"{owner}/{paths[index]}" if owner and index < len(paths) else ""
+        for relative, identity in zip_longest(paths, effect.get("objectGlobalObjectIds") or []):
+            path = f"{owner}/{relative}" if owner and relative else ""
             references.append({"globalObjectId": identity, "path": path, "scene": reference_scene})
-        if owner and reference_scene:
+        if owner:
             references.extend({"globalObjectId": None, "path": f"{owner}/{path}", "scene": reference_scene}
                               for path in effect.get("offObjects") or [])
     if set(writes) & prior_directories:
