@@ -1,97 +1,181 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { createRequire } from "node:module";
+import { chromium } from "playwright";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
+// Keep both real change editors, the execution hook, API client and conversation history.
+const fixture = await build({
+  stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+    import { useState } from "react";
+    import { createRoot } from "react-dom/client";
+    import { useApprovalExecution } from "./src/features/approvals/use-approval-execution";
+    import { ScopedPendingApprovalCard } from "./src/components/approvals/scoped-pending-approval-card";
+    import { InlineApprovalCard } from "./src/components/chat/conversation-timeline";
+    import { ConversationCard } from "./src/components/chat/conversation-card";
+    import { buildChatHistory } from "./src/lib/conversation-utils";
+    import { initializeI18n, setLocale } from "./src/i18n";
+    const i18n = await initializeI18n();
+    await setLocale("en-US");
+    window.language = setLocale;
+    const noop = async () => {};
+    const owners = new Map([["session-a", "owner"], ["session-b", "continued"]]);
+    function Fixture() {
+      const [approval, setApproval] = useState(null);
+      const [notice, setRuntimeNotice] = useState("");
+      const [error, setError] = useState("");
+      const [receipts, append] = useState([]);
+      const items = approval ? [approval] : [];
+      const execution = useApprovalExecution({
+        endpoint: location.origin, activeRuntimeProjectPath: "E:/Unrelated", checkpointsVisible: false,
+        pendingApprovalItems: items, externalApprovalItems: [], setError, setRuntimeNotice,
+        appendToChat: (chat, item) => append(rows => [...rows, {chat, item}]),
+        chatIdForSessionId: id => owners.get(id) || "",
+        refresh: noop, refreshRuntimeRuns: noop, loadCheckpoints: noop, reloadChatStorageState: noop,
+      });
+      window.present = setApproval;
+      window.revise = () => execution.modifyApprovalInComposer(approval, "update");
+      window.receipts = receipts;
+      window.historyForModel = () => buildChatHistory([
+        { type: "user", id: "prior", text: "original instruction" },
+        ...receipts.filter(row => row.chat === "owner").map(row => row.item),
+      ], i18n.t.bind(i18n));
+      const pending = items.filter(execution.awaitingDecision);
+      return <>
+        <output id="error">{error}</output><output id="notice">{notice}</output>
+        <section id="chat">
+          <ScopedPendingApprovalCard key={approval?.id} approvals={pending} actions={execution.approvalActions}
+            onApprove={execution.approveShell} onReject={execution.rejectShell} onModifyApproval={execution.modifyApprovalInComposer} />
+        </section>
+        <section id="inline">{pending.map(item => <InlineApprovalCard key={item.id} approval={item}
+          action={execution.approvalActions[item.id]} onModify={execution.modifyApprovalInComposer} />)}</section>
+        {receipts.filter(row => row.item.type === "approval_revision").map(({item}) =>
+          <ConversationCard key={item.id} item={item} />)}
+      </>;
+    }
+    createRoot(document.querySelector("#root")).render(<Fixture />);
+  ` },
+  bundle: true, write: false, platform: "browser", format: "esm", jsx: "automatic", target: "es2022",
+});
+const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+try {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", error => { errors.push(error.message); console.error(error); });
+  const calls = [];
+  let response;
+  await page.route("**/*", route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.href === "https://approval.test/") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+    calls.push([request.method(), url.pathname, request.postDataJSON()]);
+    return route.fulfill({ json: response });
+  });
+  await page.goto("https://approval.test/");
+  await page.addScriptTag({ type: "module", content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => !!window.present);
+  const chat = page.locator("#chat"), inline = page.locator("#inline");
+  const decision = name => chat.getByRole("button", { name, exact: true });
+  const modify = page.getByRole("button", { name: "Modify", exact: true });
+  const receipts = () => page.evaluate(() => window.receipts);
+  const project = "E:/Original";
+  const scope = { expectedProjectRoot: project, globalOnly: false };
+  const base = { status: "pending", targetTool: "change_material", projectRoot: " " + project + " ",
+    taskContext: { sessionId: "session-a" }, arguments: { raw: "PRIVATE" }, paramsSummary: { path: "PRIVATE" },
+    preview: { command: "PRIVATE" }, allowFutureEligible: true };
+  async function present(id, extra = {}) {
+    await page.evaluate(item => window.present(item), { ...base, id, ...extra });
+    await chat.locator('[data-approval-id="' + id + '"]').waitFor();
+  }
+  await present("goal", { goalDeliveryId: "delivery" });
+  assert.equal(await modify.count(), 0);
+  await page.evaluate(() => window.revise());
+  await present("spent", { taskContext: { ...base.taskContext, approvalRevisionUsed: true } });
+  assert.equal(await modify.count(), 0);
+  assert.deepEqual(calls, []);
+  await present("revision/first");
+  assert.equal(await modify.count(), 2, "chat and inline cards both offer changes");
+  await decision("Modify").click();
+  const editor = chat.locator("[data-approval-revision-editor]");
+  await editor.getByRole("textbox").fill("  ");
+  assert.ok(await editor.getByRole("button", { name: "Request changes" }).isDisabled());
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual(calls, []);
+  const continuation = { ok: true, turnId: "next", session_id: "session-b", plan: { nextStep: "done", reply: "Resumed" } };
+  response = { ok: false, message: "Revision not recorded", continuation };
+  await inline.getByRole("button", { name: "Modify" }).click();
+  await inline.getByRole("textbox").fill("different slot");
+  await inline.getByRole("button", { name: "Request changes" }).click();
+  await page.locator("#error").getByText(response.message).waitFor();
+  assert.deepEqual(await receipts(), [], "failed revision cannot append a continuation");
+  const requestedAt = "2026-03-02T12:30:00Z";
+  response = { ok: true, approval: { ...base, revisionRequestedAt: requestedAt }, continuation };
+  await decision("Modify").click();
+  await editor.getByRole("combobox").click();
+  await page.getByRole("option", { name: "Wrong target" }).click();
+  await editor.getByRole("textbox").fill("  use the second slot  ");
+  await editor.getByRole("button", { name: "Request changes" }).click();
+  const receipt = page.locator("[data-approval-revision]");
+  await receipt.getByText("Revision attempt in progress.").waitFor();
+  assert.match(await receipt.innerText(), /use the second slot/);
+  const path = "/api/app/agent/approvals/";
+  const note = "Revise approval revision/first: change_material";
+  assert.deepEqual(calls, [
+    ["POST", path + "revision%2Ffirst/revision", { ...scope, reason: "different slot", denyReasonCode: "other", note }],
+    ["POST", path + "revision%2Ffirst/revision", { ...scope, reason: "use the second slot", denyReasonCode: "wrong_target", note }],
+  ]);
+  const rows = await receipts();
+  assert.deepEqual(rows.map(({ chat, item }) => [chat, item.type]), [["owner", "approval_revision"], ["continued", "agent"]]);
+  const { id, ...saved } = rows[0].item;
+  assert.deepEqual(saved, { type: "approval_revision", approvalId: "revision/first", targetTool: base.targetTool,
+    status: "retrying", reason: "use the second slot", note, denyReasonCode: "wrong_target", requestedAt, createdAt: requestedAt });
+  const history = await page.evaluate(() => window.historyForModel());
+  assert.deepEqual(history.map(item => item.text), ["original instruction"]);
+  assert.equal(await modify.count(), 0, "an accepted revision cannot reopen from a stale pending row");
 
-const hook = read("src/features/approvals/use-approval-execution.ts");
-const types = read("src/lib/chat-types.ts");
-const apiTypes = read("src/lib/api/types.ts");
-const runtimeApi = read("src/lib/api/agent-runtime.ts");
-const history = read("src/lib/conversation-utils.ts");
-const scopedCard = read("src/components/approvals/scoped-pending-approval-card.tsx");
-const workspace = read("src/components/chat/chat-history.tsx");
-const inputDock = read("src/components/chat/chat-approval.tsx");
-const pendingStrip = read("src/components/approvals/pending-approvals-strip.tsx");
-const runtimeSidebar = read("src/features/runtime/runtime-sidebar.tsx");
-const inlineCard = read("src/components/chat/conversation-card.tsx");
-const inlineTimeline = read("src/components/chat/conversation-timeline.tsx");
-const revisionEditor = read("src/components/approvals/approval-revision-editor.tsx");
-const app = read("src/App.tsx");
-const scope = read("src/lib/runtime-scope.ts");
+  await present("approve");
+  response = { ok: true, execution: { status: "needs_user_action", outcome: { summary: "Still waiting" } },
+    continuation: { ...continuation, session_id: undefined, sessionId: "session-b" } };
+  await decision("Allow once").click();
+  await page.waitForFunction(() => window.receipts.length === 4);
+  assert.deepEqual((await receipts()).slice(-2).map(({ chat, item }) => [chat, item.type, item.error]),
+    [["owner", "result", "Still waiting"], ["continued", "agent", undefined]]);
+  assert.deepEqual(calls.at(-1), ["POST", path + "approve/approve", scope]);
+  await present("future", { projectRoot: "" });
+  response = { ok: true, execution: { status: "awaiting_approval", outcome: { summary: "Pending review" } } };
+  await decision("Always allow this category").click();
+  await page.getByRole("menuitem").click();
+  await page.waitForFunction(() => window.receipts.length === 5);
+  assert.equal((await receipts()).at(-1).item.error, "Pending review");
+  assert.deepEqual(calls.at(-1), ["POST", path + "future/approve", { globalOnly: true, allowFutureCategory: true }]);
 
-assert.match(hook, /if \(approval\.goalDeliveryId\?\.trim\(\)\) \{\s*return;/);
-assert.match(hook, /const payload = await requestApprovalRevision/);
-assert.match(hook, /if \(!payload\.ok\)/);
-assert.match(hook, /denyReasonCode,/);
-assert.match(hook, /reason,/);
-assert.doesNotMatch(hook, /approval\.arguments|approval\.paramsSummary|approval\.preview/);
-assert.match(hook, /type: "approval_revision"/);
-assert.match(hook, /status: "retrying"/);
-assert.match(hook, /appendContinuation\(payload\.continuation\)/);
-assert.doesNotMatch(hook, /setInput\(|setAttachments\(|textContextAttachment/);
-assert.match(hook, /\["needs_user_action", "awaiting_approval"\]\.includes\(payload\.execution\?\.status \?\? ""\)/);
-assert.match(hook, /typeof payload\.execution\?\.outcome\?\.summary === "string"/);
-assert.match(hook, /error: payload\.execution\?\.error \|\| completionNotice/);
-assert.doesNotMatch(hook, /const resultChatId = taskSessionId \? ownerChatId : activeChatId;/);
-assert.match(hook, /if \(!taskSessionId \|\| !ownerChatId\)/);
-assert.match(hook, /appendToChat\(resultChatId/);
-const approveStart = hook.indexOf("async function approveShell");
-const approveEnd = hook.indexOf("async function rejectShell");
-const approve = hook.slice(approveStart, approveEnd);
-assert.doesNotMatch(approve, /appendToChat\(activeChatId/);
-assert.ok(
-  approve.indexOf("appendToChat(resultChatId") < approve.indexOf("appendContinuation(payload.continuation)"),
-  "approved execution result must be appended before its assistant continuation",
-);
-assert.match(scope, /approvalBelongsToRuntimeScope/);
-assert.match(app, /approvalBelongsToRuntimeScope/);
-assert.doesNotMatch(app, /const pendingApprovalItems = \(agentApprovals \?\? \[\]\)\.filter\(\s*\(item\) => item\.status === "pending",?\s*\)/);
-assert.doesNotMatch(app, /item\.status === "pending" \|\| item\.status === "approved"/);
-assert.match(scopedCard, /approval\.status === "pending"/);
-assert.match(pendingStrip, /approval\.status === "pending"/);
-assert.match(pendingStrip, /onClose\?: \(\) => void/);
-assert.match(app, /pendingApprovalPanelOpen/);
-assert.doesNotMatch(app, /activeView !== "chat" \|\| pendingApprovalPanelOpen/, "Settings never renders the project approval strip");
-assert.match(app, /approvalPanel=\{pendingApprovalPanelOpen \? \(\s*<PendingApprovalsStrip/, "the project fallback belongs inside the chat-only right sidebar");
-assert.match(app, /onOpenPendingApprovals=\{\(\) => \{[\s\S]*?openPendingApprovalOwner\(target\)/, "the status row navigates to an exact owner first");
-assert.match(app, /pendingApprovalOwner\(item, activityOwners\)\?\.id === displayChat\.id/, "the bottom card only receives approvals for its exact owning chat");
-assert.match(workspace, /onModifyApproval=\{onModifyApproval\}/);
-assert.match(inputDock, /<ScopedPendingApprovalCard approvals=\{approvalBlocks\}/);
-assert.match(inputDock, /onModifyApproval=\{onModifyApproval\}/);
-assert.match(runtimeSidebar, /<RuntimePendingItems\b[^>]*onOpenSummary=\{onOpenPendingApprovals\}/);
-const rejectStart = hook.indexOf("async function rejectShell");
-const rejectEnd = hook.indexOf("function clearApprovalAction");
-const reject = hook.slice(rejectStart, rejectEnd);
-assert.match(reject, /if \(!payload\.ok\)/);
-assert.ok(reject.indexOf("if (!payload.ok)") < reject.indexOf("appendContinuation"));
-const continuationStart = hook.indexOf("function appendContinuation");
-const continuationEnd = hook.indexOf("function pendingApprovalForResponse");
-const continuation = hook.slice(continuationStart, continuationEnd);
-assert.ok(continuationStart >= 0 && continuationEnd > continuationStart);
-assert.match(continuation, /response\.sessionId \|\| response\.session_id/);
-assert.match(continuation, /chatIdForSessionId\(ownerSessionId\)/);
-assert.match(continuation, /appendToChat\(ownerChatId/);
-assert.doesNotMatch(continuation, /appendToChat\(activeChatId/);
-assert.match(apiTypes, /taskContext\?: \{[\s\S]*sessionId\?: string;/);
-assert.match(runtimeApi, /continuation\?: AgentRuntimeResponse/);
-assert.match(types, /type: "approval_revision"/);
-assert.match(types, /approvalId: string;\s*targetTool: string;\s*requestedAt: string;\s*reason: string;\s*note: string;\s*denyReasonCode\?: string;\s*status: "retrying";/s);
-assert.doesNotMatch(history.slice(history.indexOf("export function buildChatHistory"), history.indexOf("export function visibleAgentDialogueText")), /approval_revision/);
-assert.match(scopedCard, /!approval\.goalDeliveryId\?\.trim\(\)/);
-assert.match(scopedCard, /approval\.taskContext\.approvalRevisionUsed !== true/);
-assert.match(scopedCard, /<ApprovalRevisionEditor/);
-assert.match(scopedCard, /<ApprovalAllowSplitButton[\s\S]*onApprove=\{onApprove\}/);
-assert.match(inlineTimeline, /!approval\.goalDeliveryId\?\.trim\(\)/);
-assert.match(inlineTimeline, /approval\.taskContext\.approvalRevisionUsed !== true/);
-assert.match(inlineTimeline, /<ApprovalRevisionEditor/);
-assert.match(revisionEditor, /disabled=\{disabled \|\| !reason\.trim\(\)\}/);
-assert.match(revisionEditor, /<AppSelect[\s\S]+?onValueChange=\{\(value\) => setReasonCode\(/);
-assert.match(revisionEditor, /onSubmit\(reason\.trim\(\), reasonCode\)/);
-assert.match(inlineCard, /data-approval-revision=/);
-assert.match(inlineCard, /approval\.revisionRetrying/);
-assert.doesNotMatch(inlineCard, /approval\.revisionAwaitingUserInput/);
+  await present("reject");
+  response = { ok: false, message: "Rejection failed", continuation };
+  await decision("Reject").click();
+  await page.locator("#error").getByText(response.message).waitFor();
+  assert.equal((await receipts()).length, 5);
+  response = { ok: true, continuation };
+  await decision("Reject").click();
+  await page.waitForFunction(() => window.receipts.length === 7);
+  assert.deepEqual((await receipts()).slice(-2).map(({ chat, item }) => [chat, item.type]), [["owner", "result"], ["continued", "agent"]]);
+  assert.deepEqual(calls.slice(-2), Array(2).fill(["POST", path + "reject/reject", scope]));
 
-console.log("approval revision UI contract passed");
+  await present("orphan", { taskContext: { sessionId: "missing" } });
+  const previous = calls.length;
+  const require = createRequire(import.meta.url);
+  for (const language of ["en-US", "zh-CN", "ja-JP", "zh-TW"]) {
+    const label = require("../src/locales/" + language + ".json").chat.linkTargetMissing;
+    await page.evaluate(code => window.language(code), language);
+    await page.evaluate(() => window.revise());
+    await page.locator("#notice").getByText(label, { exact: true }).waitFor();
+  }
+  assert.equal(calls.length, previous);
+  await page.evaluate(() => window.language("en-US"));
+  response = { ok: true, execution: { error: "Missing owner" }, continuation: { ...continuation, session_id: "missing" } };
+  await decision("Allow once").click();
+  await decision("Allow once").waitFor({ state: "detached" });
+  assert.equal((await receipts()).length, 7, "never route an unknown owner to the current chat");
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

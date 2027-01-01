@@ -1,172 +1,156 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
-import { createServer } from "node:http";
-import { createRequire } from "node:module";
-import { build } from "esbuild";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace, unity } from "./test_sidebar_project_navigation_ui.mjs";
 
-const root = process.cwd();
-const temp = await fs.mkdtemp(path.join(root, "tests", ".approval-auto-hide-"));
-const bundle = path.join(temp, "bundle.mjs");
-const app = (await fs.readFile(path.join(root, "src/App.tsx"), "utf8")).replaceAll("\r\n", "\n");
-const revealEffect = app.match(/  useEffect\(\(\) => \{\n    if \(!rightSidebarVisible \|\| modalOverlayActive[\s\S]*?\n  \}, \[rightSidebarVisible, modalOverlayActive, externalMcpApprovalItems, expandRightSidebar\]\);/)?.[0];
-assert.ok(revealEffect, "exercise the production external approval reveal effect");
-const entry = `
-import React, { useEffect } from "react";
-import { createRoot } from "react-dom/client";
-import { ScopedPendingApprovalCard } from ${JSON.stringify(path.join(root, "src/components/approvals/scoped-pending-approval-card.tsx"))};
-import { PendingApprovalsStrip } from ${JSON.stringify(path.join(root, "src/components/approvals/pending-approvals-strip.tsx"))};
-import { useApprovalExecution } from ${JSON.stringify(path.join(root, "src/features/approvals/use-approval-execution.ts"))};
-import { useWorkspaceLayout } from ${JSON.stringify(path.join(root, "src/app/shell/use-workspace-layout.ts"))};
-const approval = { id: "approval-1", status: "pending", taskContext: { approvalRevisionUsed: false } };
-function Fixture() {
-  const [reveal, setReveal] = React.useState(null);
-  const [externalMcpApprovalItems, setExternalApprovals] = React.useState([]);
-  const [rightSidebarVisible, setRightSidebarVisible] = React.useState(true);
-  const [subAgentSidebarOpen, setSubAgentSidebarOpen] = React.useState(false);
-  const [selectedSubAgentPanelOpen, setSelectedSubAgentPanelOpen] = React.useState(false);
-  const [pendingApprovalPanelOpen, setPendingApprovalPanelOpen] = React.useState(false);
-  const revealedExternalApprovalIds = React.useRef(new Set());
-  const modalOverlayActive = false;
-  const { rightSidebarCollapsed, toggleRightSidebar, expandRightSidebar } = useWorkspaceLayout({
-    rightSidebarVisible, modalOverlayActive, subAgentSidebarActive: subAgentSidebarOpen || selectedSubAgentPanelOpen,
-    keepRightSidebarOpen: pendingApprovalPanelOpen,
-  });
-  ${revealEffect}
-  const actions = useApprovalExecution({
-    endpoint: window.location.origin, activeRuntimeProjectPath: "D:/DifferentProject", checkpointsVisible: false,
-    pendingApprovalItems: [], externalApprovalItems: externalMcpApprovalItems,
-    setRuntimeNotice: () => {}, setError: (error) => { if (error) window.externalApprovalError = error; },
-    appendToChat: () => { window.externalApprovalAppended = true; }, chatIdForSessionId: () => "wrong-chat",
-    refresh: async () => {
-      setExternalApprovals([]);
-      window.externalApprovalRefreshes = (window.externalApprovalRefreshes || 0) + 1;
-    },
-    refreshRuntimeRuns: async () => {}, loadCheckpoints: async () => {}, reloadChatStorageState: async () => false,
-  });
-  window.showExternalApproval = (id) => setExternalApprovals([{
-    id, status: "pending", projectRoot: "D:/ExternalProject", approvalChannel: "external_mcp_confirmation",
-  }]);
-  window.setExternalWorkspaceMode = (mode) => {
-    setRightSidebarVisible(mode !== "settings");
-    if (rightSidebarCollapsed !== (mode === "collapsed")) toggleRightSidebar();
-    setSubAgentSidebarOpen(mode === "subagent");
-    setSelectedSubAgentPanelOpen(mode === "subagent");
-  };
-  return React.createElement("main", null,
-    React.createElement("button", { onClick: () => setReveal({ approvalId: approval.id }) }, "Open pending approval"),
-    React.createElement("section", { "data-scoped": true }, React.createElement(ScopedPendingApprovalCard, {
-      approvals: [approval], actions: {}, disabled: false, reveal, onApprove: () => {}, onReject: () => {}, onModifyApproval: () => {},
-    })),
-    React.createElement("section", { "data-strip": true }, React.createElement(PendingApprovalsStrip, {
-      approvals: [approval], actions: {}, loading: false, onApprove: () => {}, onReject: () => {},
-    })),
-    React.createElement("section", { "data-external": true }, rightSidebarVisible && !rightSidebarCollapsed &&
-      (subAgentSidebarOpen || selectedSubAgentPanelOpen ? React.createElement("div", null, "Sub-agent view") :
-        pendingApprovalPanelOpen && React.createElement(PendingApprovalsStrip, {
-          approvals: externalMcpApprovalItems, actions: actions.approvalActions, loading: false,
-          onApprove: actions.approveShell, onReject: actions.rejectShell, onClose: () => setPendingApprovalPanelOpen(false),
-        }))),
-  );
-}
-createRoot(document.getElementById("root")).render(React.createElement(Fixture));
-`;
-await build({
-  stdin: { contents: entry, resolveDir: root, sourcefile: "approval-auto-hide-entry.mjs" },
-  outfile: bundle, bundle: true, format: "iife", platform: "browser",
-  plugins: [{ name: "approval-auto-hide-mocks", setup(plugin) {
-    plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "translation", namespace: "approval" }));
-    plugin.onResolve({ filter: /^lucide-react$/ }, () => ({ path: "icons", namespace: "approval" }));
-    plugin.onResolve({ filter: /approval-presentation$/ }, () => ({ path: "presentation", namespace: "approval" }));
-    plugin.onResolve({ filter: /ui\/(button|badge|data-line)$/ }, (args) => ({ path: args.path.split("/").at(-1), namespace: "approval" }));
-    plugin.onResolve({ filter: /approval-(allow-split-button|revision-editor)$/ }, (args) => ({ path: args.path.split("/").at(-1), namespace: "approval" }));
-    plugin.onLoad({ filter: /.*/, namespace: "approval" }, (args) => ({
-      contents: {
-        translation: 'export const useTranslation=()=>({t:(key,fallback)=>({"approval.blockingTitle":"Approval","approval.blockingDescription":"Review this request","approval.contextDetails":"Details","approval.presentation.project":"Project","approval.presentation.rollback":"Rollback","approval.reject":"Reject","approval.modify":"Modify","approval.modifyCancel":"Cancel edit","approval.modifyConfirm":"Submit","approval.revisionCategoryLabel":"Category","approval.revisionReasonPrompt":"Reason","approval.revisionReasonPlaceholder":"Explain"}[key]||fallback||key)});',
-        icons: 'export const ChevronDown=()=>null; export const Pencil=()=>null; export const X=()=>null; export const AlertTriangle=()=>null;',
-        presentation: 'export const presentApproval=()=>({title:"Pending approval",summary:"Review",project:"Project",rollback:"Rollback",technicalDetails:{}});',
-        button: 'import React from "react"; export const Button=({children,...props})=>React.createElement("button",props,children);',
-        badge: 'import React from "react"; export const Badge=({children,...props})=>React.createElement("span",props,children);',
-        "data-line": 'import React from "react"; export const DataLine=({label,value})=>React.createElement("div",null,label,value);',
-        "approval-allow-split-button": 'import React from "react"; export const ApprovalAllowSplitButton=({disabled,onApprove,approvalId})=>React.createElement("button",{disabled,onClick:()=>onApprove(approvalId)},"Approve");',
-        "approval-revision-editor": 'import React,{useState} from "react"; export function ApprovalRevisionEditor({onCancel,onSubmit}){const [reason,setReason]=useState(""); return React.createElement("div",null,React.createElement("textarea",{value:reason,onChange:e=>setReason(e.target.value),"data-draft":true}),React.createElement("button",{onClick:onCancel},"Cancel"),React.createElement("button",{onClick:()=>onSubmit(reason,"other")},"Submit"));}',
-      }[args.path], loader: "js", resolveDir: root,
-    }));
-  } }],
+const owner = history("owner", unity);
+const other = history("other", unity);
+const approval = {
+  id: "operation-id", status: "pending", targetTool: "vrcforge_write_animation_curve",
+  riskLevel: "raw-internal-risk", projectRoot: unity.path, allowFutureEligible: true,
+  taskContext: { sessionId: owner.sessionId, clientTurnId: "turn", objective: "Review change" },
+};
+owner.items.push({
+  id: "waiting", type: "agent", createdAt: owner.createdAt,
+  response: { ok: true, sessionId: owner.sessionId, clientTurnId: "turn", turnId: "run",
+    status: "blocked", approvalId: approval.id, plan: { nextStep: "needs_user_action", completionGate: { reason: "approval_pending" } } },
 });
-const script = await fs.readFile(bundle, "utf8");
-const server = createServer((_request, response) => {
-  response.writeHead(200, { "content-type": "text/html" });
-  response.end(`<div id="root"></div><script>${script}</script>`);
-});
-server.listen(0, "127.0.0.1");
-const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
-let browser;
+const approvals = [approval, { ...approval, id: "settled", status: "approved" },
+  { ...approval, id: "another-project", projectRoot: "E:/other" }];
+const worker = { id: "worker", displayName: "Reviewer", task: "Review", role: "llm_readonly", status: "running",
+  parentChatId: owner.id, parentSessionId: owner.sessionId, revision: 2, createdAt: owner.createdAt };
+let external = [];
+const decisions = [];
+const fixture = await createStartupBrowserFixture();
 try {
-  browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
-  const page = await browser.newPage();
-  await page.clock.install();
-  await page.goto(`http://127.0.0.1:${server.address().port}`);
-  const scoped = page.locator("[data-scoped]");
-  const strip = page.locator("[data-strip]");
-  await scoped.getByRole("button", { name: "Modify" }).click();
-  const draft = scoped.locator("[data-draft]");
-  await draft.fill("keep this approval draft");
-  await page.clock.runFor(30_000);
-  assert.equal(await scoped.locator("[data-approval-reopen]").count(), 0, "editing pauses auto-hide for the scoped approval");
-  assert.equal(await draft.inputValue(), "keep this approval draft", "editing preserves the draft while the timer runs");
-  assert.equal(await strip.locator("[data-approval-reopen]").count(), 1, "idle approval strip collapses after 30 seconds");
-  await scoped.getByRole("button", { name: "Cancel", exact: true }).click();
-  await page.clock.runFor(30_000);
-  assert.equal(await scoped.locator("[data-approval-reopen]").count(), 1, "scoped approval collapses after editing ends and the idle interval elapses");
-  await page.getByRole("button", { name: "Open pending approval" }).click();
-  await scoped.locator('[data-approval-id="approval-1"]').waitFor();
-  assert.equal(await scoped.getByRole("button", { name: "Approve" }).count(), 1, "navigation reopens the exact pending approval without taking a decision");
-  await strip.locator("[data-approval-reopen]").click();
-  assert.equal(await strip.getByRole("button", { name: "Approve" }).count(), 1, "collapsed approval strip can be reopened");
-  const external = page.locator("[data-external]");
-  const externalCard = external.getByText("workspace.externalAgent", { exact: true });
-  await page.evaluate(() => {
-    window.setExternalWorkspaceMode("settings");
-    window.showExternalApproval("mcpop_visibility");
+  const { page, requests, errors, composer } = await openWorkspace(fixture.openStartup, {
+    chats: [other, owner], selectedProjectPath: unity.path, approvals,
+    beforeNavigate: page => page.clock.install(),
+    async respond({ path, method, body }, route, bootstrap) {
+      // Return accepted conversation items on subsequent history reads.
+      if (path === "/api/app/chats/single" && body.chatId === owner.id) {
+        for (const item of Object.values(body.chatPatch?.newItems ?? {})) {
+          if (!owner.items.some(existing => existing.id === item.id)) owner.items.push(item);
+        }
+      }
+      bootstrap.externalMcpConfirmations = external;
+      const reply = async json => {
+        await route.fulfill({ json, headers: { "Access-Control-Allow-Origin": "*" } });
+        return true;
+      };
+      if (path === "/api/app/runtime/snapshot") return reply({ ok: true, approvals: { approvals } });
+      if (path === "/api/app/sub-agents") return reply({ ok: true, tasks: [worker], count: 1, roles: [] });
+      if (path.startsWith("/api/app/agent/approvals/") && method === "POST") {
+        decisions.push([path, body]);
+        if (path.endsWith("/revision")) {
+          approvals[0] = { ...approval, status: "rejected" };
+          return reply({ ok: true, approval: approvals[0] });
+        }
+        external = [];
+        return reply({ ok: true, continuation: { ok: true, sessionId: owner.sessionId, turnId: "external-turn",
+          plan: { nextStep: "done", reply: "External reply must not enter this chat" } } });
+      }
+    },
   });
-  await page.clock.runFor(50);
-  assert.equal(await externalCard.count(), 0, "the external approval does not appear on the settings view");
-  await page.evaluate(() => window.setExternalWorkspaceMode("collapsed"));
-  await externalCard.waitFor();
-  await page.clock.runFor(30_000);
-  assert.equal(await external.getByRole("button", { name: "Approve", exact: true }).count(), 1, "pending external approvals stay expanded");
-  await external.getByRole("button", { name: "common.close" }).click();
-  await externalCard.waitFor({ state: "hidden" });
-  await page.evaluate(() => window.showExternalApproval("mcpop_visibility"));
-  await page.clock.runFor(50);
-  assert.equal(await externalCard.count(), 0, "bootstrap refresh does not reopen the same dismissed request");
-  await page.evaluate(() => window.setExternalWorkspaceMode("subagent"));
-  await external.getByText("Sub-agent view", { exact: true }).waitFor();
-  const decisions = [];
-  await page.route("**/api/app/agent/approvals/mcpop_*/**", async (route) => {
-    decisions.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
-    await route.fulfill({ json: { ok: true, continuation: { sessionId: "another-session", turnId: "external-turn" } } });
-  });
-  for (const [index, decision] of ["approve", "reject"].entries()) {
-    const id = `mcpop_${decision}`;
-    await page.evaluate((approvalId) => window.showExternalApproval(approvalId), id);
-    await externalCard.waitFor();
-    const action = external.getByRole("button", { name: decision === "approve" ? "Approve" : "Reject", exact: true });
-    await action.click();
-    await page.waitForFunction((count) => window.externalApprovalRefreshes === count, index + 1);
-    await action.waitFor({ state: "hidden" });
+  const strip = page.locator("[data-runtime-approval-panel]");
+  const scoped = page.locator("[data-scoped-pending-approval]");
+  const status = page.locator('[data-runtime-pending-kind="approval"]');
+  await page.locator("[data-empty-chat-content]").waitFor();
+  await page.locator('[data-vrcforge-chat-id="other"]').click();
+  await page.getByText("other original transcript", { exact: true }).first().waitFor();
+  await status.getByText(/owner history/).waitFor();
+  assert.ok(await page.locator("[data-chat-history-scroll]").isVisible());
+  assert.equal(await page.locator("[data-approval-id]").count(), 0);
+  await status.click();
+  await page.getByText("owner original transcript", { exact: true }).first().waitFor();
+  for (const surface of [strip, scoped]) {
+    const card = surface.locator("[data-approval-id]");
+    await card.waitFor();
+    assert.equal(await card.getAttribute("data-approval-id"), approval.id);
+    const summary = await card.innerText();
+    assert.ok(summary.includes(unity.name) && summary.includes(en.approval.presentation.rollback));
+    assert.ok(!summary.includes(approval.riskLevel));
+    await card.locator("summary").click();
+    await card.getByText(/raw-internal-risk/).waitFor();
+    await card.locator("summary").click();
   }
-  assert.deepEqual(decisions, ["approve", "reject"].map((decision) => [
-    `/api/app/agent/approvals/mcpop_${decision}/${decision}`,
+  await scoped.getByRole("button", { name: "Modify", exact: true }).click();
+  const editor = scoped.locator("[data-approval-revision-editor]");
+  await editor.getByRole("textbox").fill("keep this approval draft");
+  await page.clock.fastForward(30_100);
+  const sidebarToggle = page.locator("aside [data-approval-reopen]");
+  await sidebarToggle.waitFor();
+  assert.equal(await editor.getByRole("textbox").inputValue(), "keep this approval draft");
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.clock.fastForward(30_100);
+  await scoped.waitFor({ state: "hidden" });
+  await sidebarToggle.click();
+  await strip.getByRole("button", { name: "Allow once", exact: true }).waitFor();
+  await status.click();
+  await scoped.getByRole("button", { name: "Allow once", exact: true }).waitFor();
+  assert.deepEqual(decisions, [], "navigation must not accept a pending request");
+
+  const externalLabel = strip.getByText(en.workspace.externalAgent, { exact: true });
+  async function refreshWith(id) {
+    external = [{ id, status: "pending", projectRoot: "D:/ExternalProject", approvalChannel: "external_mcp_confirmation" }];
+    const reply = page.waitForResponse(response => new URL(response.url()).pathname === "/api/app/bootstrap");
+    await page.clock.fastForward(5500);
+    await (await reply).finished();
+    await page.clock.runFor(50);
+  }
+  await page.getByRole("button", { name: "Hide runtime sidebar", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const back = page.getByRole("button", { name: "Back to App" });
+  await back.waitFor();
+  await refreshWith("mcpop_visibility");
+  assert.equal(await strip.count(), 0, "settings never hosts a project or external decision");
+  await back.press("Enter");
+  await externalLabel.waitFor();
+  await page.clock.fastForward(30_100);
+  assert.ok(await externalLabel.isVisible(), "external requests must stay open");
+  await strip.getByRole("button", { name: "Close", exact: true }).click();
+  await strip.waitFor({ state: "hidden" });
+  await refreshWith("mcpop_visibility");
+  assert.equal(await strip.count(), 0, "a dismissed request stays closed after polling");
+  await page.locator("[data-vrcforge-open-subagent-surface]").click();
+  const subagents = page.locator("[data-vrcforge-subagent-sidebar-list]");
+  await subagents.waitFor();
+  for (const decision of ["approve", "reject"]) {
+    const id = "mcpop_" + decision;
+    await refreshWith(id);
+    const card = strip.locator('[data-approval-id="' + id + '"]');
+    await card.getByText(en.workspace.externalAgent, { exact: true }).waitFor();
+    assert.equal(await subagents.count(), 0);
+    assert.equal(await card.getByRole("button", { name: "Modify" }).count(), 0);
+    await card.getByRole("button", { name: decision === "approve" ? "Allow once" : "Reject", exact: true }).click();
+    await card.waitFor({ state: "detached" });
+  }
+  assert.deepEqual(decisions, ["approve", "reject"].map(decision => [
+    "/api/app/agent/approvals/mcpop_" + decision + "/" + decision,
     { expectedProjectRoot: "D:/ExternalProject", globalOnly: false },
   ]));
-  assert.equal(await page.evaluate(() => window.externalApprovalAppended), undefined);
-  assert.equal(await page.evaluate(() => window.externalApprovalError), undefined);
-  console.log("pending approval browser regression: automatic external card reveal, persistence and cross-project decisions passed");
+  assert.equal(await page.getByText("External reply must not enter this chat").count(), 0);
+  assert.equal(requests.some(({ path, body }) => path === "/api/app/chats/single" &&
+    JSON.stringify(body).includes("external-turn")), false);
+  await status.click();
+  await scoped.getByRole("button", { name: "Modify", exact: true }).waitFor();
+  await composer.fill("Keep this unsent message");
+  assert.ok(await page.locator("[data-composer-send]").isDisabled());
+  await scoped.getByRole("button", { name: "Modify", exact: true }).click();
+  await editor.getByRole("textbox").fill("Change the requested curve");
+  const stored = page.waitForResponse(response => new URL(response.url()).pathname === "/api/app/chats/single"
+    && owner.items.some(item => item.type === "approval_revision"));
+  await editor.getByRole("button", { name: "Request changes" }).click();
+  await stored;
+  // Returning from Settings restores the reading position before the new receipt.
+  await page.getByRole("button", { name: "Jump to latest" }).click();
+  await page.locator("[data-approval-revision]").getByText(/Change the requested curve/).waitFor();
+  assert.equal(owner.items.filter(item => item.type === "approval_revision" && item.approvalId === approval.id).length, 1);
+  assert.equal(await composer.inputValue(), "Keep this unsent message");
+  assert.equal(decisions.length, 3);
+  assert.equal(decisions[2][0], "/api/app/agent/approvals/" + approval.id + "/revision");
+  assert.equal(decisions[2][1].expectedProjectRoot, unity.path);
+  assert.equal(await page.locator("[data-approval-id]").count(), 0);
+  assert.deepEqual(errors, []);
 } finally {
-  await browser?.close();
-  await new Promise((resolve) => server.close(resolve));
-  await fs.rm(temp, { recursive: true, force: true });
+  await fixture.close();
 }

@@ -15,6 +15,27 @@ const bundle = await build({
       import { createRoot } from "react-dom/client";
       import { useDashboardProjectSelection } from "./src/app/navigation/use-dashboard-project-selection";
 
+      import { mockIPC } from "@tauri-apps/api/mocks";
+
+      const params = new URLSearchParams(location.search);
+      window.__fixtureSelectionCalls = [];
+      window.commands = [];
+      if (!params.has("http")) mockIPC(async (command, { request }) => {
+        window.commands.push(command);
+        if (command === "refresh_unity_readiness") return { health: { connected: true } };
+        if (command !== "select_unity_project") throw Error("Unexpected IPC " + command);
+        const { projectPath } = request;
+        window.__fixtureSelectionCalls.push(projectPath);
+        if (projectPath === "/fixture/a") {
+          await new Promise(resolve => { window.__resolveFixtureA = resolve; });
+        }
+        if (params.has("mismatch")) return { selectedProjectPath: "/fixture/different" };
+        if (!params.has("verify")) {
+          window.dispatchEvent(new CustomEvent("fixture-runtime-selected", { detail: projectPath }));
+        }
+        return { selectedProjectPath: projectPath };
+      });
+      const applyConfirmedHealth = (endpoint, health) => { window.health = health; };
       function Fixture() {
         const restored = new URLSearchParams(window.location.search).has("restored");
         const [projectPath, setProjectPath] = useState("/fixture/original");
@@ -23,6 +44,7 @@ const bundle = await build({
         const [activeChatId, setActiveChatId] = useState(restored ? "chat-1" : "");
         const [navigationOnly, setNavigationOnly] = useState(false);
         const [runtimeConnected, setRuntimeConnected] = useState(!restored);
+        const [error, setError] = useState("");
         const [navigations, setNavigations] = useState([]);
         useEffect(() => {
           const onSelected = (event) => setConfirmedProjectPath(event.detail);
@@ -30,7 +52,7 @@ const bundle = await build({
           return () => window.removeEventListener("fixture-runtime-selected", onSelected);
         }, []);
         useDashboardProjectSelection({
-          endpoint: "http://fixture",
+          endpoint: location.origin,
           runtimeConnected,
           projectPath,
           projectType,
@@ -41,8 +63,8 @@ const bundle = await build({
             setNavigations((current) => [...current, path]);
             setProjectPath(path);
           },
-          applyConfirmedHealth: () => undefined,
-          setError: () => undefined,
+          applyConfirmedHealth,
+          setError,
         });
         return <>
           <button id="external-c" onClick={() => window.dispatchEvent(new CustomEvent("fixture-runtime-selected", { detail: "/fixture/external" }))}>external</button>
@@ -57,6 +79,7 @@ const bundle = await build({
           <button id="clear-project" onClick={() => setProjectPath("")}>clear project</button>
           <button id="open-deep-link" onClick={() => { setNavigationOnly(true); setActiveChatId("linked"); setProjectPath("/fixture/linked"); }}>open link</button>
           <button id="confirm-deep-link-project" onClick={() => setNavigationOnly(false)}>manual action</button>
+          <output id="error">{error}</output>
           <pre id="state">{JSON.stringify({ projectPath, confirmedProjectPath, projectType, activeChatId, runtimeConnected, navigations })}</pre>
         </>;
       }
@@ -67,33 +90,7 @@ const bundle = await build({
   write: false,
   format: "iife",
   platform: "browser",
-  plugins: [{
-    name: "fixture-api",
-    setup(buildApi) {
-      buildApi.onResolve({ filter: /^\.\.\/\.\.\/lib\/api$/ }, () => ({ path: "fixture-api", namespace: "fixture-api" }));
-      buildApi.onLoad({ filter: /^fixture-api$/, namespace: "fixture-api" }, () => ({
-        loader: "ts",
-        contents: `
-          const calls = [];
-          window.__fixtureSelectionCalls = calls;
-          export async function refreshUnityReadiness() { return { health: {} }; }
-          export async function selectUnityProject(_endpoint, projectPath) {
-            calls.push(projectPath);
-            if (projectPath === "/fixture/a") {
-              return new Promise((resolve) => {
-                window.__resolveFixtureA = () => {
-                  window.dispatchEvent(new CustomEvent("fixture-runtime-selected", { detail: projectPath }));
-                  resolve({ selectedProjectPath: projectPath });
-                };
-              });
-            }
-            window.dispatchEvent(new CustomEvent("fixture-runtime-selected", { detail: projectPath }));
-            return { selectedProjectPath: projectPath };
-          }
-        `,
-      }));
-    },
-  }],
+  define: { "import.meta.url": JSON.stringify("http://fixture.test/selection.js") },
 });
 
 const server = createServer((_request, response) => {
@@ -109,6 +106,7 @@ try {
   const readState = async (page) => JSON.parse(await page.locator("#state").textContent());
   const openFixture = async (query = "") => {
     const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
     await page.goto(`http://127.0.0.1:${server.address().port}/${query}`);
     await page.locator("#state").waitFor();
     return page;
@@ -247,6 +245,43 @@ try {
     assert.equal(state.projectPath, "/fixture/external");
     assert.deepEqual(state.navigations, ["/fixture/external"]);
     assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), ["/fixture/a", "/fixture/external"]);
+    await page.close();
+  }
+
+  {
+    const page = await openFixture("?verify");
+    await page.locator("#pick-a").click();
+    await page.waitForFunction(() => Boolean(window.__resolveFixtureA));
+    assert.deepEqual(await page.evaluate(() => window.commands), ["select_unity_project"]);
+    await page.evaluate(() => window.__resolveFixtureA());
+    await page.waitForFunction(() => window.health?.connected);
+    assert.deepEqual(await page.evaluate(() => window.commands), ["select_unity_project", "refresh_unity_readiness"]);
+    await page.close();
+  }
+  {
+    const page = await openFixture("?mismatch");
+    await page.locator("#pick-b").click();
+    await page.getByText(/did not confirm the selected Unity project/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.commands), ["select_unity_project"]);
+    assert.equal((await readState(page)).confirmedProjectPath, "/fixture/original");
+    await page.close();
+  }
+  {
+    const page = await openFixture("?http");
+    const calls = [];
+    await page.route("**/api/**", route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      calls.push([request.method(), path, request.postData() && request.postDataJSON()]);
+      return route.fulfill({ json: path === "/api/state"
+        ? { selectedProjectPath: "/FIXTURE/B" } : { health: { connected: true } } });
+    });
+    await page.locator("#pick-b").click();
+    await page.waitForFunction(() => window.health?.connected);
+    assert.deepEqual(calls, [
+      ["POST", "/api/state", { projectPath: "/fixture/b" }],
+      ["POST", "/api/app/unity/readiness/refresh", null],
+    ]);
     await page.close();
   }
 

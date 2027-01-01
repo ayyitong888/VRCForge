@@ -60,95 +60,14 @@ if (!fs.existsSync(settingsPath)) {
 
 assertFile(path.join(frontendDir, "index.html"), "Frontend build output is missing. Run the frontend build first.");
 assertFile(path.join(root, "src-tauri", "tauri.conf.json"), "Tauri config is missing.");
-assertSourceContract(
-  path.join(root, "src", "components", "approvals", "scoped-pending-approval-card.tsx"),
-  ["allowFutureEligible", "allowFutureCategory", "data-scoped-pending-approval"],
-  "Scoped approval UI must expose the guarded once/future/reject actions.",
-);
-assertSourceContract(
-  path.join(root, "src", "components", "chat", "chat-input-dock.tsx"),
-  [
-    "pendingReplyQuestion",
-    "submissionBlocked={!pendingReplyQuestion",
-    "data-chat-composer-dock",
-    "composerDraftStore: draftStore",
-    "queue?.(composerSending)",
-    "approvalBlocks={approvalBlocks}",
-  ],
-  "The chat input dock must retain draft, question, queue, submission, and dock behavior.",
-);
-assertSourceContract(
-  path.join(root, "src", "components", "chat", "chat-workspace.tsx"),
-  ["history: ReactNode", "dock: ReactNode", "{history}", "{dock}"],
-  "The chat workspace must compose only the history and input presentations.",
-);
-assertSourceContract(
-  path.join(root, "src", "components", "chat", "chat-history.tsx"),
-  ["data-empty-chat-content", "<ChatHistoryViewport"],
-  "The extracted chat history owner must retain its empty and scrollable states.",
-);
-assertSourceContract(
-  path.join(root, "src", "components", "chat", "chat-approval.tsx"),
-  ["<ScopedPendingApprovalCard", "onModifyApproval={onModifyApproval}"],
-  "Scoped approval actions must remain in the approval owner.",
-);
-assertSourceContract(
-  path.join(root, "src", "App.tsx"),
-  ["<ChatPresentation", "<ChatWorkspace", "<ChatHistory", "<ChatInputDock", "<ChatAttention", "history=", "dock="],
-  "App must compose chat history, attention, and input at their actual feature boundaries.",
-);
-assertSourceContract(
-  path.join(root, "src", "components", "chat", "chat-history-viewport.tsx"),
-  ["data-chat-history-scroll"],
-  "The chat history scroll owner must remain present alongside the input extraction.",
-);
-assertSourceContract(
-  path.join(root, "src", "App.tsx"),
-  ["scopedPendingApprovals={pendingApprovalItems}"],
-  "Pending approvals must remain visible after switching project or temporary chat scope.",
-);
-assertSourceContract(
-  path.join(root, "src", "App.tsx"),
-  ["useApprovalNotifications(agentApprovals, pendingApprovalItems", "useNotificationActions(endpoint", "scopedPendingApprovals"],
-  "The application must connect approval delivery and notification navigation.",
-);
-assertSourceContract(
-  path.join(root, "src", "features", "attention", "use-approval-notifications.ts"),
-  ["showApprovalNotification", "presentApproval"],
-  "Approval notifications must use the bounded presentation.",
-);
-assertSourceContract(
-  path.join(root, "src", "features", "attention", "use-notification-actions.ts"),
-  ["vrcforge-approval-notification-action", "openPendingApprovalOwner"],
-  "Desktop notification and chat approval wiring must remain connected.",
-);
-assertSourceContract(
-  path.join(root, "src", "lib", "approval-presentation.ts"),
-  [
-    "createObjectTitle",
-    "restoreTitle",
-    "rollbackAvailable",
-    "technicalDetails",
-    "agentReason",
-    "riskLevel",
-  ],
-  "Approval requests must have a user-facing summary while technical values stay in details.",
-);
-assertSourceContract(
-  path.join(root, "src", "components", "approvals", "scoped-pending-approval-card.tsx"),
-  ["presentApproval", "visibleApprovals", "approval.presentation.project", "approval.presentation.rollback"],
-  "The composer approval card must hide in-flight approvals and use the localized user presentation.",
-);
-assertSourceContract(
-  path.join(root, "src", "components", "approvals", "pending-approvals-strip.tsx"),
-  ["presentApproval", "visibleApprovals", "allowFutureEligible", "technicalDetails"],
-  "The non-chat approval surface must match the scoped user-facing approval contract.",
-);
-assertSourceContract(
-  path.join(root, "src", "components", "chat", "conversation-timeline.tsx"),
-  ["presentApproval", "approvalAction !== \"approve\"", "approvalAction !== \"reject\"", "<InlineApprovalCard approval={approval}"],
-  "Conversation history must show only a read-only approval hint and hide it once a decision starts.",
-);
+// Exercise the same desktop surfaces as the standalone browser regressions.
+// Run before starting the backend so the browser fixtures stay independent of it.
+await import("../tests/test_approval_notification_summary_ui.mjs");
+await import("../tests/test_approval_allow_menu_browser.mjs");
+await import("../tests/test_approval_composer_browser.mjs");
+await import("../tests/test_pending_approval_auto_hide_browser.mjs");
+await import("../tests/test_notification_actions_browser.mjs");
+
 for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
   const localeValue = JSON.parse(fs.readFileSync(path.join(root, "src", "locales", `${locale}.json`), "utf8"));
   for (const key of [
@@ -163,16 +82,6 @@ for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
     assert(localeValue?.approval?.presentation?.[key], `${locale} is missing approval.presentation.${key}.`);
   }
 }
-const scopedApprovalSource = fs.readFileSync(
-  path.join(root, "src", "components", "approvals", "scoped-pending-approval-card.tsx"),
-  "utf8",
-);
-assert(!scopedApprovalSource.includes("approval.riskLevel"), "The primary approval card must not expose the raw risk badge.");
-const pendingApprovalSource = fs.readFileSync(
-  path.join(root, "src", "components", "approvals", "pending-approvals-strip.tsx"),
-  "utf8",
-);
-assert(!pendingApprovalSource.includes("approval.riskLevel"), "The secondary approval card must not expose the raw risk badge.");
 const toastSource = fs.readFileSync(path.join(root, "src-tauri", "src", "approval_notification_windows.rs"), "utf8");
 assert(toastSource.includes('APPROVAL_NOTIFICATION_DISPLAY_NAME: &str = "VRCForge"'), "Toast registration must use VRCForge display identity.");
 assert(!toastSource.includes("POWERSHELL_APP_ID"), "Approval toasts must not fall back to the Windows PowerShell identity.");
@@ -343,12 +252,6 @@ function assertFile(filePath, message) {
   if (!fs.existsSync(filePath)) {
     throw new Error(message);
   }
-}
-
-function assertSourceContract(filePath, requiredTokens, message) {
-  assertFile(filePath, message);
-  const source = fs.readFileSync(filePath, "utf8");
-  assert(requiredTokens.every((token) => source.includes(token)), message);
 }
 
 function assert(condition, message) {

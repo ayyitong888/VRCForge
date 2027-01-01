@@ -263,6 +263,8 @@ try {
     await composerDock.getByRole("button", { name: "Allow once", exact: true }).waitFor();
     if (!replay) assert.match(await composerDock.innerText(), /A full restore replaces later edits.*deletes files/);
     assert.equal(requests.length, 0, "reviewing the pending request does not approve it");
+    const permanentChoice = 'button[aria-haspopup="menu"]';
+    assert.equal(await composerDock.locator("[data-scoped-pending-approval]").locator(permanentChoice).count(), 0);
     const collapse = composerDock.getByRole("button", { name: "Collapse request", exact: true });
     assert.ok(await collapse.evaluate((button) => button === document.activeElement),
       "the review toggle retains focus as keyboard users expand it");
@@ -271,8 +273,12 @@ try {
     assert.equal(await page.locator("[data-composer-input-suggestion]").innerText(), "Check the result");
     assert.equal(await page.locator("[data-composer-send]").isDisabled(), true, "prediction does not permit sending past approval");
     await input.fill("Keep this draft");
-    const isCompact = () => input.evaluate((node) => node.closest(".chat-composer-frame").classList.contains("px-2.5"));
-    assert.equal(await isCompact(), hasHistory);
+    const framePadding = () => input.evaluate(node => {
+      const frame = getComputedStyle(node.closest(".chat-composer-frame"));
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return [parseFloat(frame.paddingInlineStart) / rem, parseFloat(frame.paddingBlockStart) / rem];
+    });
+    assert.deepEqual(await framePadding(), hasHistory ? [0.625, 0.5] : [0.75, 0.625]);
     await input.evaluate((node) => { window.originalInput = node; node.setSelectionRange(5, 9); });
     const inputState = () => page.evaluate(() => ({
       attached: window.originalInput.isConnected,
@@ -283,6 +289,7 @@ try {
     await approvalEntry.evaluate((button) => button.click());
     const approve = card.getByRole("button", { name: "Allow once", exact: true });
     await approve.waitFor({ timeout: 4000 });
+    assert.equal(await card.locator(permanentChoice).count(), 0, "this request can only be approved once");
     if (!replay) assert.match(await card.innerText(), /A full restore replaces later edits.*deletes files/);
     const panel = await card.boundingBox();
     const decision = await approve.boundingBox();
@@ -308,7 +315,7 @@ try {
     await page.waitForFunction(() => window.checkpointsRefreshed === 1);
     await page.waitForFunction(() => !document.querySelector("[data-composer-send]").disabled);
     assert.deepEqual(await inputState(), expected, "the receipt preserves the active draft and focus");
-    assert.equal(await isCompact(), true);
+    assert.deepEqual(await framePadding(), [0.625, 0.5]);
     await input.press("Enter");
     assert.equal(await page.evaluate(() => window.composerSubmitted), 1);
     assert.equal(requests.length, 1);
