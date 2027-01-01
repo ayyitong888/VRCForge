@@ -18,6 +18,7 @@ from backend.workspace import selection as workspace_selection
 from backend.workspace.connection import build_agent_connection_request
 from backend.unity.scene import external_handler_argument_rejection
 from backend.unity import asset_previews, job_status
+from backend.unity.import_receipts import matches_refresh
 from diagnostic_logging import parse_log_timestamp
 from prepared_file_imports import capture_directory, verify_directory
 from prepared_shader_tuning_writes import canonical_sha256 as shader_evidence_sha256
@@ -427,7 +428,9 @@ def _wait_out_unity_core_reload(call, *, write=False, ready=None):
         time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
 
-def _refresh_assets_after_outfit_import(settings: Settings, arguments: dict[str, Any]) -> dict[str, Any]:
+def _refresh_assets_after_outfit_import(
+    settings: Settings, arguments: dict[str, Any], progress: Callable | None = None,
+) -> dict[str, Any]:
     initial = ensure_dict_payload(
         backend_values.extract_tool_result_payload(_wait_out_unity_core_reload(
             lambda: invoke_unity_mcp(settings, "vrc_refresh_asset_database", arguments),
@@ -435,6 +438,8 @@ def _refresh_assets_after_outfit_import(settings: Settings, arguments: dict[str,
         )),
         "prepared outfit import refresh",
     )
+    if progress and initial.get("job_id"):
+        progress(refreshJobId=initial["job_id"])
     result = poll_unity_async_job_sync(
         settings, initial, label="refresh asset database", timeout_seconds=180.0,
     )
@@ -466,6 +471,41 @@ def _read_unity_refresh_job(settings: Settings, job_id: str, *, issued_here: boo
 def _refresh_job_next_action(project_path: str, job_id: str) -> dict[str, Any]:
     return {"tool": "vrcforge_get_refresh_asset_database_status",
             "arguments": {"projectPath": project_path, "jobId": job_id}}
+
+
+def await_import_observation(initial, read, wait, *, timeout, poll):
+    """Observe a late job outside the write lane. A job alone does not verify the whole import."""
+    route = initial.get("nextAction")
+    if not isinstance(route, dict) or not wait(0):
+        return
+    args = route.get("arguments") or {}
+    refresh = initial.get("assetDatabaseRefresh") or {}
+    job = refresh.get("job_id") or initial.get("jobId")
+    if not job or job != args.get("jobId"):
+        return
+
+    def matches(result):
+        if refresh:
+            return matches_refresh(result, job, args["projectPath"])
+        return (result.get("jobId") == job
+                and Path(result.get("projectPath") or args["projectPath"]) == Path(args["projectPath"]))
+
+    def pending(payload):
+        result = payload.get("result") or {}
+        return matches(result) and (result.get("pending") is True or result.get("status") in {"queued", "running", "pending"})
+
+    payload, expired = poll(lambda: read(route), wait, timeout=timeout, interval=UNITY_ASYNC_JOB_POLL_SECONDS,
+                            is_pending=pending)
+    result = payload.get("result") or {}
+    if not matches(result):
+        state = "unavailable"
+    elif expired or pending(payload):
+        state = "pending" if wait(0) else "cancelled"
+    elif result.get("ok") is True and result.get("status") in {"completed", "done"}:
+        state = "partial"
+    else:
+        state = "failed" if result.get("status") in {"failed", "error"} else "unavailable"
+    yield route, payload, state
 
 
 def get_refresh_asset_database_status_sync(params: dict[str, Any]) -> dict[str, Any]:

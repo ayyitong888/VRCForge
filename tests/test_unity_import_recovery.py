@@ -283,7 +283,8 @@ def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(re
                "mutationStarted": True, "error": "unitypackage_completed_readback_failed",
                "failureLayer": "unity_core_job_polling", "unityImports": [],
                "unityJobState": {"jobId": job, "startedForThisJob": True}}
-    approval.update(status="partial", partialAt=approval["failedAt"], resultSummary=copy.deepcopy(failure))
+    approval.update(status="partial", partialAt=approval["failedAt"], resultSummary=copy.deepcopy(failure),
+                    permissionMode=service.permission_audit_context()["permissionMode"])
     identity, digest = capture_regular_file(receipt.package, label="Fixture package")
     identity["sha256"] = digest
     calls = approval["approvedUnityExecutionPlan"]["calls"]

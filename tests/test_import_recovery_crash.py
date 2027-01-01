@@ -1,5 +1,6 @@
 """Real journal/ledger crash boundaries with a local package and a simulated Core."""
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,11 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_unity_import_recovery import receipt
+
+
+def _refresh(project, status):
+    return {"tool": "vrc_refresh_asset_database", "job_id": "f" * 32, "status": status,
+            "projectPath": str(project), "after": {"compile": {"captureComplete": True}}}
 
 
 def _append(root, **event):
@@ -47,12 +53,20 @@ def _dispatch(root, stage, patch):
     args = {"projectPath": str(project), "packagePath": str(fixture.package)}
 
     def invoke(settings, name, arguments, **kwargs):
+        if name == "vrc_poll_job":
+            assert arguments == {"job_id": "f" * 32}
+            return McpResult(0, "", "", _refresh(project, "done"))
+        if name == "vrc_get_compile_errors":
+            return McpResult(0, "", "", {"isCompiling": False, "isUpdating": False})
         if "jobId" in arguments:
             assert arguments == {"jobId": terminal["jobId"]}
             _append(root, poll=arguments)
             return McpResult(0, "", "", terminal)
         current_approved_unity_execution().claim(name, arguments, project).complete()
         if name == "vrc_refresh_asset_database":
+            if stage.startswith("refresh"):
+                _append(root, refresh=name)
+                return McpResult(0, "", "", _refresh(project, "queued"))
             return McpResult(0, "", "", {"ok": True})
         _append(root, submit=name)
         for path, content in assets.items():
@@ -95,6 +109,11 @@ def _dispatch(root, stage, patch):
     gateway.external_config.save_config(config)
 
     handler = _approved(timeout_seconds=0 if stage == "write_pending" else 3, poll_seconds=0)
+    if stage.startswith("refresh"):
+        from backend.unity import import_jobs
+        patch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+        handler._ports = replace(handler._ports,
+                                 refresh_assets=composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets)
     tool = "vrcforge_import_outfit_package"
     service.register_write_handler(tool, "Import one package", "medium", handler.execute,
         requires_approved_execution_context=True, approved_execution_plan_builder=build_prepared_execution_plan,
@@ -144,6 +163,18 @@ def _restart(root, mode, patch):
 
     patch.setattr(job_status, "load_dashboard_settings", lambda _: object())
     patch.setattr(job_status, "invoke_unity_mcp", read)
+    from backend.unity import import_jobs
+
+    def refresh_status(params):
+        _append(root, refreshQuery=params)
+        assert params == {"projectPath": project, "jobId": "f" * 32}
+        result = _refresh(project, "running" if mode == "refresh_pending" else "done")
+        result["before"] = {"project_path": result.pop("projectPath")}
+        if mode == "wrong_refresh":
+            result["before"]["project_path"] += "-other"
+        return import_jobs.normalize_refresh_asset_database_outcome(result)
+
+    patch.setattr(import_jobs, "get_refresh_asset_database_status_sync", refresh_status)
     started = perf_counter()
     if mode == "manual":
         from backend.application.recoveries import recheck_interrupted_apply_recovery_sync
@@ -211,6 +242,25 @@ def test_restart_import(tmp_path, stage, first, last):
     assert saved["resultSummary"][key] == before[-1]["status"]
     assert not any(e["event"] in {"external_mcp_write_failed", "external_mcp_write_completed"}
                    for e in _rows(root / "audit/approvals.jsonl"))
+
+
+@pytest.mark.parametrize("stage,last", [("refreshJobId", "completed"), ("refreshTerminal", "callback"),
+                                         ("refreshTerminal", "manual")])
+def test_reconnect_uses_original_refresh_without_dispatching_again(tmp_path, stage, last):
+    _run(tmp_path, stage, 23)
+    if stage == "refreshJobId":
+        _run(tmp_path, "wrong_refresh")
+        assert _rows(tmp_path / "trace.jsonl")[-1]["active"] == 1
+        _run(tmp_path, "refresh_pending")
+        assert _rows(tmp_path / "trace.jsonl")[-1]["active"] == 1
+    _run(tmp_path, last)
+    trace = _rows(tmp_path / "trace.jsonl")
+    assert sum("submit" in e for e in trace) == sum("refresh" in e for e in trace) == 1
+    assert sum("refreshQuery" in e for e in trace) == (3 if stage == "refreshJobId" else 0)
+    result = _rows(tmp_path / "audit/apply-recoveries.jsonl")[-1]
+    assert result["status"] == "done" and result["readback"]["workflowComplete"] is True
+    assert result["readback"]["refreshJobId"] == "f" * 32
+    assert "asset_database_refresh" not in result["readback"]["remainingPostImportSteps"]
 
 
 def test_normal_import_and_idle_maintenance(tmp_path):
@@ -327,7 +377,7 @@ def test_conflicting_owner_is_not_polled_on_next_boot(tmp_path):
 if __name__ == "__main__":
     folder, mode = Path(sys.argv[1]), sys.argv[2]
     with pytest.MonkeyPatch.context() as patch:
-        if mode in {"jobReceipt", "jobTerminal", "write_pending", "normal", "internal"}:
+        if mode in {"jobReceipt", "jobTerminal", "write_pending", "normal", "internal", "refreshJobId", "refreshTerminal"}:
             _dispatch(folder, mode, patch)
         else:
             _restart(folder, mode, patch)

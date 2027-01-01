@@ -31,11 +31,12 @@ def run_boundary(state, monkeypatch, steps):
     return content["observations"][0]
 
 
-def test_two_imports_explain_reload_and_independent_recovery_before_any_job(group, monkeypatch):
-    steps = [{"tool": "unity_import_outfit_package",
+def test_imports_in_one_recovery_group_explain_reload_before_any_job(group, monkeypatch):
+    steps = [{"tool": "unity_import_outfit_package", "atomicityGroup": "shared",
               "arguments": {"projectPath": str(group["project"]), "packagePath": str(group["project"] / f"{i}.unitypackage")}}
              for i in range(2)]
     error = run_boundary(group, monkeypatch, steps)
+    assert "invalid_group" in str(error)
     assert "reload code" in str(error) and "own job, checkpoint and recovery" in str(error)
 
 

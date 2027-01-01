@@ -215,8 +215,9 @@ def parse_batch(raw, tools, catalog, *, plans=None, project_root=None):
         same_run = previous and target.write and previous.group == group
         if same_run and (previous.independent or target.batch_independent and target.batch_boundary):
             if group is not None:
+                boundary = (previous.target if previous.independent else target).batch_boundary
                 raise BatchError(path + ".atomicityGroup", "invalid_group",
-                                 "This step requires independent execution and cannot share a recovery group.")
+                                 f"This step cannot share a recovery group. {boundary}")
             same_run = False
         if previous and not same_run:
             if previous.group is not None:

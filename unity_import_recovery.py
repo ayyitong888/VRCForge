@@ -160,7 +160,8 @@ def release_verified_import_sources(recovery: dict, audit_path: Path) -> dict:
     never appear in ownedFiles and are never cleanup candidates.
     """
     from prepared_archive_imports import cleanup_owned_zip_materialization
-    _require(recovery.get("status") in {"resolved", "partial"} and recovery.get("resolution") == "verified_partial_import"
+    _require((recovery.get("status"), recovery.get("resolution")) in {
+                 ("resolved", "verified_partial_import"), ("partial", "verified_partial_import"), ("done", "verified_import")}
              and (recovery.get("resultSummary") or {}).get("verified") is True, "Source owner has not finished verification.")
     journal = load_import_operation_journal(recovery, audit_path)
     if journal is None:
@@ -479,12 +480,13 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                  "Persisted asset GUID differs from its source or Core receipt.")
     after, final_digest = capture_regular_file(Path(package), label="Recovery import source")
     _require(before == after and digest == final_digest and content.get("verified") is True, "Source changed during recovery verification.")
-    return {"schema": "vrcforge.verified_partial_import.v1", "jobId": job_id, "operationId": approval_id,
+    progress = reconcile.refresh_progress(journal)
+    schema = "vrcforge.verified_import.v1" if progress["workflowComplete"] else "vrcforge.verified_partial_import.v1"
+    return {"schema": schema, "jobId": job_id, "operationId": approval_id,
             "approvalId": approval_id, "sessionId": context.get("sessionId", ""), "turnId": context.get("turnId", ""), "actionId": context.get("actionId", ""),
-            "verified": True, "workflowComplete": False, "importCompletionEvidence": status["importCompletionEvidence"],
+            "verified": True, **progress, "importCompletionEvidence": status["importCompletionEvidence"],
             "sourceSha256": digest, "expectedAssets": assets,
             **({"originalOperationStatus" if external else "originalApprovalStatus": original_status} if authority else
                {"originalApprovalStatus": "partial" if partial_readback else "failed"}),
             "assetCount": len(assets), "contentReadback": {"verified": True, "checked": content["checked"]},
-            "remainingPostImportSteps": ["asset_database_refresh", "temporary_materialization_cleanup_if_present"],
             "sourceCleanupPerformed": False}

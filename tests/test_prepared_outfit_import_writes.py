@@ -361,7 +361,7 @@ def _approved(
                 ),
                 "prepared unitypackage import job",
             ),
-            refresh_assets=lambda settings, arguments: backend_values.ensure_dict_payload(
+            refresh_assets=lambda settings, arguments, progress: backend_values.ensure_dict_payload(
                 backend_values.extract_tool_result_payload(
                     composition.invoke_unity_mcp(
                         settings, "vrc_refresh_asset_database", arguments

@@ -1,6 +1,18 @@
 """Bind observations to the submitted package, including after an Editor reload."""
 
 from datetime import datetime
+from pathlib import Path
+
+from backend.common.values import ensure_dict
+
+
+def matches_refresh(refresh, job, project):
+    # Only dispatch carries the project at the top level. Core's poll
+    # payload retains it in the before and after snapshots.
+    roots = [refresh.get("projectPath"), ensure_dict(refresh.get("before")).get("project_path"),
+             ensure_dict(refresh.get("after")).get("project_path")]
+    return (refresh.get("job_id") == job and refresh.get("tool") == "vrc_refresh_asset_database"
+            and any(roots) and all(Path(root) == Path(project) for root in roots if root))
 
 
 def require_matching_observation(initial: dict, observed: dict) -> None:

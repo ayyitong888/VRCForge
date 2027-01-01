@@ -24,7 +24,7 @@ def probe_import(
     verify_interrupted_package_import: Callable[..., dict[str, Any]],
     unity_error: type[Exception],
 ) -> dict[str, Any]:
-    from backend.approval.import_recovery_reconcile import match_readback, submitted_import
+    from backend.approval.import_recovery_reconcile import import_outcome, match_readback, submitted_import
 
     hint = ensure_dict(recovery.get("readbackHint"))
     job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id")
@@ -63,14 +63,7 @@ def probe_import(
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, tarfile.TarError) as exc:
             return {"status": "unknown", "needsUserAttention": True,
                     "reason": f"Package import readback could not verify integrity: {exc}", "readback": status}
-        return {
-            "status": "partial",
-            "resolution": "verified_partial_import",
-            "readback": proof,
-            "what": "Verified partial UnityPackage import after Unity reconnected.",
-            "why": "The package commit is verified on disk and in Unity. Post-import steps are incomplete.",
-            "next": "Run refresh or continue remaining workflow steps if needed.",
-        }
+        return import_outcome(proof)
     if raw_state in {"cancelled", "rejected", "not_started"} and status.get("mutationStarted") is False:
         return restore_readback.import_not_started(recovery, status, job_id, get_audit_path())
     is_partial_import_readback = (

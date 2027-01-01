@@ -649,7 +649,7 @@ class PreparedOutfitImportApprovedWritePorts:
     load_settings: Callable[[dict[str, Any]], Any]
     start_import: Callable[[Any, dict[str, Any]], dict[str, Any]]
     poll_import: Callable[[Any, str], dict[str, Any]]
-    refresh_assets: Callable[[Any, dict[str, Any]], dict[str, Any]]
+    refresh_assets: Callable[[Any, dict[str, Any], Callable | None], dict[str, Any]]
     monotonic: Callable[[], float]
     sleep: Callable[[float], None]
     timeout_seconds: Callable[[], float]
@@ -994,7 +994,7 @@ class PreparedOutfitImportApprovedWriteService:
                 )
                 failure_layer = "unity_asset_database_refresh"
                 try:
-                    refresh = self._ports.refresh_assets(settings, refresh_arguments)
+                    refresh = self._ports.refresh_assets(settings, refresh_arguments, None)
                 finally:
                     loose_copied.update(_read_back_loose_outfit_files(project_root, loose_copied["copiedFiles"]))
                 if loose_copied["notImportedFiles"]:
@@ -1317,8 +1317,14 @@ class PreparedOutfitImportApprovedWriteService:
                 for item in imports
             )
             failure_layer = "unity_asset_database_refresh"
+            _journal_import_progress(refreshRequested=True)
             with tool_interval("importRefresh"):
-                refresh = self._ports.refresh_assets(settings, refresh_arguments)
+                refresh = self._ports.refresh_assets(settings, refresh_arguments, _journal_import_progress)
+            if refresh.get("completionKnown") is True:
+                _journal_import_progress(refreshTerminal={key: refresh.get(key) for key in (
+                    "job_id", "tool", "projectPath", "ok", "status", "readbackState", "completionKnown",
+                    "verificationWarning", "error",
+                )})
             if refresh.get("ok") is not True:
                 return {
                     "ok": False,
