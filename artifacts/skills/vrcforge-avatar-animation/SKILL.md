@@ -1,7 +1,7 @@
 ---
 name: vrcforge-avatar-animation
 title: VRChat 动画与体型补偿
-description: 制作或排查 VRChat FX、菜单触发动画、显隐回跳和体型补偿。仅变更菜单位置或安装整件服装时无需重建动画。
+description: 制作或排查 VRChat FX、菜单触发动画、显隐回跳和体型补偿。Add Property 可能在片尾留下写回原值的键，先看完整曲线。仅改菜单位置或安装整件服装时无需重建动画。
 permission-mode: approval_required
 risk-level: high
 entrypoint-tool: vrcforge_list_avatars
@@ -28,7 +28,8 @@ support-files:
 - 简单开关可由 MA Object Toggle、Shape Changer 或 VRCFury Toggle 生成。自带控制器可通过 MA Merge Animator 或 VRCFury Full Controller 合并。原生 FX 局部修复沿用既有状态和绑定。
 - AnimationClip 以相对路径、组件类型和属性确定目标。同一片段能同时改变多个对象。移动节点、换模型或合并控制器会改变最终解析结果。
 - 未写属性的值取决于 Write Defaults、其他层及恢复曲线。OFF motion 为空既可能有意，也可能造成状态残留。
-- 首键正确仍会在后续关键帧、循环边界或过渡中回跳。静态设计与作者有意延迟、溶解、混合的时间线要区分。
+- 在第 0 帧直接录制新开关曲线，通常只有当前键。用 Add Property 添加组件属性时，非零时长的片段可能在首尾都记录原值。只改首键，一秒片段就可能在 1.000s 写回原值。
+- 回跳时对照实际片长、完整曲线、循环边界和过渡。区分静态开关与作者有意的延迟、溶解或混合。不能凭键的时间推断创建方式或自动删键。
 
 ## 验收标准
 

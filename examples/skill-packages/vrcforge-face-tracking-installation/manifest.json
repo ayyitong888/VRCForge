@@ -2,9 +2,9 @@
   "id": "com.vrcforge.workflows.face_tracking_installation",
   "name": "VRChat 面捕安装与配置",
   "skill_name": "vrcforge-face-tracking-installation",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "VRCForge",
-  "description": "依据作者 Patch、Scene 或 Variant 为已有 VRChat 头像安装面捕并核对配置。完整换头、从零制作表情网格或仅调脸型不适用。",
+  "description": "依据作者 Patch、Scene 或 Variant 为已有 VRChat 头像安装面捕。FT 补丁程序对当前目标显示 Patch Success 等明确成功提示即可确认补丁安装。完整换头、从零制作表情网格或仅调脸型不适用。",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [
