@@ -617,6 +617,13 @@ def _gesture_manager_entry_is_pending(tool_name: str, outcome: Mapping[str, Any]
     return is_gesture_manager_entry_pending(tool_name, outcome)
 
 
+def _defer_editor_entry(handler, tool, result):
+    # Only the approved Core handler owns a connection readback after dispatch.
+    return (not handler.requires_approved_execution_context or handler.verification_finalize_handler is None) and (
+        is_gesture_manager_entry_pending(tool, result)
+    )
+
+
 PENDING_APPROVAL_SNAPSHOT_SCHEMA = "vrcforge.pending-approvals.v1"
 
 
@@ -3034,9 +3041,7 @@ class AgentApprovalTransactionService:
                                   "operation_id": str(approval.get("operationId") or approval_id),
                                   "approval_id": approval_id, "project_root": project_root, "plan_progress": plan_progress},
                     )
-                    # The approved Unity handler verifies the Play Mode connection in its finalizer.
-                    deferred_entry = (not write_handler.requires_approved_execution_context
-                                      and is_gesture_manager_entry_pending(target_tool, result))
+                    deferred_entry = _defer_editor_entry(write_handler, target_tool, result)
                     if (write_handler.verification_finalize_handler is not None
                             and not deferred_entry
                             and (pending_execution_receipt(result) is None or target_tool == "vrcforge_observe_world_batch")
@@ -6347,6 +6352,7 @@ class AgentApprovalTransactionService:
         frozen_execution_plan: Mapping[str, Any],
         recovery: dict[str, Any] | None = None,
         execution_plan=None,
+        job_owner=None,
     ) -> Any:
         """Run one external handler with only the shared exact Core authority."""
 
@@ -6363,6 +6369,8 @@ class AgentApprovalTransactionService:
 
         if execution_plan is None:
             context = transaction_dispatch.external_context(target_tool, operation_id, arguments)
+            if job_owner:
+                context.update(job_owner)
             execution_plan = transaction_dispatch.execution_plan(
                 context, frozen_execution_plan, validate_approved_unity_execution_plan, create_approved_unity_execution_plan,
             )
@@ -6657,6 +6665,9 @@ class AgentApprovalTransactionService:
                         arguments,
                         frozen_execution_plan,
                         recovery=recovery,
+                        **({"job_owner": transaction_dispatch.external_job_owner(
+                            external_session_id, execution_id, operation_id,
+                        )} if write_handler.await_observation else {}),
                         **({"execution_plan": transaction_plan} if transaction_plan is not None else {}),
                     )
             source_tool_result = result
@@ -6676,7 +6687,7 @@ class AgentApprovalTransactionService:
                 and isinstance(result, Mapping)
                 and str(result.get("status") or "").casefold() == "pending"
             )
-            gm_entry_pending = is_gesture_manager_entry_pending(target_tool, result)
+            gm_entry_pending = _defer_editor_entry(write_handler, target_tool, result)
             pending_execution = pending_execution_receipt(result)
             operation_pending = observation_pending or gm_entry_pending or (pending_execution is not None and target_tool != "vrcforge_observe_world_batch")
             if write_handler.verification_finalize_handler is not None and not operation_pending:
@@ -6755,6 +6766,8 @@ class AgentApprovalTransactionService:
             receipt = dict(domain_receipt) if isinstance(domain_receipt, Mapping) else {}
             receipt_verified = receipt.get("verified") is True
             receipt_readback = receipt.get("readback")
+            if receipt.get("waitStatus") == "cancelled" and receipt.get("status") == "pending":
+                operation_pending = True
             if write_handler.fresh_readback_required and not (
                 receipt_verified and isinstance(receipt_readback, Mapping)
             ):
@@ -6826,6 +6839,8 @@ class AgentApprovalTransactionService:
                 "retryable": bool(completion_outcome.get("retryable", False)),
                 "nextAction": completion_outcome.get("nextAction"),
             }
+            if operation_pending and receipt.get("waitStatus") == "cancelled":
+                payload["waitStatus"] = "cancelled"
             if (
                 write_handler.verification_finalize_handler is not None
                 and receipt.get("schema") == "vrcforge.editor_state_completion.v1"

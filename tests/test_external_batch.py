@@ -384,3 +384,68 @@ def test_finished_inspection_cannot_settle_pending_invocation(group):
     result = request.public_receipt()
     assert result["batch"]["pendingStepIds"] == ["invoke"] and "stopped" not in result["batch"]
     assert result["status"] == result["outcome"]["status"] == "pending" and not result.get("committed")
+
+
+@pytest.mark.parametrize("stop_during_readback", [False, True])
+def test_external_gm_entry_settles_after_approved_plan(group, monkeypatch, stop_during_readback):
+    import json
+    from pathlib import Path
+    from threading import Event
+
+    from approved_unity_execution import current_approved_unity_execution
+    from backend.common.values import McpResult
+    from backend.unity import observation
+    from unity_mcp_core_client import bind_runtime_core_dispatch
+
+    gateway = connect(group, "approval")
+    name = "vrcforge_gesture_manager_enter_play_mode"
+    writer = composition.AGENT_GATEWAY._write_handlers[name]
+    assert writer.requires_approved_execution_context
+    assert writer.verification_finalize_handler is observation.gesture_manager_enter_play_mode_finalize
+    gateway._write_handlers[name] = writer
+    project, stop = group["project"], Event()
+    pending = json.loads((Path(__file__).parent / "fixtures" / "gesture_manager_pending_receipt.json").read_text())
+    plans, reads = [], []
+
+    def invoke(_settings, tool, arguments, **_kwargs):
+        plan = current_approved_unity_execution()
+        plan.claim(tool, arguments, project).complete()
+        plans.append(plan)
+        return McpResult(0, "", "", {"data": pending})
+
+    def status(arguments):
+        assert current_approved_unity_execution() is None
+        reads.append(arguments["avatarPath"])
+        if stop_during_readback:
+            stop.set()
+            return pending
+        return {"ok": True, "isPlayMode": True, "managers": [
+            {"avatarPath": "Avatar", "managerPath": "GM", "moduleConnected": True}]}
+
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: None)
+    monkeypatch.setattr(observation, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", status)
+    proposal = call(gateway, steps=[{"id": "enter", "tool": name,
+                                    "arguments": {"avatarPath": "Avatar", "projectPath": str(project)}}])
+    assert proposal["status"] == "awaiting_approval" and not plans
+    gateway.decide_external_mcp_confirmation(proposal["operationId"], "approve",
+                                            expected_project_root=str(project), global_only=False)
+    with gateway.approval_transactions.external_call_cancellation(stop), bind_runtime_core_dispatch(
+            lambda *, write, settlement_read: settlement_read or not stop.is_set()):
+        result = call(gateway, batchId=proposal["batchId"])
+    assert len(plans) == 1 and plans[0].consumed
+    assert reads == ["Avatar"], result["status"]
+    row = result["observations"][0]
+    assert row["result"]["enterPlayModePending"] is True and row["result"]["moduleConnected"] is False
+    if stop_during_readback:
+        assert result["status"] == row["waitStatus"] == "cancelled"
+        assert row["outcome"]["status"] == "pending"
+        assert result["mutationStarted"] is True and not result["batch"]["notExecuted"]
+        assert result["batch"]["pendingStepIds"] == ["enter"]
+        assert result["batch"]["stopped"] == "cancelled" and not result["batch"].get("failedStepIds")
+        assert not row.get("completionVerification", {}).get("moduleConnected")
+    else:
+        assert result["status"] == row["outcome"]["status"] == "done"
+        assert row["completionVerification"]["moduleConnected"] is True
+    assert call(gateway, batchId=proposal["batchId"]) == result
+    assert len(plans) == 1

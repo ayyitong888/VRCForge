@@ -57,6 +57,8 @@ def inspect_invocation(status, result):
 def pending_write(status, observation):
     if status in {"pending", "running", "queued"}:
         return True
+    if status == "cancelled" and observation.get("status") == "pending":
+        return True
     result = observation.get("result") or {}
     return status in {"cancelled", "unavailable"} and isinstance(result, dict) and (
         result.get("pending") is True or result.get("status") in {"pending", "running", "queued"}

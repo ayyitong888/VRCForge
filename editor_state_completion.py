@@ -112,8 +112,8 @@ def verified_editor_receipt(facts, initial, identity_verification=None):
 def interrupted_editor_readback(initial, last_status):
     if not runtime_stop_requested():
         return None
-    return {**initial, "ok": False, "verified": False, "waitStatus": "cancelled",
-            "error": "Stopped waiting for the Editor. The requested operation may still take effect.",
+    return {**initial, "status": "pending", "verified": False, "waitStatus": "cancelled",
+            "message": "Stopped waiting for the Editor. The requested operation may still take effect.",
             "readback": last_status}
 
 

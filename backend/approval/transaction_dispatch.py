@@ -104,6 +104,13 @@ def external_planned_calls(
         planned_calls = adjusted_calls
     return planned_calls
 
+def external_job_owner(session_id, execution_id, operation_id):
+    """Use the authenticated client, this dispatch and its original operation as the Core owner."""
+    if not (session_id and execution_id and operation_id):
+        return {}
+    return {"sessionId": session_id, "turnId": execution_id, "clientTurnId": operation_id}
+
+
 def external_context(tool, operation_id, arguments):
     root = extract_project_root(arguments)
     if root is None or not root.is_dir():

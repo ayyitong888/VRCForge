@@ -14,6 +14,7 @@ from backend.agent.batch_arguments import BatchError, is_compiled_group
 from backend.agent.call_batch import CallBatch
 from backend.agent.responses import classify_queued_call
 from backend.application.external_tool_reads import observed_receipt
+from backend.approval.transaction_dispatch import external_job_owner
 from backend.common.paths import matches_saved_path
 from backend.common.values import ensure_dict
 from backend.context.selection import batch_dispatcher, single_dispatcher
@@ -103,8 +104,16 @@ def observe(service, handler, receipt, root, agent_name):
     for route, payload, status in observe_write_job(handler, initial, read, wait):
         rows.append({**payload, "waitForActionId": receipt.get("operationId"), "waitStatus": status,
                      "tool": route.get("tool")})
-    if stop.is_set() and (not rows or rows[-1]["waitStatus"] in {"reading", "pending"}):
-        return observed_receipt(receipt, rows, "cancelled")
+    if stop.is_set() and (not rows or rows[-1]["waitStatus"] in {"reading", "pending", "cancelled", "unavailable"}):
+        result = observed_receipt(receipt, rows, "cancelled")
+        if initial.get("jobId") and root and service.resources.context.get():
+            owner = external_job_owner(service.workspace_guard.execution_target_session_context(),
+                                       receipt.get("executionId"), receipt.get("operationId"))
+            if owner:
+                from backend.unity.build import stop_build_test
+                result.update(stop_build_test(str(root), session_id=owner["sessionId"],
+                                              turn_id=owner["turnId"], client_turn_id=owner["clientTurnId"]))
+        return result
     if rows:
         return observed_receipt(receipt, rows, rows[-1]["waitStatus"])
     return receipt

@@ -437,6 +437,8 @@ class ExternalMcpApproval:
         }
         for key in (
             "operationId",
+            "executionId",
+            "waitStatus",
             "executionTargetDigest",
             "toolRoutingStarted",
             "committed",

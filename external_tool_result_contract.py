@@ -714,6 +714,7 @@ def is_gesture_manager_entry_pending(tool_name: str, value: Any) -> bool:
 
     if str(tool_name or "").strip() != "vrcforge_gesture_manager_enter_play_mode":
         return False
+    completion = value.get("completionVerification") if isinstance(value, Mapping) else None
     pending: list[tuple[Mapping[str, Any], int]] = []
     if isinstance(value, Mapping):
         pending.append((value, 0))
@@ -729,7 +730,14 @@ def is_gesture_manager_entry_pending(tool_name: str, value: Any) -> bool:
             and candidate.get("moduleConnected") is False
             and candidate.get("commitState") == "enter_play_mode_requested"
         ):
-            return True
+            # The original scheduling receipt remains public alongside its own verified readback.
+            return not (
+                isinstance(completion, Mapping) and completion.get("schema") == "vrcforge.editor_state_completion.v1"
+                and completion.get("verified") is True and completion.get("moduleConnected") is True
+                and completion.get("isPlayMode") is True
+                and all(not candidate.get(key) or candidate[key] == completion.get(key)
+                        for key in ("playModeTransitionId", "avatarPath", "managerPath"))
+            )
         if depth >= 2:
             continue
         for key in ("structuredContent", "result", "payload", "data"):

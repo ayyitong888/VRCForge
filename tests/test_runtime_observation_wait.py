@@ -394,3 +394,55 @@ def test_missing_detail_on_manual_resume_is_an_observation_gap(status):
     assert summary["incompleteStepIds"] == ["page", "sample"]
     assert summary["observationComplete"] is False and summary["failureKind"] == "observation"
     assert not summary.get("failedStepIds") and not summary.get("committedStepIds")
+
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+def test_external_stop_targets_only_the_submitted_unfinished_job(tmp_path, monkeypatch, mode):
+    from threading import Event
+    from approved_unity_execution import current_approved_unity_execution
+    from backend.unity import build
+    from tests.test_external_batch import call as submit, connect
+
+    project = _project(tmp_path)
+    gateway = connect({"gateway": AgentGateway(tmp_path / "config.json", tmp_path / "audit"),
+                       "project": project}, mode)
+    owner = gateway.approval_transactions
+    requests, stops, cancel = [], [], Event()
+    job = "a" * 32
+
+    def start(_):
+        claim = current_approved_unity_execution().claim("vrc_start_runtime_observation", {}, project)
+        requests.append(claim.execution_context)
+        claim.complete()
+        return receipt(persistent=False, nextAction=target(project, job))
+
+    def read(_):
+        owner.stop_queued_external_call(cancel)
+        return receipt()
+
+    def stop(root, **ids):
+        stops.append((root, ids))
+        return {"unityStopRequested": True, "unityStopAcknowledged": True}
+
+    monkeypatch.setattr(build, "stop_build_test", stop)
+    owner.register_write_handler(START, "Start observation.", "medium", start, pre_write_checkpoint_required=False,
+        requires_approved_execution_context=True, approved_execution_plan_builder=lambda _: [("vrc_start_runtime_observation", {})],
+        batch_independent=True, await_observation=composition.AGENT_GATEWAY._write_handlers[START].await_observation)
+    gateway.register_tool(READ, "Read observation.", "runtime/observation", read, polling=True, write=False)
+    args = {"projectPath": str(project), "avatarPath": "Avatar", "waitForResult": True,
+            "stateBatch": {"states": [{"parameterName": "Selector", "value": 1}]}}
+    with owner.external_call_cancellation(cancel):
+        result = submit(gateway, steps=[{"id": "sample", "tool": START, "arguments": args}])
+        if mode == "approval":
+            assert not requests and result["status"] == "awaiting_approval"
+            gateway.decide_external_mcp_confirmation(result["operationId"], "approve",
+                                                    expected_project_root=str(project), global_only=False)
+            result = submit(gateway, batchId=result["batchId"])
+    assert result["status"] == "cancelled", str(result)[:500]
+    assert submit(gateway, batchId=result["batchId"]) == result
+    request, = requests
+    assert len(stops) == 1
+    assert stops == [(str(project), {"session_id": "external:example", "turn_id": request["turnId"],
+                                    "client_turn_id": request["clientTurnId"]})]
+    assert request["sessionId"] == "external:example" and request["turnId"] and request["clientTurnId"]
+    row = result["observations"][0]
+    assert row["unityStopAcknowledged"] and not row.get("completionKnown") and row["result"]["status"] == "pending"
