@@ -128,6 +128,16 @@ def test_persistence_proof_is_part_of_the_commit(supervised, monkeypatch, fault)
     assert len(supervised["calls"]) == (1 if fault == "incomplete" else 2)
     active, = supervised["owner"]._ports.checkpoint.active_apply_recoveries()
     assert active["transactionOperation"]["failure"]
+    rows = result["result"]["stepResults"]
+    if fault == "incomplete":
+        assert rows[0]["status"] == "failed" and not rows[0]["readbackVerified"]
+        assert rows[0]["mutationStarted"] and rows[0]["recoveryRequired"]
+        assert rows[0]["readback"]["clips"][0]["clipPath"] == "Assets/0.anim"
+        assert rows[1]["status"] == "not_executed"
+    else:
+        assert rows[0]["persistenceState"] == "unknown" and not rows[0]["safeToRetry"]
+        assert rows[1]["status"] == "verified" and not rows[1]["changed"]
+        assert result["result"]["verifiedSteps"] == ["save"]
 
 
 def preview_then_group(state, monkeypatch, preview_args, save, *, fault=None, preview_call_id="preview",

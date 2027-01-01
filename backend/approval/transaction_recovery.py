@@ -11,6 +11,7 @@ from backend.approval.checkpoints import capture_created_asset_post_state
 from backend.approval.operation_undo import capture_operation
 from backend.approval.recovery_values import APPLY_RECOVERY_EXEMPT_WRITE_TARGETS
 from backend.approval.snapshot_store import SnapshotArchive
+from backend.approval.transaction_results import member_outcome, step_results
 from backend.common.values import McpResult, ensure_dict, extract_tool_result_payload
 from backend.diagnostics.dispatch_timing import included_cost
 from backend.unity import transaction
@@ -152,6 +153,12 @@ def missing_execution(entry):
 
 def stopped_operation(entry, facts):
     operation = {**ensure_dict(entry.get("transactionOperation")), "terminal": True}
+    if facts.get("memberReceipt"):
+        operation["current"] = {**operation["current"], **facts["memberReceipt"]}
+    if facts.get("failure"):
+        operation["failure"] = facts["failure"]
+    if facts.get("receipt"):
+        operation["verified"] = True
     if not operation.get("executionId") and facts.get("interruption") == "editor_absent":
         operation["missingCoreExecutionId"] = True
     return operation
@@ -258,7 +265,7 @@ def _commit(ports, recovery, result, *, allowed=None):
             mismatch = [name for name in actual.keys() | expected.keys() if not actual.get(name) or actual.get(name) != expected.get(name)]
             raise ValueError("Persisted transaction files do not match: " + ", ".join(sorted(mismatch)))
         captured["transactionOperation"] = {**recovery["transactionOperation"], "terminal": True,
-                                             "recoveryId": recovery["id"]}
+                                             "recoveryId": recovery["id"], "verified": True}
         ports.append_checkpoint(captured)
     return captured
 
@@ -266,6 +273,11 @@ def _commit(ports, recovery, result, *, allowed=None):
 def _is_final(result):
     return (isinstance(result, dict) and isinstance(result.get("mutationStarted"), bool)
             and not result.get("pending") and result.get("status") not in {"pending", "running", "queued", "unknown"})
+
+
+def _failure(result):
+    return {k: result[k] for k in ("failedStep", "rolledBack", "rollbackErrors", "cancelled",
+                                    "error", "createdAssetPaths", "mutationStarted") if k in result}
 
 
 @included_cost("transactionVerify")
@@ -282,20 +294,21 @@ def observe(ports, recovery, result, consumed):
     if checked.get("ok"):
         try:
             recovery["checkpoint"] = _commit(ports, recovery, checked)
+            recovery["transactionOperation"] = recovery["checkpoint"]["transactionOperation"]
             # Core emits per-field readbacks after comparing the serialized values.
             # The existing checkpoint scan above confirms that the edits reached disk.
             if checked.get("fieldObservations"):
                 checked.setdefault("readbackVerified", True)
                 checked.setdefault("committed", True)
-            return checked
+            return {**checked, "checkpointId": recovery["checkpointId"],
+                    "stepResults": step_results(operation, committed=True)}
         except Exception as exc:
             checked = transaction.group_result({**raw, "error": str(exc)}, operation["steps"], terminal=False)
-    if complete and raw.get("mutationStarted") is False:
-        return checked
     facts = {"terminal": complete, "executionId": operation["executionId"]}
     if complete and raw.get("ok") is False:
-        operation["failure"] = {k: raw[k] for k in ("failedStep", "rolledBack", "rollbackErrors", "cancelled", "error", "createdAssetPaths")
-                                if k in raw}
+        operation["failure"] = _failure(raw)
+        if raw["mutationStarted"] is False:
+            return {**checked, "checkpointId": recovery["checkpointId"], "stepResults": step_results(operation)}
         proof = readback(recovery)
         facts = proof["readback"]
         if proof["status"] == "rolled_back":
@@ -303,7 +316,8 @@ def observe(ports, recovery, result, consumed):
                            checkpointRecoveryRequired=False, restored=True, recoveryVerified=True)
         elif proof.get("reason"):
             facts["reason"] = proof["reason"]
-    return {**checked, "transactionReadback": facts}
+    return {**checked, "transactionReadback": facts, "checkpointId": recovery["checkpointId"],
+            "stepResults": facts.get("stepResults") or step_results(operation)}
 
 
 def _current_core(client, operation, root):
@@ -355,6 +369,17 @@ def _terminal_receipt(recovery, operation, facts, manual):
 
 
 def readback(recovery, *, restoring=False, ports=None, restore_payload=None, manual=False):
+    """Present the same per-step evidence on a live return, restart and verified restore."""
+    proof = _readback(recovery, restoring, ports, restore_payload, manual)
+    facts = proof["readback"]
+    operation = stopped_operation(recovery, facts)
+    if not operation.get("steps") or "stepResults" in facts:
+        return proof
+    rows = step_results(operation, committed=proof["status"] == "done", restored=proof["status"] == "rolled_back")
+    return {**proof, "readback": {**facts, "stepResults": rows}}
+
+
+def _readback(recovery, restoring, ports, restore_payload, manual):
     """Only verified, same-execution terminal facts may close this incident."""
     operation = ensure_dict(recovery.get("transactionOperation"))
     prior = ensure_dict(recovery.get("transactionObservation"))
@@ -392,7 +417,14 @@ def readback(recovery, *, restoring=False, ports=None, restore_payload=None, man
                 result = _terminal_receipt(recovery, operation, facts, manual)
                 if not result and not facts.get("interruption"):
                     return {**unknown, "reason": "The submitted member has no terminal receipt."}
-            facts.update(terminal=True, verifiedSteps=[row["id"] for row in operation["receipts"]])
+                if result:
+                    facts["memberReceipt"] = {**member_outcome(result), "dispatched": True, "returned": True,
+                                              "unverifiedSuccess": result.get("ok") is not False}
+            rows = step_results(stopped_operation(recovery, facts))
+            facts.update(terminal=True, verifiedSteps=[row["id"] for row in rows if row["readbackVerified"]],
+                         stepResults=rows)
+            if not any(row["recoveryRequired"] for row in rows):
+                return {"status": "not_executed", "readback": facts}
             return {"status": "interrupted_unknown", "recoveryRequired": True, "readback": facts,
                     "reason": "The group did not complete. Its common checkpoint requires independent recovery."}
         if missing:
@@ -442,6 +474,8 @@ def readback(recovery, *, restoring=False, ports=None, restore_payload=None, man
                 return prior if interrupted else {**unknown, "reason": "No complete persisted file evidence for the late receipt."}
             captured = _commit(ports, recovery, result)
             return {"status": "done", "readback": {**facts, "receipt": result}, "checkpoint": captured}
+        if result.get("ok") is False and not operation.get("failure"):
+            facts["failure"] = _failure(result)
         facts.update(_disk(recovery))
         if facts["unreadableFiles"]:
             return {**unknown, "reason": "Some checkpoint members could not be compared."}
@@ -514,7 +548,8 @@ def restore_observation(checkpoint, recovery, payload):
                 "restoreMode": checkpoint.get("restoreMode") or "operation",
             })
             proof = {"status": "pending", "readback": {"terminal": True, "diskVerified": True,
-                                                        "executionId": operation.get("executionId")}}
+                                                        "executionId": operation.get("executionId"),
+                                                        "stepResults": step_results(operation)}}
             payload.update(transactionReadback=proof, verified=False, recoveryVerified=False)
             return {**recovery, "lastRecheck": proof, "transactionObservation": proof}
         proof = {"status": "unverified", "reason": "No matching approved offline transaction restore."}

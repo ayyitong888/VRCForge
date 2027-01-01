@@ -192,6 +192,9 @@ def test_offline_group_needs_fresh_core_disk_and_reference_readback(group, monke
     assert payload.get("status") == "pending", payload.get("transactionReadback") or payload.get("error")
     assert payload["diskVerified"] and payload["committed"] and not payload["recoveryVerified"]
     assert payload["unityReloadPending"] and not payload["verified"]
+    rows = payload["transactionReadback"]["readback"]["stepResults"]
+    assert all(row["status"] == "verified" and row["recoveryRequired"] and not row["recoveryVerified"]
+               for row in rows)
     assert receipt["status"] == receipt["outcome"]["status"] == "pending"
     if mode != "roslyn_full_auto":
         assert receipt["recoveryId"] == payload["recoveryId"]

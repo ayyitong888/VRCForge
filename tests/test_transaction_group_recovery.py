@@ -52,6 +52,27 @@ def test_disconnected_execution_cannot_be_replayed_or_settled_by_generic_probe(g
     assert "createdAssetPostState" not in latest["checkpoint"]
 
 
+def test_late_refusal_retains_the_unmodified_transaction_after_restart(group, monkeypatch, tmp_path):
+    from tests.test_mcp_write_transaction_contract import _gateway
+
+    active, core_id = _lost(group, monkeypatch)
+    reopened = _gateway(tmp_path).approval_transactions
+    monkeypatch.setattr(UnityMcpCoreClient, "__init__", lambda self, *a, **kw: None)
+
+    def lookup(self, name, *, execution_context, observation=None):
+        assert name == CORE and execution_context == {"executionId": core_id}
+        return {"structuredContent": {"success": True, "data": {
+            "ok": False, "mutationStarted": False, "failedStep": "x", "error": "not started"}}}
+
+    monkeypatch.setattr(UnityMcpCoreClient, "recover_write_operation", lookup)
+    outcome = reopened.recheck_apply_recovery(active["id"], lambda _: pytest.fail("generic probe"))
+    assert outcome["settled"] and outcome["recheck"]["status"] == "not_executed"
+    rows = outcome["recheck"]["readback"]["stepResults"]
+    assert rows[0]["status"] == "failed" and all(row["changed"] is False for row in rows)
+    assert not any(row["recoveryRequired"] for row in rows)
+    assert len(group["apply"]) == 1
+
+
 def test_failure_preserves_unowned_file_and_does_not_certify_restore(group, monkeypatch):
     path = group["project"] / "Assets/x.mat"
     def fail(name, params, plan):
@@ -138,6 +159,9 @@ def test_late_receipt_binds_original_id_and_post_state_without_replay(group, mon
     assert len(group["review"]) == int(mode == "auto")
     if mismatch is None:
         assert checked["recovery"]["status"] == "done"
+        rows = checked["recheck"]["readback"]["stepResults"]
+        assert [(row["id"], row["status"]) for row in rows] == [("x", "verified"), ("y", "verified")]
+        assert all(row["executionId"] == core_id for row in rows)
         assert checked["recovery"]["checkpoint"]["createdAssetPostState"] == receipt["persistedFiles"]
     else:
         pending, = owner._ports.checkpoint.active_apply_recoveries()
@@ -163,6 +187,10 @@ def test_stop_needs_fresh_memory_and_reference_readback(group, monkeypatch, drif
     assert result["result"]["transactionReadback"]["scopeMatched"] is not drift
     assert result["result"]["recoveryVerified"] is not drift
     assert (result["status"] == "rolled_back") is not drift
+    rows = result["result"]["stepResults"]
+    assert all(row["recoveryVerified"] is not drift for row in rows)
+    assert all(row["recoveryRequired"] is drift for row in rows)
+    assert rows[1]["status"] == "failed" and not rows[1]["readbackVerified"]
     assert bool(group["owner"]._ports.checkpoint.active_apply_recoveries()) is drift
     assert len(group["apply"]) == 1 and len(group["preview"]) == 2
 
@@ -215,6 +243,9 @@ def test_completed_group_undo_needs_independent_readback_even_without_active_ent
     payload = receipt["result"]
     assert all(not (group["project"] / name).exists() for name in checkpoint["archiveAbsentFiles"])
     assert payload["recoveryVerified"] is not drift
+    rows = payload["transactionReadback"]["readback"]["stepResults"]
+    assert all(row["status"] == "verified" and row["recoveryVerified"] is not drift for row in rows)
+    assert all(row["recoveryRequired"] is drift for row in rows)
     assert payload["ok"] is not drift
     assert bool(owner._ports.checkpoint.active_apply_recoveries()) is drift
     if drift:
