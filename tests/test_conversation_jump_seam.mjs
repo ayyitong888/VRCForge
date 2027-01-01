@@ -1,36 +1,77 @@
-import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace, unity } from "./test_sidebar_project_navigation_ui.mjs";
 
-// Cross-session capability visibility: agent-forwarded messages must render
-// with attribution plus a jump back to the source conversation, and the
-// send/followup/create tool results must offer an open-conversation jump.
-const card = await readFile(new URL("../src/components/chat/conversation-card.tsx", import.meta.url), "utf8");
-const timeline = await readFile(new URL("../src/components/chat/chat-tool-detail.tsx", import.meta.url), "utf8");
-const workspace = await readFile(new URL("../src/components/chat/chat-history.tsx", import.meta.url), "utf8");
-const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
-const types = await readFile(new URL("../src/lib/chat-types.ts", import.meta.url), "utf8");
-
-assert.match(types, /forwardedByAgent\?: boolean/, "user items carry the forwarded marker");
-assert.match(types, /forwardedFrom\?: \{ sourceChatId/, "user items carry the source identity");
-
-assert.match(card, /data-forwarded-agent-attribution/, "forwarded messages render an attribution row");
-assert.match(card, /t\("chat\.forwardedByAgent"\)/, "attribution text is i18n-owned");
-assert.match(card, /onOpenChatById\(sourceChatId\)/, "the source jump calls the open-chat callback");
-
-assert.match(timeline, /vrcforge_send_message/, "send_message results are jump targets");
-assert.match(timeline, /vrcforge_followup_task/, "followup_task results are jump targets");
-assert.match(timeline, /vrcforge_create_conversation/, "create_conversation results are jump targets");
-assert.match(timeline, /data-open-conversation/, "the timeline renders the jump button");
-assert.match(timeline, /resultChatId\(detail\)/, "the jump reads the result chatId, not prose");
-
-assert.match(workspace, /onOpenChatById=\{onOpenChatById\}/, "the workspace threads the callback to cards");
-assert.match(app, /onOpenChatById=\{openChatById\}/, "App wires the same chat selection used by deep links");
-
+const require = createRequire(import.meta.url);
 for (const locale of ["zh-CN", "zh-TW", "en-US", "ja-JP"]) {
-  const messages = JSON.parse(await readFile(new URL(`../src/locales/${locale}.json`, import.meta.url), "utf8"));
+  const chat = require(`../src/locales/${locale}.json`).chat;
   for (const key of ["forwardedByAgent", "openSourceConversation", "openConversation"]) {
-    assert.ok(typeof messages.chat?.[key] === "string" && messages.chat[key].trim(), `${locale}: chat.${key} present`);
+    assert.ok(chat[key]?.trim(), `${locale}: chat.${key} present`);
   }
 }
 
-console.log("conversation jump seam contract passed");
+const source = history("origin", unity);
+const target = history("destination");
+const date = source.createdAt;
+target.items.push({ id: "relay", type: "user", text: "Transferred request", createdAt: date,
+  forwardedByAgent: true, forwardedFrom: { sourceChatId: source.id, sourceActionId: "transfer" } });
+function receipt(tool, result, id = tool, project = unity) {
+  const chat = history(id, project);
+  const actionId = id + "-action";
+  chat.items.push({ id: id + "-reply", type: "agent", createdAt: date, response: {
+    ok: true, sessionId: chat.sessionId, turnId: id + "-turn",
+    plan: { reply: "Receipt recorded" }, steps: [{ actionId, result }],
+    timeline: [
+      { id: "call", kind: "tool_call", timestamp: date, sequence: 1, payload: { actionId, tool, status: "started" } },
+      { id: "receipt", kind: "tool_result", timestamp: date, sequence: 2,
+        payload: { actionId, tool, status: "ok", summary: "Ignore this prose about origin" } },
+    ],
+  } });
+  return chat;
+}
+const send = receipt("vrcforge_send_message", { chatId: target.id });
+const followup = receipt("vrcforge_followup_task", { result: { chatId: " destination " } });
+const create = receipt("vrcforge_create_conversation", { chatId: target.id, summary: "Use origin" });
+const prose = receipt("vrcforge_send_message", { summary: "chatId: destination" }, "prose");
+const other = receipt("vrcforge_list_directory", { chatId: target.id }, "unrelated", null);
+const fixture = await createStartupBrowserFixture();
+try {
+  const { page, errors, requests } = await openWorkspace(fixture.openStartup, {
+    selectedProjectPath: unity.path, chats: [source, target, send, followup, create, prose, other],
+  });
+  const select = chat => page.locator(`[data-vrcforge-chat-id="${chat.id}"]`).click();
+  async function openReceipt(chat) {
+    await select(chat);
+    await page.getByText(chat.items[0].text, { exact: true }).waitFor();
+    const process = page.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])").first();
+    if (await process.getAttribute("aria-expanded") === "false") await process.click();
+    const group = page.locator("[data-agent-tool-call-group]");
+    const header = group.locator(":scope > div > button[aria-expanded]").first();
+    if (await header.getAttribute("aria-expanded") === "false") await header.click();
+    const detail = group.locator("[data-agent-process-row] > button[aria-expanded]").last();
+    if (await detail.getAttribute("aria-expanded") === "false") await detail.click();
+    await group.locator("[data-agent-invocation-output-card]").waitFor();
+    return group;
+  }
+  for (const chat of [send, followup, create]) {
+    const group = await openReceipt(chat);
+    await group.getByRole("button", { name: en.chat.openConversation, exact: true }).click();
+    await page.getByText(target.items[0].text, { exact: true }).waitFor();
+    const attribution = page.locator("[data-forwarded-agent-attribution]");
+    await attribution.getByText(en.chat.forwardedByAgent, { exact: true }).waitFor();
+    const jump = attribution.getByRole("link", { name: source.title, exact: true });
+    assert.equal(await jump.getAttribute("data-app-tooltip"), en.chat.openSourceConversation);
+    await jump.click();
+    await page.getByText(source.items[0].text, { exact: true }).waitFor();
+  }
+  for (const chat of [prose, other]) {
+    const group = await openReceipt(chat);
+    assert.equal(await group.locator("[data-open-conversation]").count(), 0);
+  }
+  assert.equal(requests.some(({ path }) => path === "/api/app/agent/message"), false);
+  assert.deepEqual(errors, []);
+  console.log("PASS: real conversation jumps for forwarded messages and structured send, followup and creation receipts only");
+} finally {
+  await fixture.close();
+}

@@ -1,43 +1,30 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace } from "./test_sidebar_project_navigation_ui.mjs";
 
-const baseline = process.env.VRCFORGE_SCROLL_BASELINE === "1";
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
-const app = readFileSync(process.env.VRCFORGE_SCROLL_SOURCE_APP || "src/App.tsx", "utf8");
-const oldEffects = app.slice(app.indexOf("  useEffect(() => {\n    updateConversationPinned(true);"), app.indexOf("  useEffect(() => {\n    if (projectInitRef", app.indexOf("  useEffect(() => {\n    updateConversationPinned(true);")));
-if (baseline) assert.match(oldEffects, /\[activeChatId, conversation.length\]/, "baseline must replay the actual old App effects");
-else {
-  assert.match(app, /const conversationScroll = useConversationScroll\(/, "App must use the tested transcript scroll owner");
-  assert.match(app, /historyNavigation\(displayChat, deepLinkAnchor, conversationScroll,/);
-  const navigation = readFileSync("src/components/chat/history-navigation.ts", "utf8");
-  assert.match(navigation, /onScrollToBottom: scroll\.scrollToBottom/);
-  assert.doesNotMatch(app, /\[activeChatId, conversation.length\]/, "remove the incomplete old follow effect");
-}
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
-import React, {useState,useRef,useEffect,useCallback} from 'react';
+import React, {useState,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ConversationCard} from './src/components/chat/conversation-card';
-${baseline ? "" : "import {ChatPresentation} from './src/components/chat/chat-presentation';\nimport {ChatHistory} from './src/components/chat/chat-history';\nimport {initializeI18n} from './src/i18n';\nimport {questionAnswerItem} from './src/lib/question-answer';"}
-${baseline ? "" : "import {useConversationScroll} from './src/hooks/use-conversation-scroll';"}
-${baseline ? `function useConversationScroll({chatKey:activeChatId,conversation,endRef:conversationEndRef}) {
-const conversationPinnedRef=useRef(true); const [pinned,setPinned]=useState(true);
-const updateConversationPinned=useCallback(v=>{conversationPinnedRef.current=v;setPinned(v)},[]);
-${oldEffects}
-return {pinned,onScroll:e=>updateConversationPinned(e.scrollHeight-e.scrollTop-e.clientHeight<24),scrollToBottom:()=>{updateConversationPinned(true);conversationEndRef.current?.scrollIntoView({block:'end'})}};
-}` : ""}
+import {ChatPresentation} from './src/components/chat/chat-presentation';
+import {ChatHistory} from './src/components/chat/chat-history';
+import {initializeI18n} from './src/i18n';
+import {questionAnswerItem} from './src/lib/question-answer';
+import {useConversationScroll} from './src/hooks/use-conversation-scroll';
 const mk=(text)=>({id:'same-stream',type:'streaming',clientTurnId:'fixture-turn',createdAt:'2026-10-23T23:00:00Z',text,phase:'receiving_response'});
 const seed=Array.from({length:45},(_,i)=>'Original paragraph '+i+' in conversation.').join('\\n\\n');
 function Fixture(){const [id,setId]=useState('a');const [visible,setVisible]=useState(true);const [chats,setChats]=useState({a:[mk(seed)],b:[mk(seed)]}); const endRef=useRef(null);
-const conversation=chats[id];const scroll=useConversationScroll({chatKey:id,${baseline ? "conversation," : ""}endRef});
+const conversation=chats[id];const scroll=useConversationScroll({chatKey:id,endRef});
 window.grow=()=>setChats(s=>({...s,[id]:[mk(s[id][0].text+'\\n\\n'+seed)]}));
 window.switchChat=setId;window.setVisible=setVisible;window.lateGrow=()=>{document.getElementById('late-size').style.height='600px'};
 return <><output id='chat'>{id}</output><output id='pinned'>{String(scroll.pinned)}</output><button id='bottom' onClick={scroll.scrollToBottom}>bottom</button>
 {visible?<main data-chat-history-scroll onScroll={e=>scroll.onScroll(e.currentTarget)} style={{height:400,overflowY:'auto',overflowAnchor:'none'}}><section>
 {conversation.map(i=><ConversationCard key={i.id} item={i}/>)}<div id='late-size'/><div ref={endRef}/></section></main>:null}</>}
-${baseline ? "createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);" : `function TallQuestionFixture(){
+function TallQuestionFixture(){
   const noop=()=>{};
   const endRef=useRef(null);
   const initialQ={questionId:'tall-q',status:'pending',header:'Review',question:Array.from({length:35},(_,i)=>'Line '+i+' review details for avatar configuration.').join('\\n\\n'),originClientTurnId:'q-turn',options:[{id:'ok',label:'Confirm'}]};
@@ -95,7 +82,7 @@ function SnapDownFixture(){
 }
 if(location.search==='?question'){void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<TallQuestionFixture/>));}
 else if(location.search==='?snapdown'){void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<SnapDownFixture/>));}
-else{createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);}`}
+else{createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);}
 ` }, bundle: true, write: false, format: "iife", platform: "browser" });
 const server = createServer((_req, res) => { res.setHeader("Content-Type", "text/html"); res.end(`<style>svg{width:14px;height:14px}p{line-height:22px;margin:12px 0}body{font:14px sans-serif}[data-chat-history-scroll]{height:360px;overflow:auto}</style><div id="root"></div><script>${bundle.outputFiles[0].text.replaceAll("</script", "<\\/script")}</script>`); });
 let browser;
@@ -146,92 +133,127 @@ try {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal((await metrics()).top, reading, "upward reading wins over a concurrent resize");
   assert.equal(await page.locator("#pinned").textContent(), "false");
-  if (!baseline) {
-    await page.goto(`http://127.0.0.1:${server.address().port}/?question`);
-    const qScroller = page.locator('[data-chat-history-scroll]');
-    await page.getByRole('button', { name: 'Confirm' }).waitFor();
-    await qScroller.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight; });
-    await page.waitForTimeout(80);
-    await page.getByRole('button', { name: 'Confirm' }).click();
-    await page.locator('[data-question-answer]').waitFor();
-    await qScroller.hover();
-    for (let i = 0; i < 4; i++) {
-      await page.mouse.wheel(0, 180);
-      await page.waitForTimeout(40);
-    }
-    const qState = await qScroller.evaluate(el => {
-      const cr = el.getBoundingClientRect();
-      const round = el.querySelector('[data-chat-process-round]');
-      const ans = el.querySelector('[data-question-answer]');
-      const ar = ans ? ans.getBoundingClientRect() : null;
-      return {
-        minHeight: round ? round.style.minHeight : null,
-        roundHeight: round ? round.offsetHeight : 0,
-        ansVisible: Boolean(ar && ar.bottom > cr.top && ar.top < cr.bottom),
-        gap: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop),
-      };
-    });
-    assert.equal(qState.minHeight, '', 'wheeling down after answering a tall question clears stale minHeight reservation');
-    assert.ok(qState.ansVisible, 'answered receipt remains visible at bottom after scrolling down (no blank white void)');
-    assert.ok(qState.gap <= 2, `tall question answer leaves viewport settled at bottom (gap=${qState.gap})`);
-
-    await page.goto(`http://127.0.0.1:${server.address().port}/?snapdown`);
-    const sScroller = page.locator('[data-chat-history-scroll]');
-    await page.waitForFunction(() => {
-      const el = document.querySelector('[data-chat-history-scroll]');
-      return el && el.scrollTop > 300;
-    });
-    // 1. Small upward wheel near bottom + tiny 1px rebound must NOT auto-repin back to bottom.
-    const box = await sScroller.boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.wheel(0, -16);
-    await page.waitForFunction(() => document.querySelector('[data-snap-pinned]')?.getAttribute('data-snap-pinned') === 'false');
-    await sScroller.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 10; });
-    await page.waitForTimeout(80);
-    assert.equal(await page.locator('[data-snap-pinned]').getAttribute('data-snap-pinned'), 'false', 'tiny rebound right after upward wheel must not auto-repin');
-
-    // 2. Scrollbar gutter pointerdown unpins immediately so live stream growth cannot pull reader back down.
-    await page.locator('[data-chat-scroll-to-bottom]').click();
-    await page.waitForFunction(() => document.querySelector('[data-snap-pinned]')?.getAttribute('data-snap-pinned') === 'true');
-    // Drag the native thumb, not the track, which would start an animated page-up.
-    const gutter = await sScroller.evaluate(el => el.offsetWidth - el.clientWidth);
-    assert.ok(gutter > 0);
-    const x = box.x + box.width - gutter / 2;
-    const y = box.y + box.height - 22;
-    const beforeDrag = await sScroller.evaluate(el => el.scrollTop);
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.waitForFunction(() => document.querySelector('[data-snap-pinned]')?.getAttribute('data-snap-pinned') === 'false');
-    await page.mouse.move(x, y - 45);
-    await page.waitForFunction(top => document.querySelector('[data-snap-pinned]')?.getAttribute('data-snap-pinned') === 'false'
-      && document.querySelector('[data-chat-history-scroll]').scrollTop < top, beforeDrag);
-    await page.mouse.up();
-    const topBeforeDragGrow = await sScroller.evaluate(el => el.scrollTop);
-    await page.evaluate(() => window.appendStream());
-    await page.waitForTimeout(100);
-    const topAfterDragGrow = await sScroller.evaluate(el => el.scrollTop);
-    assert.ok(Math.abs(topAfterDragGrow - topBeforeDragGrow) <= 2, `scrollbar drag + live growth must stay stationary (${topBeforeDragGrow} -> ${topAfterDragGrow})`);
-
-    // 3. Settling the streaming item into a new agent ID while scrolled up must not snap downward.
-    // The status line disappears at completion, changing scrollTop by its own height.
-    // Compare the paragraph the reader sees, relative to the viewport.
-    await sScroller.evaluate(el => { el.scrollTop = 220; });
-    await page.waitForTimeout(60);
-    const firstVisibleLine = () => sScroller.evaluate(el => {
-      const viewport = el.getBoundingClientRect();
-      const paragraph = [...el.querySelectorAll('p')].find(p => {
-        const rect = p.getBoundingClientRect();
-        return rect.bottom > viewport.top && rect.top < viewport.bottom;
-      });
-      return { text: paragraph.textContent, y: paragraph.getBoundingClientRect().top - viewport.top };
-    });
-    const before = await firstVisibleLine();
-    await page.evaluate(() => window.settleStream());
-    await sScroller.locator('[data-conversation-item-id="settled-snap"]').waitFor();
-    await page.waitForTimeout(100);
-    const after = await firstVisibleLine();
-    assert.equal(after.text, before.text, 'streaming replacement keeps the same paragraph visible');
-    assert.ok(Math.abs(after.y - before.y) <= 2, 'streaming replacement preserves the paragraph position');
+  await page.goto(`http://127.0.0.1:${server.address().port}/?question`);
+  const qScroller = page.locator('[data-chat-history-scroll]');
+  await page.getByRole('button', { name: 'Confirm' }).waitFor();
+  await qScroller.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight; });
+  await page.waitForTimeout(80);
+  await page.getByRole('button', { name: 'Confirm' }).click();
+  await page.locator('[data-question-answer]').waitFor();
+  await qScroller.hover();
+  for (let i = 0; i < 4; i++) {
+    await page.mouse.wheel(0, 180);
+    await page.waitForTimeout(40);
   }
+  const qState = await qScroller.evaluate(el => {
+    const cr = el.getBoundingClientRect();
+    const round = el.querySelector('[data-chat-process-round]');
+    const ans = el.querySelector('[data-question-answer]');
+    const ar = ans ? ans.getBoundingClientRect() : null;
+    return {
+      minHeight: round ? round.style.minHeight : null,
+      roundHeight: round ? round.offsetHeight : 0,
+      ansVisible: Boolean(ar && ar.bottom > cr.top && ar.top < cr.bottom),
+      gap: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop),
+    };
+  });
+  assert.equal(qState.minHeight, '', 'wheeling down after answering a tall question clears stale minHeight reservation');
+  assert.ok(qState.ansVisible, 'answered receipt remains visible at bottom after scrolling down (no blank white void)');
+  assert.ok(qState.gap <= 2, `tall question answer leaves viewport settled at bottom (gap=${qState.gap})`);
+
+  await page.goto(`http://127.0.0.1:${server.address().port}/?snapdown`);
+  const sScroller = page.locator('[data-chat-history-scroll]');
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-chat-history-scroll]');
+    return el && el.scrollTop > 300;
+  });
+  // 1. Small upward wheel near bottom + tiny 1px rebound must NOT auto-repin back to bottom.
+  const box = await sScroller.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -16);
+  await page.waitForFunction(() => document.querySelector('[data-snap-pinned]')?.getAttribute('data-snap-pinned') === 'false');
+  await sScroller.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 10; });
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('[data-snap-pinned]').getAttribute('data-snap-pinned'), 'false', 'tiny rebound right after upward wheel must not auto-repin');
+
+  // 2. Scrollbar gutter pointerdown unpins immediately so live stream growth cannot pull reader back down.
+  await page.locator('[data-chat-scroll-to-bottom]').click();
+  await page.waitForFunction(() => document.querySelector('[data-snap-pinned]')?.getAttribute('data-snap-pinned') === 'true');
+  // Drag the native thumb, not the track, which would start an animated page-up.
+  const gutter = await sScroller.evaluate(el => el.offsetWidth - el.clientWidth);
+  assert.ok(gutter > 0);
+  const x = box.x + box.width - gutter / 2;
+  const y = box.y + box.height - 22;
+  const beforeDrag = await sScroller.evaluate(el => el.scrollTop);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForFunction(() => document.querySelector('[data-snap-pinned]')?.getAttribute('data-snap-pinned') === 'false');
+  await page.mouse.move(x, y - 45);
+  await page.waitForFunction(top => document.querySelector('[data-snap-pinned]')?.getAttribute('data-snap-pinned') === 'false'
+    && document.querySelector('[data-chat-history-scroll]').scrollTop < top, beforeDrag);
+  await page.mouse.up();
+  const topBeforeDragGrow = await sScroller.evaluate(el => el.scrollTop);
+  await page.evaluate(() => window.appendStream());
+  await page.waitForTimeout(100);
+  const topAfterDragGrow = await sScroller.evaluate(el => el.scrollTop);
+  assert.ok(Math.abs(topAfterDragGrow - topBeforeDragGrow) <= 2, `scrollbar drag + live growth must stay stationary (${topBeforeDragGrow} -> ${topAfterDragGrow})`);
+
+  // 3. Settling the streaming item into a new agent ID while scrolled up must not snap downward.
+  // The status line disappears at completion, changing scrollTop by its own height.
+  // Compare the paragraph the reader sees, relative to the viewport.
+  await sScroller.evaluate(el => { el.scrollTop = 220; });
+  await page.waitForTimeout(60);
+  const firstVisibleLine = () => sScroller.evaluate(el => {
+    const viewport = el.getBoundingClientRect();
+    const paragraph = [...el.querySelectorAll('p')].find(p => {
+      const rect = p.getBoundingClientRect();
+      return rect.bottom > viewport.top && rect.top < viewport.bottom;
+    });
+    return { text: paragraph.textContent, y: paragraph.getBoundingClientRect().top - viewport.top };
+  });
+  const before = await firstVisibleLine();
+  await page.evaluate(() => window.settleStream());
+  await sScroller.locator('[data-conversation-item-id="settled-snap"]').waitFor();
+  await page.waitForTimeout(100);
+  const after = await firstVisibleLine();
+  assert.equal(after.text, before.text, 'streaming replacement keeps the same paragraph visible');
+  assert.ok(Math.abs(after.y - before.y) <= 2, 'streaming replacement preserves the paragraph position');
   assert.deepEqual(errors,[]);console.log('PASS: actual ConversationCard same-stream growth, manual reading, chat return, bottom action and late layout growth.');
 } finally {await browser?.close();await new Promise(r=>server.close(r));}
+
+// Exercise the actual App's scroll owner, viewport, navigation and fixed dock.
+const fixture = await createStartupBrowserFixture();
+try {
+  const chat = history("reading");
+  chat.items = Array.from({ length: 38 }, (_, index) => ({
+    id: `line-${index}`, type: "user", text: `Record ${index}`, createdAt: chat.createdAt,
+  }));
+  const { page, composer, errors } = await openWorkspace(fixture.openStartup, { chats: [chat] });
+  await page.locator('[data-vrcforge-chat-id="reading"]').click();
+  const viewport = page.locator("[data-chat-history-scroll]");
+  const dock = page.locator("[data-chat-composer-dock]");
+  const latest = page.getByRole("button", { name: en.chat.scrollToBottom });
+  await viewport.getByText("Record 37", { exact: true }).waitFor();
+  const atEnd = () => page.waitForFunction(() => {
+    const panel = document.querySelector("[data-chat-history-scroll]");
+    return panel.scrollTop > 200 && panel.scrollHeight - panel.scrollTop - panel.clientHeight <= 2;
+  });
+  await atEnd();
+  await composer.fill("draft remains accessible");
+  const before = await dock.boundingBox();
+  const bounds = await viewport.boundingBox();
+  assert.ok(bounds.y + bounds.height <= before.y + 1);
+  await viewport.hover();
+  await page.mouse.wheel(0, -480);
+  await latest.waitFor();
+  assert.ok(await viewport.evaluate(panel => panel.scrollHeight - panel.scrollTop - panel.clientHeight > 100));
+  assert.deepEqual(await dock.boundingBox(), before, "history scroll cannot move the dock");
+  await latest.click();
+  await atEnd();
+  await latest.waitFor({ state: "detached" });
+  assert.equal(await composer.inputValue(), "draft remains accessible");
+  assert.deepEqual(errors, []);
+  console.log("PASS: App history scroll, jump to latest and fixed draft dock");
+} finally {
+  await fixture.close();
+}

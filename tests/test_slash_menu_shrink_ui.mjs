@@ -1,44 +1,57 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { createRequire } from "node:module";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace } from "./test_sidebar_project_navigation_ui.mjs";
 
-const root = resolve(import.meta.dirname, "..");
-const read = (path) => readFile(resolve(root, path), "utf8");
-
-const [app, sender, en, zhCn, zhTw, ja] = await Promise.all([
-  read("src/App.tsx"),
-  read("src/components/chat/session-handoff-send.tsx"),
-  read("src/locales/en-US.json"),
-  read("src/locales/zh-CN.json"),
-  read("src/locales/zh-TW.json"),
-  read("src/locales/ja-JP.json"),
-]);
-
-// The slash palette is a fixed set of agent-generic commands only.
-assert.match(app, /const slashCommands = useMemo\(\(\) => \{/);
-assert.match(app, /name: "compact", title: t\("chat\.slashCompact"\)/);
-assert.match(app, /name: "goal", title: t\("chat\.slashGoal"\)/);
-assert.match(app, /name: "memory", title: t\("chat\.slashMemory"\)/);
-assert.match(app, /name: "delegate", title: t\("chat\.slashDelegate"\)/);
-assert.doesNotMatch(app, /for \(const skill of skills\)/, "skills must not flood the user slash palette");
-assert.doesNotMatch(app, /list\.push\(\{ name: skill\.name/, "skills must not be listed as user slash commands");
-
-// Handoff replaces the removed always-on panel with a compact slash entry.
-assert.match(app, /name: "handoff", title: t\("chat\.slashHandoff"\)/);
-assert.match(app, /message === "\/handoff" \|\| message\.startsWith\("\/handoff "\)/);
-assert.match(app, /setHandoffSendOpen\(\(current\) => !current\)/);
-assert.match(app, /handoff=\{handoff\}/);
-
-// The always-on send-handoff card above the chat is hidden by default and
-// renders only when opened through the slash command.
-assert.match(app, /const handoff = handoffSendOpen \? \([\s\S]*?<SessionHandoffSend/);
-assert.match(app, /open=\{handoffSendOpen\}\s*onOpenChange=\{setHandoffSendOpen\}/);
-assert.match(sender, /open=\{open\}/);
-assert.match(sender, /onToggle=\{\(event\) => onOpenChange\?\.\(event\.currentTarget\.open\)\}/);
-
-for (const locale of [en, zhCn, zhTw, ja]) {
-  const parsed = JSON.parse(locale);
-  assert.ok(typeof parsed.chat.slashHandoff === "string" && parsed.chat.slashHandoff.length > 0, "chat.slashHandoff must exist in every locale");
+const require = createRequire(import.meta.url);
+for (const locale of ["zh-CN", "zh-TW", "en-US", "ja-JP"]) {
+  assert.ok(require(`../src/locales/${locale}.json`).chat.slashHandoff?.trim(), locale);
 }
 
-console.log("slash menu shrink contract: ok");
+const fixture = await createStartupBrowserFixture();
+try {
+  const { page, requests, errors } = await openWorkspace(fixture.openStartup, {
+    chats: [history("source"), history("target")],
+    respond({ path }, _route, bootstrap) {
+      if (path === "/api/app/bootstrap") {
+        bootstrap.agentManifest = { skills: [{ id: "custom", name: "skill-sentinel", enabled: true }] };
+      }
+    },
+  });
+  await page.locator('[data-vrcforge-chat-id="source"]').click();
+  await page.getByText("source original transcript", { exact: true }).waitFor();
+  const composer = page.locator("[data-vrcforge-composer-dropzone] textarea");
+  const handoff = page.locator("[data-session-handoff-send]");
+  assert.equal(await handoff.count(), 0, "the handoff panel is opt-in");
+  await composer.fill("/");
+  const menu = page.locator("[data-composer-command-palette]");
+  await menu.waitFor();
+  const commands = menu.locator("[data-composer-slash-command]:not([data-composer-action])");
+  assert.deepEqual(await commands.evaluateAll(rows => rows.map(row => row.dataset.composerSlashCommand)),
+    ["compact", "goal", "memory", "delegate", "handoff"]);
+  for (const title of [en.chat.slashCompact, en.chat.slashGoal, en.chat.slashMemory, en.chat.slashDelegate, en.chat.slashHandoff]) {
+    await commands.getByText(title, { exact: true }).waitFor();
+  }
+  await composer.fill("/skill-sentinel");
+  await menu.waitFor({ state: "detached" });
+  await composer.fill("/hand");
+  await page.locator('[data-composer-slash-command="handoff"]').click();
+  assert.equal(await composer.inputValue(), "/handoff ");
+  await composer.press("Enter");
+  await handoff.locator("textarea").waitFor();
+  assert.equal(await composer.inputValue(), "");
+  await handoff.locator("summary").click();
+  await handoff.waitFor({ state: "detached" });
+
+  await composer.fill("/handoff more context");
+  await composer.press("Enter");
+  await handoff.locator("textarea").waitFor();
+  await composer.fill("/handoff");
+  await composer.press("Enter");
+  await handoff.waitFor({ state: "detached" });
+  assert.equal(requests.some(({ path }) => path === "/api/app/agent/message" || path.endsWith("/session-handoff/send")), false);
+  assert.deepEqual(errors, []);
+  console.log("PASS: generic slash commands, filtered skills, handoff opening, summary close and slash toggle");
+} finally {
+  await fixture.close();
+}
