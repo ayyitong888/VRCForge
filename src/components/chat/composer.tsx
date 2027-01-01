@@ -173,7 +173,7 @@ export function Composer({
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [agentModeMenuOpen, setAgentModeMenuOpen] = useState(false);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
-  const [paletteIndex, setPaletteIndex] = useState(0);
+  const [paletteSelection, setPaletteSelection] = useState<{ name: string; byKeyboard: boolean }>();
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [dragDepth, setDragDepth] = useState(0);
   const [nativeDragActive, setNativeDragActive] = useState(false);
@@ -268,9 +268,27 @@ export function Composer({
     && !sending && !editing && !questionPromptVisible && !paletteOpen ? inputSuggestion : undefined;
   const paletteCommands: ComposerSlashCommand[] = actionMenuOpen ? commandActions : slashMatches;
   const modelName = chatModelName(model, mainProvider);
-  // Keep the selected row valid in the same render that filters the menu.
-  const lastPaletteIndex = Math.max(0, paletteCommands.length - 1);
-  if (paletteIndex > lastPaletteIndex) setPaletteIndex(lastPaletteIndex);
+  const selectedIndex = paletteCommands.findIndex(command => command.name === paletteSelection?.name);
+  const paletteIndex = Math.max(0, selectedIndex);
+  function selectCommand(command: ComposerSlashCommand) {
+    if (command.action?.disabled) return;
+    setPaletteSelection(undefined);
+    setActionMenuOpen(false);
+    if (!command.action) {
+      setInput(`/${command.name} `);
+      return;
+    }
+    if (!actionMenuOpen && slashQuery !== null) setInput("");
+    const { id } = command.action;
+    if (id === "plan" || id === "orchestrator") {
+      applyAgentMode(effectiveAgentMode === id ? "execute" : id);
+      setPaletteDismissed(true);
+    } else if (id === "attach") {
+      fileInputRef.current?.click();
+    } else {
+      onAction?.(id);
+    }
+  }
   const dragActive = nativeDragActive || dragDepth > 0;
   const hasDraggedFiles = (event: DragEvent) =>
     Array.from(event.dataTransfer.types || []).includes("Files") ||
@@ -404,32 +422,8 @@ export function Composer({
               data-composer-palette-item
               disabled={Boolean(command.action?.disabled)}
               className={cn("flex w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-muted", command.action?.disabled ? "opacity-60" : "", index === paletteIndex ? "bg-muted" : "")}
-              onMouseEnter={() => setPaletteIndex(index)}
-              onClick={() => {
-                setActionMenuOpen(false);
-                if (command.action) {
-                  if (command.action.id === "plan") {
-                    applyAgentMode(effectivePlanMode ? "execute" : "plan");
-                    setPaletteDismissed(true);
-                    if (!actionMenuOpen && input.startsWith("/plan")) setInput("");
-                    return;
-                  }
-                  if (command.action.id === "orchestrator") {
-                    applyAgentMode(effectiveAgentMode === "orchestrator" ? "execute" : "orchestrator");
-                    setPaletteDismissed(true);
-                    if (!actionMenuOpen && input.startsWith("/orchestrator")) setInput("");
-                    return;
-                  }
-                  if (!actionMenuOpen && slashQuery !== null) setInput("");
-                  if (command.action.id === "attach" && !command.action.disabled) {
-                    fileInputRef.current?.click();
-                  } else {
-                    onAction?.(command.action.id);
-                  }
-                  return;
-                }
-                setInput(`/${command.name} `);
-              }}
+              onMouseEnter={() => setPaletteSelection({ name: command.name, byKeyboard: false })}
+              onClick={() => selectCommand(command)}
             >
               <span className="shrink-0 text-muted-foreground">{command.action ? composerActionIcon(command.action.id) : <MessageSquare className="h-4 w-4" />}</span>
               {(command.action?.id === "plan" && effectivePlanMode) || (command.action?.id === "orchestrator" && effectiveAgentMode === "orchestrator") ? <Check className="h-4 w-4 shrink-0 text-primary" /> : null}
@@ -459,7 +453,7 @@ export function Composer({
           value={editorInput}
           suggestion={suggestion}
           onDismissSuggestion={onDismissInputSuggestion}
-          onChange={(value) => { setPaletteDismissed(false); setInput(value); }}
+          onChange={(value) => { setPaletteSelection(undefined); setPaletteDismissed(false); setInput(value); }}
           className={cn(
             "w-full min-w-0 text-sm",
             questionPromptVisible && `col-start-2 ${questionInputRow}`,
@@ -471,44 +465,31 @@ export function Composer({
             if (event.key === "Escape" && !paletteOpen) onDismissInputSuggestion?.();
             if (paletteOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
               event.preventDefault();
-              setPaletteIndex((current) => event.key === "ArrowDown"
-                ? (current + 1) % Math.max(1, paletteCommands.length)
-                : (current - 1 + paletteCommands.length) % Math.max(1, paletteCommands.length));
+              const direction = event.key === "ArrowDown" ? 1 : -1;
+              const index = (paletteIndex + direction + paletteCommands.length) % paletteCommands.length;
+              setPaletteSelection({ name: paletteCommands[index].name, byKeyboard: true });
               return;
             }
             if (paletteOpen && event.key === "Escape") {
               event.preventDefault();
               setActionMenuOpen(false);
+              setPaletteSelection(undefined);
               setPaletteDismissed(true);
-              return;
-            }
-            if (paletteOpen && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              const command = paletteCommands[paletteIndex];
-              if (command && !command.action?.disabled) {
-                if (command.action) {
-                  setActionMenuOpen(false);
-                  if (command.action.id === "plan") {
-                    applyAgentMode(effectivePlanMode ? "execute" : "plan");
-                    setPaletteDismissed(true);
-                    if (!actionMenuOpen && input.startsWith("/plan")) setInput("");
-                    return;
-                  }
-                  if (command.action.id === "orchestrator") {
-                    applyAgentMode(effectiveAgentMode === "orchestrator" ? "execute" : "orchestrator");
-                    setPaletteDismissed(true);
-                    if (!actionMenuOpen && input.startsWith("/orchestrator")) setInput("");
-                    return;
-                  }
-                  if (!actionMenuOpen && slashQuery !== null) setInput("");
-                  if (command.action.id === "attach") fileInputRef.current?.click();
-                  else onAction?.(command.action.id);
-                } else setInput(`/${command.name} `);
-              }
               return;
             }
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
+              if (paletteOpen) {
+                // A suggestion is not a choice. Only a deliberate selection or an
+                // exact composer action takes precedence over normal submission.
+                const command = actionMenuOpen || (paletteSelection?.byKeyboard && selectedIndex >= 0)
+                  ? paletteCommands[paletteIndex]
+                  : slashMatches.find(item => item.action && input === `/${item.name}`);
+                if (command) {
+                  selectCommand(command);
+                  return;
+                }
+              }
               if (!canSubmit) return;
               if (!sending) {
                 onSubmit();
@@ -549,14 +530,14 @@ export function Composer({
                 "flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50",
                 questionPromptVisible ? `col-start-1 ${questionInputRow}` : "-ml-1",
               )}
-              onClick={() => setActionMenuOpen((open) => !open)}
+              onClick={() => { setPaletteSelection(undefined); setActionMenuOpen((open) => !open); }}
               aria-label={t("composerAction.addContext")}
               data-app-tooltip={t("composerAction.addContext")}
               data-composer-action-menu
             >
               <Plus className="h-4 w-4" />
             </button>
-            {actionMenuOpen ? <div className="fixed inset-0 z-20" onClick={() => setActionMenuOpen(false)} /> : null}
+            {actionMenuOpen ? <div className="fixed inset-0 z-20" onClick={() => { setPaletteSelection(undefined); setActionMenuOpen(false); }} /> : null}
             {effectivePlanMode ? (
               <ComposerToolLabel
                 tool="plan"

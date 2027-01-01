@@ -46,7 +46,7 @@ try {
   await composer.fill("/handoff more context");
   await composer.press("Enter");
   await handoff.locator("textarea").waitFor();
-  await composer.fill("/handoff ");
+  await composer.fill("/handoff");
   await composer.press("Enter");
   await handoff.waitFor({ state: "detached" });
   assert.equal(requests.some(({ path }) => path === "/api/app/agent/message" || path.endsWith("/session-handoff/send")), false);
