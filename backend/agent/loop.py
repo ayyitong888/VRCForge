@@ -2220,7 +2220,7 @@ def run_turn_body(
         assess_task_terminal=assess_task_terminal, native_binding=native_binding, last_plan=last_plan,
         params=params, native_turn=native_turn, turn_id=turn_id, model_messages=model_messages,
         iterations=iterations, budget_pause=budget_pause, vision_payload=vision_payload,
-        publish_model_messages=turn_progress.publish_model_messages,
+        publish_model_messages=turn_progress.publish_model_messages, append_timeline_event=append_timeline_event,
     )
     memory_attribution = {"memoryUsage": memory_usage} if attributed_reply and top_plan["reply"].strip() == attributed_reply else {}
     result = settlement.SettledTurn(

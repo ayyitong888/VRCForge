@@ -249,9 +249,10 @@ await deliveryPage(`
     show(interrupted ? restored[0] : item);
     return restored.length;
   };
-  window.reply = response => {
-    show({ id:"response",type:"agent",response });
-    return buildChatHistory([{id:"response",type:"agent",response}], key => key);
+  window.reply = (response, timeline) => {
+    const item = { id:"response", type:"agent", response, timeline };
+    show(item);
+    return buildChatHistory([item], key => key);
   };
 `, async page => {
   const snapshot = await page.evaluate(deltas => window.update(deltas), [privateDelta, sparse]);
@@ -276,6 +277,27 @@ await deliveryPage(`
   assert.deepEqual(hidden, []);
   assert.doesNotMatch(await page.locator("body").innerText(), /Draft never sent|Rejected proposal|Host explanation/);
   assert.equal(await page.locator("[data-chat-message-actions] button").count(), 0);
+  const notices = ["Invoked. Result unverified.\n- Tools/Example", "One action remains unconfirmed."];
+  const noticeResponse = {
+    ...response, plan: { nextStep: "done", reply: finalAnswer.payload.summary,
+      publicMessages: response.plan.publicMessages.slice(1) },
+    timeline: [finalAnswer, runtimeOnly, ...notices.map((summary, index) => ({
+      ...runtimeOnly, id: "event-" + index, sequence: 91 + index, payload: { authorRole: "runtime", status: "notice", summary },
+    }))],
+  };
+  const saved = filterPersistableChats([{ id: "chat", title: "Saved", sessionId: response.sessionId,
+    items: [{ type: "agent", id: "response", response: noticeResponse }] }]);
+  const reloaded = normalizeStoredChatSnapshot(JSON.parse(JSON.stringify(saved))).chats[0].items[0];
+  for (const received of [{ response: responseFromRuntimeTurnEvent(noticeResponse) }, reloaded]) {
+    const history = await page.evaluate(item => window.reply(item.response, item.timeline), received);
+    assert.deepEqual(history.map(item => item.text), [finalAnswer.payload.summary]);
+    assert.deepEqual(await page.locator("[data-vrcforge-final-reply]").allInnerTexts(), [finalAnswer.payload.summary]);
+    assert.deepEqual(await page.locator("[data-vrcforge-terminal-status] p").allTextContents(), notices);
+    assert.doesNotMatch(await page.locator("body").innerText(), /supervisor summary/);
+    await page.evaluate(() => { window.copied = undefined; });
+    await page.locator("[data-chat-message-actions] button").first().click();
+    assert.equal(await page.evaluate(() => window.copied), finalAnswer.payload.summary);
+  }
   const published = await page.evaluate(r => window.reply(r), response);
   assert.equal(await page.locator("[data-vrcforge-final-reply]").innerText(), finalAnswer.payload.summary);
   assert.equal(published.at(-1).text, finalAnswer.payload.summary);

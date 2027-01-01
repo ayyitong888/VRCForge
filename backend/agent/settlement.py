@@ -437,7 +437,7 @@ def apply_completion_gates(
 def settle_public_reply(
     top_plan, *, handoff_terminal, task_loop, assess_task_terminal, native_binding, last_plan,
     params, native_turn, turn_id, model_messages, iterations, budget_pause, vision_payload,
-    publish_model_messages,
+    publish_model_messages, append_timeline_event,
 ):
     if top_plan.get("nextStep") == "cancelled":
         native_turn.settle(top_plan)
@@ -495,17 +495,6 @@ def settle_public_reply(
         top_plan["reply"] = final_message["text"] if final_message else (
             next(reversed(model_messages.values()))["text"] if model_messages else ""
         )
-    if not delegated_wait and not user_action_wait and top_plan.get("nextStep") == "done":
-        notices = {"unverified-menus": menu_receipts.unverified_notice(task_loop.snapshot()["actions"])}
-        if reported := ensure_dict(top_plan.get("task")).get("unconfirmedActions"):
-            notices["unconfirmed-actions"] = unconfirmed.notice(reported, top_plan["task"]["actions"])
-        for suffix, notice in notices.items():
-            if not notice:
-                continue
-            mid = f"{turn_id}:{suffix}"
-            model_messages[mid] = {"id": mid, "phase": "final_answer", "text": notice}
-            top_plan["reply"] = (top_plan["reply"] + "\n\n" + notice).strip()
-            top_plan["summary"] = top_plan["reply"]
     top_plan.setdefault("summary", "")
     top_plan.setdefault("shellNeeded", False)
     if budget_pause is not None:
@@ -524,6 +513,14 @@ def settle_public_reply(
     publish_model_messages(
         model_messages.values(), final_status="output_length_limit" if top_plan.get("outputTruncation") else "done",
     )
+    if not delegated_wait and not user_action_wait and top_plan.get("nextStep") == "done":
+        # Delivery warnings belong to the runtime, never to the model's transcript or completion claim.
+        notices = [menu_receipts.unverified_notice(task_loop.snapshot()["actions"])]
+        if reported := ensure_dict(top_plan.get("task")).get("unconfirmedActions"):
+            notices.append(unconfirmed.notice(reported, top_plan["task"]["actions"]))
+        for notice in notices:
+            if notice:
+                append_timeline_event("assistant", author_role="runtime", status="notice", summary=notice)
     top_plan.pop("_modelReply", None)
     return top_plan, delegated_wait, user_action_wait
 

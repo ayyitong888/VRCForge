@@ -10,6 +10,7 @@ def deliver(*steps):
         native_binding=False, last_plan={}, params={}, native_turn=SimpleNamespace(settle=lambda plan: None),
         turn_id="turn", model_messages={"reply": {"phase": "final_answer", "text": "完成"}},
         iterations=1, budget_pause=None, vision_payload=None, publish_model_messages=lambda *args, **kwargs: None,
+        append_timeline_event=lambda *args, **kwargs: None,
     )
     return plan
 

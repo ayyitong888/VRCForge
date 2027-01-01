@@ -220,14 +220,19 @@ def test_windowless_menu_reports_invocation_without_verifying_its_effect(dispatc
     from backend.agent.settlement import settle_public_reply
     from types import SimpleNamespace
     messages = {"reply": {"id": "reply", "phase": "final_answer", "text": "Inspected."}}
+    notices = []
     delivered, _, _ = settle_public_reply(
         {"nextStep": "done"}, handoff_terminal=None, task_loop=resumed, assess_task_terminal=lambda plan: plan,
         native_binding=False, last_plan={}, params={}, native_turn=SimpleNamespace(settle=lambda plan: None),
         turn_id="turn", model_messages=messages, iterations=1, budget_pause=None, vision_payload=None,
         publish_model_messages=lambda *args, **kwargs: None,
+        append_timeline_event=lambda kind, **payload: notices.append((kind, payload)),
     )
-    assert "结果未验证" in delivered["reply"] and args["menuItemPath"] in delivered["reply"]
-    assert args["menuItemPath"] in delivered["publicMessages"][-1]["text"]
+    assert delivered["reply"] == "Inspected."
+    assert delivered["publicMessages"] == [messages["reply"]]
+    (kind, notice), = notices
+    assert kind == "assistant" and notice["author_role"] == "runtime" and notice["status"] == "notice"
+    assert "结果未验证" in notice["summary"] and args["menuItemPath"] in notice["summary"]
     assert resumed.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["nextStep"] == "done"
     resumed.require_action(kind="write", tool=MENU, arguments=args)
     assert resumed.has_unmet_requirements()

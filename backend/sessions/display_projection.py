@@ -177,7 +177,9 @@ def timeline_preview_indices(timeline: list, limit: int, *, tail=False) -> list[
             last_final = index
         if kind == "assistant" and payload.get("authorRole") == "model" and payload.get("phase") in ("commentary", "final_answer"):
             public_messages.append(index)
-        if kind == "tool_result" and (payload.get("status") in ("partial", "unknown", "rollback_failed", "blocked")
+        if kind == "assistant" and payload.get("authorRole") == "runtime" and payload.get("status") == "notice":
+            issues.append(index)
+        elif kind == "tool_result" and (payload.get("status") in ("partial", "unknown", "rollback_failed", "blocked")
                                       or payload.get("correctionForActionId")):
             issues.append(index)
         elif kind == "tool_result" and (payload.get("captures") if tail else public_capture_previews(payload)):
