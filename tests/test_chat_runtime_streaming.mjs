@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, openWorkspace } from "./test_sidebar_project_navigation_ui.mjs";
 import { resolve } from "node:path";
 const {
   applyAgentRuntimeDeltaToStreamingItem,
@@ -272,8 +274,9 @@ correctedStream = applyAgentRuntimeDeltaToStreamingItem(correctedStream, {
 });
 assert.equal(correctedStream.text, "corrected\nreply", "a second pure-content response never appends the invalid draft");
 
+const require = createRequire(import.meta.url);
 for (const locale of ["en-US", "ja-JP", "zh-CN", "zh-TW"]) {
-  const messages = JSON.parse(await readFile(resolve(import.meta.dirname, "..", "src", "locales", `${locale}.json`), "utf8"));
+  const messages = require(`../src/locales/${locale}.json`);
   assert.equal(typeof messages.chat.runtimePhase.reconnecting, "string", `${locale} must localize the bounded reconnect status`);
   assert.match(messages.chat.runtimePhase.reconnecting, /\{\{attempt\}\}/);
   assert.match(messages.chat.runtimePhase.reconnecting, /\{\{max\}\}/);
@@ -284,23 +287,171 @@ for (const locale of ["en-US", "ja-JP", "zh-CN", "zh-TW"]) {
   assert.equal(typeof messages.chat.providerResponseTimedOut, "string", `${locale} must explain that timeout needs a manual retry`);
 }
 
-const card = await readFile(resolve(import.meta.dirname, "..", "src", "components", "chat", "conversation-card.tsx"), "utf8");
-const controller = await readFile(resolve(import.meta.dirname, "..", "src", "features", "chat", "turns", "use-chat-run-controller.ts"), "utf8");
-const timelinePresentationSource = await readFile(resolve(import.meta.dirname, "..", "src", "lib", "chat-timeline-presentation.ts"), "utf8");
-assert.match(card, /clearInterval\(timer\)/, "terminal replacement and Stop unmount must clear the reconnect clock");
-assert.match(card, /showLiveText = Boolean\(isStreaming && item\.text && item\.text\.trim\(\) !== lastAssistantText\?\.trim\(\)\)/,
-  "the complete live answer must not be rendered a second time from the durable assistant event");
-assert.match(card, /window\.setInterval\(\(\) => setStreamingNowMs\(Date\.now\(\)\), 1_000\)/,
-  "the transient card advances elapsed time locally while backend events are quiet");
-assert.match(card, /<details[\s\S]*<summary/, "reconnecting status must expose a compact disclosure detail");
-assert.match(card, /ChevronRight[\s\S]*group-open:rotate-90/, "reconnecting disclosure must show an explicit expandable chevron");
-assert.match(card, /reconnectingRetry/, "terminal reconnect status must provide a manual retry next step");
-assert.doesNotMatch(controller, /projectRuntimeResponseForDisplay/, "localized display prose must not enter durable runtime history");
-assert.match(controller, /materializeRuntimeTimeline\(response\)/, "persist the original runtime reply and timeline");
-assert.match(timelinePresentationSource, /provider_timeout:\s*"chat\.providerResponseTimedOut"/);
-assert.match(controller, /delta\.activity !== true/, "activity-only Provider events must reach the streaming reducer");
-assert.match(controller, /abortController\.signal\.aborted/);
 assert.equal(cancelled.type, "agent");
 assert.equal(cancelled.response.status, "cancelled");
 
-console.log("chat runtime streaming contract: ok");
+// Run the production App and its turn controller. Tauri's event mock delivers
+// the same native deltas as the desktop without connecting to a backend.
+const native = await build({
+  stdin: { resolveDir: resolve(import.meta.dirname, ".."), contents: `
+    import { mockIPC, mockWindows, mockConvertFileSrc } from "@tauri-apps/api/mocks";
+    import { emit } from "@tauri-apps/api/event";
+    mockWindows("main");
+    mockConvertFileSrc("windows");
+    window.turns = [];
+    window.saved = [];
+    window.deliver = delta => {
+      const { sessionId, clientTurnId } = window.turns.at(-1);
+      return emit("vrcforge-backend-event", { type: "agentRuntimeDelta", sessionId, clientTurnId,
+        turnId: "runtime-" + clientTurnId, ...delta });
+    };
+    mockIPC(async (command, args) => {
+      const request = args?.request;
+      if (command === "start_backend") return { started: true, mode: "attached", endpoint: "http://127.0.0.1:0" };
+      if (command === "fetch_app_bootstrap") return {
+        ok: true, app: { name: "VRCForge" }, health: { ok: true, components: {}, projects: { projects: [] } },
+        permission: { pending: [] }, approvals: [], apiConfig: { provider: "custom", model: "fixture-model", configured: true },
+      };
+      if (command === "send_agent_message") {
+        window.turns.push(request);
+        return new Promise(resolve => { window.finish = response => resolve({
+          sessionId: request.sessionId, clientTurnId: request.clientTurnId, turnId: "runtime-" + request.clientTurnId, ...response,
+        }); });
+      }
+      if (command === "request_agent_run_cancel") {
+        window.cancelledTurn = request;
+        return { ok: true, status: "cancel_requested", dispatchStopped: true,
+          sessionId: request.sessionId, turnId: request.turnId, clientTurnId: request.clientTurnId,
+          unityWriteMayHaveExecuted: false, waitingForStep: false };
+      }
+      if (command === "save_chat_record") {
+        const { chatId, chat, chatPatch } = request.body;
+        window.saved.push(...(chat?.items ?? Object.values(chatPatch?.newItems || {})));
+        return { ok: true, chatDigests: { [chatId]: "b".repeat(64) }, chatMetadataShapes: { [chatId]: { id: true } } };
+      }
+      if (command === "fetch_runtime_continuations" || command === "take_pending_vsk_paths" || command === "plugin:deep-link|get_current") return [];
+      return { ok: true, chats: [], entries: [], chatDigests: {}, chatMetadataShapes: {}, pendingChatIds: [],
+        items: [], sources: [], questions: [], runs: [], tasks: [], skills: [], actions: [], settings: {} };
+    }, { shouldMockEvents: true });
+  ` }, bundle: true, write: false, format: "iife", platform: "browser",
+});
+const fixture = await createStartupBrowserFixture();
+try {
+  const { page, composer, errors } = await openWorkspace(fixture.openStartup, {
+    beforeNavigate: tab => tab.addInitScript({ content: native.outputFiles[0].text }),
+  });
+  await composer.waitFor();
+  const pane = page.locator("[data-chat-history-scroll]");
+  const activity = pane.locator("[data-chat-current-activity]");
+  const phase = en.chat.runtimePhase;
+  const start = Date.now();
+  await page.clock.install({ time: new Date(start) });
+  await page.evaluate(() => {
+    const schedule = window.setInterval, cancel = window.clearInterval;
+    window.tickHandles = new Set();
+    window.setInterval = (callback, delay, ...args) => {
+      const handle = schedule(callback, delay, ...args);
+      if (delay === 1000) window.tickHandles.add(handle);
+      return handle;
+    };
+    window.clearInterval = handle => { window.tickHandles.delete(handle); cancel(handle); };
+  });
+  await composer.fill("Check a quiet model request");
+  await composer.press("Enter");
+  await page.waitForFunction(() => window.turns.length === 1);
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 2000));
+  const deliver = async delta => {
+    await page.evaluate(value => window.deliver(value), delta);
+    await page.clock.runFor(100);
+  };
+  await deliver({ phase: "waiting_for_model", providerRequestStarted: true, providerRequestIndex: 1, activity: true });
+  await activity.getByText(phase.thinking, { exact: true }).waitFor();
+  await page.clock.fastForward(61000);
+  await activity.getByText(phase.waitingForModelProgress, { exact: true }).waitFor();
+  await deliver({ activity: true });
+  await activity.getByText(phase.thinking, { exact: true }).waitFor();
+  assert.equal(await activity.locator("details").count(), 0, "activity alone resets idle time without a fake retry");
+
+  await deliver({ phase: "waiting_for_model", providerRetry: { attempt: 2, max: 5 } });
+  const summary = activity.locator("summary");
+  await summary.getByText(phase.reconnecting.replace("{{attempt}}", "2").replace("{{max}}", "5"), { exact: true }).waitFor();
+  const elapsed = summary.locator("[data-chat-phase-elapsed]");
+  const before = await elapsed.innerText();
+  await page.clock.fastForward(2000);
+  assert.notEqual(await elapsed.innerText(), before);
+  const detail = activity.locator("details p");
+  assert.equal(await detail.isVisible(), false);
+  const arrow = summary.locator("svg");
+  const orientation = await arrow.evaluate(icon => getComputedStyle(icon).transform);
+  await summary.click();
+  await page.clock.runFor(300);
+  await activity.getByText(phase.reconnectingDetail, { exact: true }).waitFor();
+  assert.notEqual(await arrow.evaluate(icon => getComputedStyle(icon).transform), orientation);
+  await deliver({ phase: "waiting_for_model", providerRetry: { attempt: 5, max: 5, terminal: "NO_MORE_RETRY" } });
+  await activity.getByText(phase.reconnectingRetry, { exact: true }).waitFor();
+
+  const text = "A single public progress message";
+  const event = { id: "update", kind: "assistant", sequence: 1, timestamp: new Date(start).toISOString(),
+    payload: { messageId: "message", phase: "commentary", authorRole: "model", summary: text, status: "done" } };
+  await deliver({ phase: "receiving_response", textDelta: text });
+  await pane.locator("[data-chat-live-reply]").getByText(text, { exact: true }).waitFor();
+  await deliver({ timelineEvent: event });
+  await pane.locator("[data-chat-live-reply]").waitFor({ state: "detached" });
+  assert.equal(await pane.getByText(text, { exact: true }).count(), 1);
+  assert.ok(await page.evaluate(() => window.tickHandles.size > 0));
+  await page.clock.resume();
+  await page.evaluate(event => window.finish({ ok: false, status: "failed",
+    plan: { nextStep: "failed", reply: "Original timeout reply", plannerFailure: { code: "provider_timeout", phase: "post_tool", retryable: true } },
+    timeline: [event],
+  }), event);
+  await pane.getByText(en.chat.runtimeTerminal.providerTimeoutStatus, { exact: true }).waitFor();
+  assert.ok((await pane.innerText()).includes(en.chat.providerResponseTimedOut));
+  await page.waitForFunction(() => window.saved.some(item => item.type === "agent"));
+  const durable = await page.evaluate(() => window.saved.find(item => item.type === "agent"));
+  assert.equal(durable.response.plan.reply, "Original timeout reply");
+  assert.equal(durable.timeline.find(item => item.id === event.id).payload.summary, text);
+  assert.equal(JSON.stringify(durable).includes(en.chat.providerResponseTimedOut), false, "localized notices stay out of saved history");
+  await page.waitForFunction(() => window.tickHandles.size === 0);
+
+  await composer.fill("Stop this request");
+  await composer.press("Enter");
+  await page.waitForFunction(() => window.turns.length === 2);
+  await page.evaluate(() => window.deliver({ phase: "waiting_for_model", providerRetry: { attempt: 1, max: 5 } }));
+  await summary.waitFor();
+  const withdrawn = pane.getByText("Stop this request", { exact: true });
+  await withdrawn.waitFor();
+  await page.locator("[data-composer-stop]").click();
+  await page.waitForFunction(() => window.cancelledTurn?.clientTurnId === window.turns[1].clientTurnId);
+  await summary.waitFor({ state: "detached" });
+  const liveCards = pane.locator("[data-conversation-streaming-turn]");
+  await liveCards.waitFor({ state: "detached" });
+  await withdrawn.waitFor({ state: "detached" });
+  await page.waitForFunction(() => window.tickHandles.size === 0);
+  await page.evaluate(() => window.deliver({ textDelta: "Discarded after Stop", phase: "receiving_response" }));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await pane.getByText("Discarded after Stop").count(), 0, "a stopped request cannot be reclaimed as an external stream");
+  assert.equal(await liveCards.count(), 0);
+
+  await composer.fill("A new request after Stop");
+  await composer.press("Enter");
+  await page.waitForFunction(() => window.turns.length === 3);
+  const [stoppedTurn, freshTurn] = await page.evaluate(() => window.turns.slice(1));
+  assert.equal(freshTurn.sessionId, stoppedTurn.sessionId);
+  assert.notEqual(freshTurn.clientTurnId, stoppedTurn.clientTurnId);
+  assert.equal(freshTurn.message, "A new request after Stop");
+  await page.evaluate(() => window.deliver({ phase: "receiving_response", textDelta: "Fresh stream" }));
+  await pane.locator("[data-chat-live-reply]").getByText("Fresh stream", { exact: true }).waitFor();
+  await page.evaluate(() => window.finish({ ok: true, status: "completed",
+    plan: { nextStep: "done", reply: "Fresh answer" },
+    timeline: [{ id: "answer", kind: "assistant", sequence: 1, timestamp: new Date().toISOString(),
+      payload: { messageId: "fresh", phase: "final_answer", authorRole: "model", summary: "Fresh answer", status: "done" } }],
+  }));
+  await liveCards.waitFor({ state: "detached" });
+  await pane.getByText("Fresh answer", { exact: true }).waitFor();
+  assert.equal(await withdrawn.count(), 0);
+  assert.equal(await pane.getByText("Discarded after Stop").count(), 0);
+  assert.deepEqual(errors, []);
+  console.log("PASS: real desktop event stream, quiet activity, reconnect clock, durable replies, timeout, Stop withdrawal and new input");
+} finally {
+  await fixture.close();
+}
