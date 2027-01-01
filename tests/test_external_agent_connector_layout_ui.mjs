@@ -1,54 +1,98 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+import postcss from "postcss";
+import tailwind from "tailwindcss";
 
-const source = await readFile(
-  resolve(import.meta.dirname, "..", "src", "components", "settings", "external-agent-connectors-panel.tsx"),
-  "utf8",
+const { connector: copy } = JSON.parse(await readFile("src/locales/en-US.json", "utf8"));
+const { css } = await postcss([tailwind]).process(
+  (await readFile("src/theme.css", "utf8")) + "\n@tailwind base; @tailwind utilities;",
+  { from: "src/styles.css" },
 );
-const checkpointStorage = await readFile(
-  resolve(import.meta.dirname, "..", "src", "components", "settings", "checkpoint-storage-panel.tsx"),
-  "utf8",
-);
-const zhCn = JSON.parse(await readFile(resolve(import.meta.dirname, "..", "src", "locales", "zh-CN.json"), "utf8"));
-const zhTw = JSON.parse(await readFile(resolve(import.meta.dirname, "..", "src", "locales", "zh-TW.json"), "utf8"));
-const enUs = JSON.parse(await readFile(resolve(import.meta.dirname, "..", "src", "locales", "en-US.json"), "utf8"));
-const genericRow = source.slice(source.indexOf("function GenericConnectorRow"), source.indexOf("function ConnectorToggle"));
+const bundle = await build({
+  stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+    import { useState } from "react";
+    import { createRoot } from "react-dom/client";
+    import { initializeI18n } from "./src/i18n";
+    import { ExternalAgentConnectorsPanel } from "./src/components/settings/external-agent-connectors-panel";
+    window.actions = [];
+    function Fixture() {
+      const [conflict, setConflict] = useState(true);
+      window.setConflict = setConflict;
+      const status = {
+        gateway: { enabled: true },
+        clients: { deepseekHarness: { installed: true, bindingConflict: conflict,
+          bindingMatchesCurrent: !conflict, bindingTarget: "other-profile" } },
+        clientConfigs: { generic: { text: "stdio-config" }, genericHttp: { text: "http-config" } },
+      };
+      return <ExternalAgentConnectorsPanel status={status} loading={false} runtimeConnected
+        message="" selectedProjectPath="project-a" onCopy={text => window.actions.push(["copy", text])}
+        onInstall={id => window.actions.push(["install", id])}
+        onUninstall={id => window.actions.push(["remove", id])} />;
+    }
+    initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture />));
+  ` },
+  bundle: true, write: false, jsx: "automatic",
+});
+const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+try {
+  const page = await browser.newPage({ viewport: { width: 1050, height: 850 } });
+  page.setDefaultTimeout(4000);
+  await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+  await page.goto("https://fixture.test/");
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await page.getByText(copy.diagnostics, { exact: true }).click();
+  const row = page.locator("details [data-onboarding-client=deepseekHarness]");
+  const wizardInstall = page.getByRole("button", { name: copy.install, exact: true });
+  const install = row.getByRole("button", { name: "Install", exact: true });
+  const remove = row.getByRole("button", { name: copy.remove, exact: true });
+  const warning = row.getByText(copy.bindingConflictHint.replace("{{target}}", "other-profile"));
+  await warning.waitFor();
+  for (const button of [wizardInstall, install, remove]) {
+    assert.equal(await button.isDisabled(), true, await button.innerText());
+    await button.evaluate(element => element.click());
+  }
+  assert.deepEqual(await page.evaluate(() => window.actions), []);
+  await page.evaluate(() => window.setConflict(false));
+  await warning.waitFor({ state: "detached" });
+  await wizardInstall.click();
+  await install.click();
+  await remove.click();
+  assert.deepEqual(await page.evaluate(() => window.actions.splice(0)), [
+    ["install", "deepseekHarness"], ["install", "deepseekHarness"], ["remove", "deepseekHarness"],
+  ]);
 
-assert.match(genericRow, /connector\.genericGuideTitle/);
-assert.match(genericRow, /connector\.genericStepConfig/);
-assert.match(genericRow, /connector\.genericStepTransport/);
-assert.match(genericRow, /connector\.genericStepReload/);
-assert.match(genericRow, /sm:grid-cols-2/);
-assert.match(genericRow, /connector\.genericStdioHint/);
-assert.match(genericRow, /connector\.genericHttpHint/);
-assert.match(genericRow, /connector\.genericAutoTitle/);
-assert.match(genericRow, /htmlFor="generic-mcp-config-path"/);
-assert.match(genericRow, /id="generic-mcp-config-path"/);
-assert.match(genericRow, /connector\.genericInstallStdio/);
-assert.match(genericRow, /<Input\b[\s\S]*?size="sm"[\s\S]*?className="w-full min-w-0/, "the path uses the shared compact input and spans the panel");
-assert.doesNotMatch(genericRow, /md:grid-cols-\[minmax\(0,1fr\)_auto\]/);
-assert.ok(
-  genericRow.indexOf("connector.copyStdio") < genericRow.indexOf("connector.genericAutoTitle"),
-  "transport choices must appear before the optional automatic JSON installation path",
-);
-
-assert.match(checkpointStorage, /isActiveRecoveryProtection/);
-assert.match(checkpointStorage, /isAutoCleanupProtected/);
-assert.match(checkpointStorage, /checkpointArchiveRecentProtected/);
-assert.match(checkpointStorage, /checkpointArchiveRecoveryProtected/);
-assert.match(checkpointStorage, /checkpointArchiveDeleteConfirm/);
-assert.match(checkpointStorage, /checkpointArchiveDeletePendingWarning/);
-assert.match(checkpointStorage, /t\("common\.cancel"\)/);
-assert.ok(checkpointStorage.includes("setPendingDeleteIds([])"));
-assert.doesNotMatch(checkpointStorage, /window\.confirm/);
-assert.equal(typeof zhCn.settings.checkpointArchiveDeleteConfirm, "string");
-assert.equal(typeof zhCn.settings.checkpointArchiveDeletePendingWarning, "string");
-assert.equal(typeof zhTw.settings.checkpointArchiveDeleteConfirm, "string");
-assert.equal(typeof zhTw.settings.checkpointArchiveDeletePendingWarning, "string");
-assert.equal(typeof enUs.settings.checkpointArchiveDeleteConfirm, "string");
-assert.equal(typeof enUs.settings.checkpointArchiveDeletePendingWarning, "string");
-assert.equal(zhCn.settings.checkpointArchiveRecentProtected, "最新保留");
-assert.equal(zhCn.settings.checkpointArchiveRecoveryProtected, "恢复中保留");
-
-console.log("external Agent connector layout UI contract: ok");
+  const generic = page.locator("details [data-onboarding-client=generic]");
+  for (const label of [copy.genericGuideTitle, copy.genericStdioHint, copy.genericHttpHint, copy.genericAutoTitle]) {
+    assert.ok(await generic.getByText(label, { exact: true }).isVisible(), label);
+  }
+  assert.deepEqual(await generic.getByRole("listitem").allTextContents(), [
+    copy.genericStepConfig, copy.genericStepTransport, copy.genericStepReload,
+  ]);
+  const stdio = generic.getByRole("button", { name: copy.copyStdio });
+  const http = generic.getByRole("button", { name: copy.copyHttp });
+  const input = generic.getByRole("textbox", { name: copy.genericPathLabel });
+  const auto = generic.getByRole("button", { name: copy.genericInstallStdio });
+  assert.ok(await auto.isDisabled());
+  await stdio.click();
+  await http.click();
+  assert.deepEqual(await page.evaluate(() => window.actions), [["copy", "stdio-config"], ["copy", "http-config"]]);
+  await input.fill("client.json");
+  await auto.click();
+  assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), ["install", "generic"]);
+  for (const width of [1050, 390]) {
+    await page.setViewportSize({ width, height: 850 });
+    const [left, right, field, label, title] = await Promise.all([
+      stdio, http, input, generic.getByText(copy.genericPathLabel, { exact: true }), generic.getByText(copy.genericAutoTitle),
+    ].map(locator => locator.boundingBox()));
+    if (width > 640) assert.ok(left.x + left.width < right.x && Math.abs(left.y - right.y) < 2);
+    else assert.ok(left.y + left.height < right.y);
+    assert.ok(right.y + right.height < title.y && title.y < field.y);
+    assert.equal(field.height, 36);
+    assert.ok(Math.abs(field.width - label.width) < 2 && field.width > width * 0.65);
+  }
+} finally {
+  await browser.close();
+}

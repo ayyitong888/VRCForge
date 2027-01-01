@@ -20,6 +20,7 @@ def test_other_profile_is_visible_but_not_current(tmp_path,monkeypatch):
     assert status['installed'] is True
     assert status['bindingConflict'] is True
     assert status['bindingMatchesCurrent'] is False
+    assert status['bindingTarget'] == str(root.resolve())
     assert status['installable'] is False
 
 

@@ -96,6 +96,9 @@ export function SkillPackageManagerPanel({
   const [officialKeyImportPassphrase, setOfficialKeyImportPassphrase] = useState("");
   const [officialKeyBusy, setOfficialKeyBusy] = useState(false);
   const packageDropzoneRef = useRef<HTMLDivElement | null>(null);
+  // Keep one native subscription while controller callbacks change during refresh.
+  const dropActions = useRef({ onPreflight, onImport });
+  dropActions.current = { onPreflight, onImport };
   function isInsidePackageDropzone(position: { x: number; y: number }) {
     const element = packageDropzoneRef.current;
     if (!element) return false;
@@ -175,8 +178,10 @@ export function SkillPackageManagerPanel({
     if (!hasTauriInternals()) {
       return;
     }
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void getCurrentWebview().onDragDropEvent((event: { payload: DragDropEvent }) => {
+      if (disposed) return;
       const payload = event.payload;
       if (payload.type === "enter" || payload.type === "over") {
         setDraggingPackage(isInsidePackageDropzone(payload.position));
@@ -193,6 +198,7 @@ export function SkillPackageManagerPanel({
         setLocalError(i18n.t("package.dropInvalid"));
         return;
       }
+      const { onPreflight, onImport } = dropActions.current;
       setPackagePath(path);
       setLocalMessage("");
       setLocalError("");
@@ -207,9 +213,12 @@ export function SkillPackageManagerPanel({
           setLocalError(cause instanceof Error ? cause.message : String(cause));
         }
       })();
-    }).then((cleanup) => { unlisten = cleanup; });
-    return () => { unlisten?.(); };
-  }, [onImport, onPreflight]);
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    });
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
   async function runExport() {
     const privateKeyPath = exportPrivateKeyPath.trim();
     if (!exportSkillName.trim() || !exportPath.trim() || (releaseExport && !privateKeyPath)) {
@@ -397,7 +406,7 @@ export function SkillPackageManagerPanel({
               <div key={`${id}-${index}`} className="grid min-w-0 gap-3 rounded-lg border border-border/60 bg-card px-3 py-3 text-xs sm:grid-cols-[minmax(0,1fr)_auto]" data-vrcforge-installed-skill-card>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <div className="break-words font-medium text-sm">{skillPackageTitle(pkg)}</div>
+                    <div className="min-w-0 break-words font-medium text-sm">{skillPackageTitle(pkg)}</div>
                     <Badge tone={availability.tone}>{availability.label}</Badge>
                   </div>
                   {availability.reason ? <p className="mt-1 break-words text-muted-foreground">{availability.reason}</p> : null}
