@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Mapping
 
 from agent_task_loop import CONVERSATION_HANDOFF_TOOLS, SUB_AGENT_TASK_TOOLS
@@ -84,6 +85,13 @@ def native_call_name(function):
 
 def child_read_tool(observe, tool):
     return observe.get("childReadOnly") is True and tool.effective_effect is ToolEffect.READ
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRecoveryScope:
+    """Keep the full catalog for alias resolution and the current Skill limits for advice."""
+    catalog: tool_contracts.PlannerCatalogSnapshot
+    skill_policy: Mapping[str, object]
 
 
 def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context_active=False, preloaded=False, directory=None):
@@ -203,6 +211,8 @@ def model_operation(name, arguments, tools, *, catalog=None):
     if matches or catalog is None:
         return matches[0] if len(matches) == 1 else None
     # An endpoint alias cannot select its sibling by supplying the opposite mode.
+    if isinstance(catalog, ToolRecoveryScope):
+        catalog = catalog.catalog
     owners = [t for t in catalog.visible_tools if name in (t.name, t.runtime_name)]
     if len(owners) != 1 or owners[0].server_id:
         return None
@@ -219,6 +229,9 @@ def model_operation(name, arguments, tools, *, catalog=None):
 
 
 def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
+    skill_policy = None
+    if isinstance(catalog, ToolRecoveryScope):
+        skill_policy, catalog = catalog.skill_policy, catalog.catalog
     receipt = receipt or {}
     exact_matches = [tool for tool in tools if tool.name == name]
     tool = exact_matches[0] if len(exact_matches) == 1 else None
@@ -286,6 +299,12 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
         directory = advertised_owner("vrcforge_list_internal_tool_blocks")
         loader = advertised_owner("vrcforge_load_internal_tool_block")
         summary = "This exact tool name is not advertised; no tool was executed."
+        if known and skill_policy:
+            # Paired operations share a name, but preview and apply have independent scopes.
+            endpoint = (operation_target(known, arguments)[0] if name == known.name and isinstance(arguments, dict)
+                        else tool_contracts.resolve_catalog_tool(known.mode_targets, name))
+            if tool_block_reason(skill_policy, endpoint or known):
+                return reject("tool_not_visible", summary)
         if ambiguous:
             summary += " The name is ambiguous. Choose the intended exact model name."
         recipe = None
@@ -312,7 +331,7 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
         if (arguments.get("action") == "shell" and not str(arguments.get("shell_command") or "").strip()
                 and (poll_args := shell_poll_arguments(arguments.get("shell_params")))):
             guidance = shell_poll_correction(
-                poll_args, tools, catalog.visible_tools if catalog is not None else (), native=True,
+                poll_args, tools, catalog.visible_tools if catalog is not None else (), native=True, skill_policy=skill_policy,
             )
             return None, {**guidance, "kind": "control", "tool": name, "arguments": arguments}
         if (arguments.get("action") != "reply" and not arguments.get("reply")
@@ -382,11 +401,11 @@ def control_actions(profile, observe: Mapping[str, object]) -> list[str]:
     return ["reply", "shell", "correct", "enter_execution"]
 
 
-def shell_poll_correction(arguments, visible_tools, catalog_tools, *, native):
+def shell_poll_correction(arguments, visible_tools, catalog_tools, *, native, skill_policy=None):
     runtime_name = "vrcforge_shell_process"
     target = tool_contracts.resolve_catalog_tool(visible_tools, runtime_name)
     example = None
-    if target is not None:
+    if target is not None and not tool_block_reason(skill_policy, target):
         poll = {"action": "poll", "sessionId": arguments["sessionId"]}
         if native:
             example = {"name": "call_tool", "arguments": {"tool": target.name, "arguments": poll}}
@@ -398,7 +417,8 @@ def shell_poll_correction(arguments, visible_tools, catalog_tools, *, native):
         target = tool_contracts.resolve_catalog_tool(catalog_tools, runtime_name)
         loader = tool_contracts.resolve_catalog_tool(visible_tools, "vrcforge_load_internal_tool_block")
         summary = "Polling an existing shell session requires the advertised process tool."
-        if target is not None and loader is not None:
+        if (target is not None and loader is not None and not tool_block_reason(skill_policy, target)
+                and not tool_block_reason(skill_policy, loader)):
             load_args = {"block": target.block, "tools": [target.name]}
             example = ({"name": "load_internal_tool_block", "arguments": load_args} if native
                        else {"action": "skill", "skill_tool": loader.name, "skill_params": load_args})

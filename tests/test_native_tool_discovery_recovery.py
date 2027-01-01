@@ -63,6 +63,42 @@ def test_rejected_native_call_gets_current_recipe_then_loads_and_runs(tmp_path, 
     assert not gateway.runtime_sessions._native_pending(next(iter(gateway.runtime_sessions._native_conversations.values())))
 
 
+@pytest.mark.parametrize("restricted", [False, True])
+@pytest.mark.parametrize("external", [False, True])
+def test_recovery_distinguishes_unloaded_tools_from_skill_restrictions(restricted, external):
+    from dataclasses import replace
+    from internal_tool_blocks import MCP_SERVER_BLOCK
+    from tests.test_native_call_batch import batch, read as read_step
+    from tests.test_native_context_compaction import fixture
+    from tests.test_native_runtime_gateway import NativeModel
+
+    directory, loader, read = catalog_tools()
+    if external:
+        read = replace(read, name="mcp__files__read", runtime_name="mcp__files__read",
+                       server_id="files", block=MCP_SERVER_BLOCK)
+    else:
+        read = replace(read, block="project_environment/files")
+    tools = (directory, loader, read)
+    catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
+    state, planner, model, turn = fixture(prior=False, limit=64_000, catalog=catalog)
+    state.load_internal_tool_block_selected("s", read.block, [read.name])
+    state.unload_internal_tool_block("s", read.block)
+    assert read.block in turn.unloaded_blocks()
+    request = batch(read_step("a.txt", tool=read.name), read_step("b.txt", tool=read.name))
+    model.plan_native = NativeModel([request]).plan_native
+    policy = {"disallowedTools": [read.runtime_name]} if restricted else {}
+    with planner.turn_scope.bind({}):
+        decision = planner.plan_agent_turn("Read the file.", {"_internalToolBlocks": ["core"]},
+                                           {"skillPolicy": policy}, native_turn=turn)
+    failure = decision["argumentValidation"]
+    assert failure["issues"][0]["code"] == "tool_not_visible"
+    if restricted:
+        assert "load_internal_tool_block" not in failure["summary"]
+    else:
+        recipe = json.loads(failure["summary"].split("Next call: ", 1)[1])
+        assert recipe == {"name": loader.name, "arguments": {"block": read.block, "tools": [read.name]}}
+
+
 def test_recovery_does_not_reveal_planning_hidden_or_user_disabled_tools():
     directory, loader, read = catalog_tools()
     hidden = PlannerTool("hidden_write", "Write.", "write", write=True, block="private")
@@ -110,3 +146,22 @@ def test_registered_preview_corrects_to_advertised_operation_without_executing_a
     two = PlannerTool("two", "Read.", "read", "shared", write=False)
     payload, rejection = planner_responses.native_action_payload(native_call("shared"), [loader, one, two])
     assert payload is None and "ambiguous" in rejection["summary"]
+
+
+def test_disabled_preview_alias_cannot_be_corrected_to_its_enabled_writer():
+    from tests.test_native_context_compaction import fixture
+    from tests.test_native_runtime_gateway import NativeModel
+
+    _, loader, _ = catalog_tools()
+    preview = PlannerTool("preview", "Preview.", "read", "registered_preview", write=False,
+                          block="project_environment/files", preview_for="edit")
+    writer = PlannerTool("edit", "Edit.", "write", "registered_write", write=True, block=preview.block)
+    catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(loader, preview, writer)))
+    _, planner, model, turn = fixture(prior=False, limit=64_000, catalog=catalog)
+    model.plan_native = NativeModel([call("inspect", preview.runtime_name, {"mode": "preview"})]).plan_native
+    with planner.turn_scope.bind({}):
+        decision = planner.plan_agent_turn("Inspect.", {}, {"skillPolicy": {"disallowedTools": [preview.runtime_name]}},
+                                           exposure_layer="execution", native_turn=turn)
+    assert not decision["writeNeeded"] and not decision["skillNeeded"]
+    assert decision["argumentValidation"]["issues"][0]["code"] == "tool_not_visible"
+    assert writer.name not in decision["argumentValidation"]["summary"]
