@@ -56,6 +56,8 @@ export function useComposerAttachments({
       showTransientFailure("upload", message);
       return;
     }
+    // Resetting the file input clears its live FileList while attachments are read.
+    const overLimit = files.length > remaining;
     const selected = Array.from(files).slice(0, remaining);
     const chatId = replySessionId || activeChatId || ensureActiveChat();
     const nextAttachments: ChatAttachment[] = [];
@@ -77,7 +79,7 @@ export function useComposerAttachments({
     } finally {
       changePending(-selected.length);
     }
-    if (files.length > remaining) {
+    if (overLimit) {
       const message = t("attachments.limitOneTurn", { max: MAX_FILES_PER_MESSAGE });
       showTransientFailure("upload", message);
     }
