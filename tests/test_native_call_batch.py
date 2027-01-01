@@ -140,6 +140,27 @@ def test_progress_waits_for_all_required_results(tmp_path, fail):
     assert [r["stepId"] for r in batch_result(model)["observations"]] == ["1", "2"]
 
 
+@pytest.mark.parametrize("state", ["pending", "completed"])
+def test_batch_delta_checks_earlier_job_even_if_last_read_succeeds(tmp_path, state):
+    from tests.test_native_operation_projection import DELTA, create_todo
+    from tests.test_runtime_observation_task_lifecycle import receipt
+
+    gateway, model, _ = setup_gateway(tmp_path, [
+        batch(read("job"), read("other"), progressDelta=DELTA), finish])
+    status = create_todo(gateway, tmp_path)
+    gateway._tools["vrcforge_read_text_file"].handler = (
+        lambda args: receipt(state) if args["path"] == "job" else {"ok": True, "text": "other"})
+    response = run(gateway, tmp_path, maxAgenticTurns=2)
+    first, last = response["steps"]
+    assert first["result"]["status"] == state and last["result"]["text"] == "other"
+    assert status() == state
+    rows = batch_result(model)["observations"]
+    assert [row["stepId"] for row in rows] == ["1", "2"]
+    if state == "pending":
+        assert rows[0]["progressDelta"] == {"applied": False, "reason": "unconfirmed"}
+        assert "progressDelta" not in rows[1]
+
+
 def test_in_flight_reads_retained_on_failure_and_dependent_not_run(tmp_path):
     gateway, model, seen = setup_gateway(tmp_path, [batch(
         read("a", "a", "local_probe"), read("b", "b", "local_probe"), read({"$from": "a", "pointer": "/data"}, "c")),

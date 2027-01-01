@@ -20,7 +20,8 @@ from tool_effect import ToolEffect
 
 PROGRESS_DELTA = {
     "type": "object", "additionalProperties": False, "required": ["progressId", "status"],
-    "description": "Advance an existing TODO only on confirmed success. Use its exact ID. Pending approval or preview never completes it.",
+    "description": "Optional top-level status change for one existing TODO by exact ID, only on confirmed success of the whole call. "
+                   "No completion on preview, pending approval or partial results. Use separate session calls for other changes.",
     "properties": {"progressId": {"type": "string", "minLength": 1},
                    "status": {"type": "string", "enum": ["in_progress", "completed"]}},
 }
@@ -28,29 +29,35 @@ PROGRESS_DELTA = {
 RUNTIME_DISPATCH_NAMES = frozenset(("call_tool", "call_batch", "vrcforge_runtime_action"))
 
 
-def single_dispatcher(catalog, child_read_only, checkpoint_choice_schema):
+def single_dispatcher(tools, child_read_only, checkpoint_choice_schema):
     return tool_contracts.PlannerTool("call_tool",
         "When to use: one operation from the current directory or availableToolNames. "
-        "When NOT to use: for multiple decided operations prefer call_batch. Never call unknown, unloaded or revoked tools or controls here. "
+        "Use separate top-level call_tool calls for session controls. "
+        "When NOT to use: prefer call_batch for multiple eligible operations. Never call unknown, unloaded or revoked tools. "
         "Negative example: loading a tool does not approve its writes. The host validates its schema, current permissions and approval.",
         "runtime/dispatch", effect=ToolEffect.SESSION, input_schema={"type": "object", "additionalProperties": False,
             "required": ["tool", "arguments"], "properties": {
                 "tool": {"type": "string", "minLength": 1},
                 "arguments": {"type": "object", "additionalProperties": True},
                 **({"progressDelta": PROGRESS_DELTA} if not child_read_only and any(
-                    t.runtime_name == "vrcforge_progress_update" for t in catalog.visible_tools) else {}),
+                    t.runtime_name == "vrcforge_progress_update" for t in tools) else {}),
                 **({} if child_read_only else {"checkpoint_choice": checkpoint_choice_schema})}})
 
 
 def batch_dispatcher(single, tools):
     fields = single.input_schema["properties"]
     transaction = tool_contracts.resolve_catalog_tool(tools, TRANSACTION)
-    writers = ", ".join(tool.name for tool in tools if tool.write and not tool.batch_boundary
-                        and transaction and transaction.write and transaction.runtime_name == TRANSACTION)
-    availability = f"Supervised writers eligible for group preflight: {writers}. " if writers else ""
+    availability = ""
+    if transaction and transaction.write and transaction.runtime_name == TRANSACTION:
+        writers = ", ".join(tool.name for tool in tools if tool.write and not tool.batch_boundary and tool is not transaction)
+        if writers:
+            availability += f"Supervised writers eligible for group preflight: {writers}. "
+        limit = transaction.input_schema.get("properties", {}).get("steps", {}).get("maxItems")
+        bound = f" (up to {limit} operations)" if limit else ""
+        availability += f"Keep {transaction.name}{bound} in its own group, separate from other writers. "
     independent = ", ".join(tool.name for tool in tools if tool.write and tool.batch_independent)
     if independent:
-        availability += f"Independent writers: {independent}. Each keeps its own approval and recovery. "
+        availability += f"Independent writers: {independent}. Isolate each for its own approval and recovery. "
     key = {"type": "string", "minLength": 1}
     step = {"type": "object", "additionalProperties": False,
             "properties": {"id": key, "atomicityGroup": key, "planRef": key,
@@ -61,13 +68,12 @@ def batch_dispatcher(single, tools):
         "call_batch",
         "When to use: two or more decided operations. Independent read-only operations may overlap. "
         "Use visible names and flat steps {id,tool,arguments} or {id,planRef} from a verified preview without overrides. "
-        "Reads may follow or separate writes. Adjacent group-capable writes share a checkpoint by default. "
-        "For separate commits label adjacent runs with different atomicityGroup values. "
-        f"{availability}A named group must be contiguous and share recovery. "
-        "Keep explicit vrcforge_execute_transaction steps together (32 Core operations), separate from other writers. "
+        "Reads (including advertised mode=preview) may follow or separate writes. Only listed writers qualify for batch use. "
+        f"{availability}Adjacent group-capable writes share a checkpoint by default. "
+        "Use different atomicityGroup values for separate commits. Each named group must be contiguous and share recovery. "
         'Use {"$from":"earlier-id","pointer":"/field"} for a verified public value, never for a new decision. '
         "When NOT to use: one action, a new decision, unsafely reversible high-level composite writes or nested dispatch. "
-        "Negative example: submit session controls or writers without batch support as separate top-level calls.",
+        "Negative example: never put session controls or unlisted writers in steps. Use separate top-level call_tool calls.",
         "runtime/dispatch", effect=ToolEffect.SESSION,
         input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
                       "properties": {"steps": {"type": "array", "minItems": 1, "items": step},

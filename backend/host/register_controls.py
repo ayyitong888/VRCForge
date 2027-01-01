@@ -214,7 +214,8 @@ def register_runtime_controls(
     register_tool(
         "vrcforge_progress_update",
         "When to use: update one user-visible TODO item's title, summary, order, or status using its progressId (or id). " + _PROGRESS_CALL +
-        "To advance an existing TODO to in_progress or completed on batch success, use the batch's top-level progressDelta. "
+        "For status alone (in_progress or completed), use top-level progressDelta on call_tool or call_batch when offered. "
+        "Keep summary, investigation, title and order changes in this separate call. "
         "When NOT to use: creating a new item. Negative example: do not guess an unknown item ID.",
         "plan/preview",
         lambda params: progress_writes.update(

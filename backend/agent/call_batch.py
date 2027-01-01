@@ -10,6 +10,7 @@ from backend.approval.transaction_steps import batch_write_failure, batch_write_
 from backend.common.paths import matches_saved_path
 from backend.common.values import ensure_dict
 from backend.context.selection import model_operation
+from backend.tasks.progress import progress_result_confirmed
 from backend.tools.schemas import validate_planner_tool_arguments
 
 
@@ -296,6 +297,10 @@ class CallBatch:
             else:
                 if partial_read:
                     self.incomplete.append(step.id)
+                if self.delta and not progress_result_confirmed(ensure_dict(result)):
+                    # Reading a pending job succeeded. Later independent reads cannot confirm that job.
+                    self.delta = None
+                    row["progressDelta"] = {"applied": False, "reason": "unconfirmed"}
                 if any(step.id in s.dependencies for s in self.steps[self.index:]):
                     self.sources[step.id] = result
             if not self.stop_reason and terminal is None:

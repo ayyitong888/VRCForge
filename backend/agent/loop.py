@@ -1981,7 +1981,8 @@ def run_turn_body(
                 steps[-1]["error"] = str(step_payload.get("error"))
 
             visual_id = visual_receipt_id(step_payload.get("result"), turn_id, native_turn.active_call_id or str(steps[-1]["index"]))
-            receipt = accepted_receipt(
+            # The mode envelope is removed before dispatch. A registered preview is still a preview.
+            receipt = None if planned_definition and planned_definition.preview_for else accepted_receipt(
                 step_tool, action_kind, visual_id or (task_action["actionId"] if native_binding else f"{turn_id}:{steps[-1]['index']}"),
                 action_arguments,
                 step_payload.get("result"), step_timeline_outcome, status=str(step_payload.get("status") or ""),
@@ -2000,9 +2001,10 @@ def run_turn_body(
                 todo_receipts.append(todo_receipt)
                 if todo_tools.intersection(todo_receipt["completionTools"]):
                     self.progress.advance(session_id, project_root, [todo_receipt])
-                if progress_delta and not native_turn.cancelled():
-                    delta_result = self.settle_progress_delta(session_id, project_root, progress_delta, receipt)
-                    steps[-1]["progressDelta"] = loop_state[-1]["progressDelta"] = delta_result
+            if progress_delta and not native_turn.cancelled() and (receipt or step_timeline_outcome.get("status") == "ok"):
+                delta_result = (self.settle_progress_delta(session_id, project_root, progress_delta, receipt)
+                                if receipt else {"applied": False, "reason": "unconfirmed"})
+                steps[-1]["progressDelta"] = loop_state[-1]["progressDelta"] = delta_result
             if step_tool == "vrcforge_visual_feedback" and step_params.get("status"):
                 visual_feedback = self._runtime_visual_feedback(session_id, project_root)
             if step_tool in todo_gate_hooks.PROGRESS_MUTATIONS and step_timeline_outcome.get("status") == "ok":

@@ -103,6 +103,10 @@ def _unsuccessful(receipt):
     return False
 
 
+def progress_result_confirmed(result):
+    return result.get("verified") is not False and not _unsuccessful({"result": result})
+
+
 def _use_attribution(use, experiences, work_refs, actions, observations):
     action = actions.get(use.get("actionRef"))
     observation = observations.get(use.get("observationRef"))

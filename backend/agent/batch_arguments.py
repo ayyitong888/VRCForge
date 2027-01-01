@@ -158,7 +158,8 @@ def _target(tools, catalog, name, args, path):
         raise BatchError(path + ".arguments.mode", "mode", "Choose an advertised operation mode.")
     if target.effective_effect is ToolEffect.SESSION:
         raise BatchError(path + ".tool", "separate_action",
-                         "Session and control operations are top-level calls, not batch steps. Independent top-level calls in one response are dispatched serially.")
+                         f"Session and control operations are top-level calls. Send {op.name} with its arguments "
+                         "as a separate call_tool outside call_batch.steps. Independent calls may share a response.")
     if target.effective_effect is ToolEffect.WRITE and not target.write:
         raise BatchError(path + ".tool", "unsupported_write",
                          "This write has no supervised transaction writer; use its separate top-level call if available.")
