@@ -47,6 +47,21 @@ namespace VRCForge.Tests.EditMode
         }
 
         [UnityTest]
+        public IEnumerator ConditionalExitPreservesExistingPlayAndRejectsUnrelatedEntry()
+        {
+            yield return new EnterPlayMode();
+            var request = new JObject { ["isPlaying"] = false, ["playModeTransitionId"] = "" };
+            var kept = (VRCForgeToolResult)SetPlayModeTool.HandleCommand(request);
+            Assert.IsTrue(kept.IsSuccessful);
+            Assert.IsTrue((bool)JObject.FromObject(kept.Payload)["playModePreserved"]);
+            request["playModeTransitionId"] = "another-entry";
+            var rejected = (VRCForgeToolResult)SetPlayModeTool.HandleCommand(request);
+            Assert.AreEqual("play_mode_transition_changed", rejected.ErrorCode);
+            Assert.IsTrue(EditorApplication.isPlaying);
+            Assert.IsTrue(EditorApplication.isPlayingOrWillChangePlaymode);
+        }
+
+        [UnityTest]
         public IEnumerator ConnectedManagerShowsAvatarInSceneWithoutChangingSelection()
         {
             yield return new EnterPlayMode();

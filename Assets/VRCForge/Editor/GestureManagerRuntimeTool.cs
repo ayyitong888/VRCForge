@@ -148,6 +148,12 @@ namespace VRCForge.Editor
             return EditorApplication.isPlaying && Discover().Count > 0;
         }
 
+        internal static string CurrentPlayTransitionId()
+        {
+            var transition = GestureManagerPlayModeCoordinator.ReadTransition(Discover());
+            return (string)transition?["id"];
+        }
+
         private static IReadOnlyList<ManagerBinding> Discover()
         {
             var bindings = new List<ManagerBinding>();

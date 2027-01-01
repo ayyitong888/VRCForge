@@ -295,6 +295,7 @@ namespace VRCForge.Editor
         public class Parameters
         {
             [VRCForgeInput("True to enter Play Mode; false to exit Play Mode.")] public bool? isPlaying { get; set; }
+            [VRCForgeInput("For a conditional exit, pass the entry receipt's playModeTransitionId. Empty preserves pre-existing Play.")] public string playModeTransitionId { get; set; }
         }
 
         public static object HandleCommand(JObject @params)
@@ -347,14 +348,23 @@ namespace VRCForge.Editor
             }
 
             var sceneDirtyBefore = UnityEngine.SceneManagement.SceneManager.GetActiveScene().isDirty;
-            if (before == requested)
+            var condition = @params["playModeTransitionId"];
+            if (condition != null && (requested || condition.Type != JTokenType.String))
+                return VRCForgeToolResult.RejectedBeforeMutation(
+                    "invalid_play_mode_transition", "Only an exit accepts a string playModeTransitionId.",
+                    "unity_editor_state", "argument_validation");
+            var preserve = before && condition != null && (condition.Value<string>() == "" || EditorApplication.isPaused);
+            if (before == requested || preserve)
             {
                 return VRCForgeToolResult.Completed(
+                    preserve ? "Kept existing Play or Pause state." :
                     requested ? "Unity is already in Play Mode." : "Unity is already outside Play Mode.",
                     new
                     {
                         requested,
                         before,
+                        playModePreserved = preserve,
+                        isPaused = EditorApplication.isPaused,
                         transitionScheduled = false,
                         verificationRequired = false,
                         persistent = false,
@@ -364,6 +374,11 @@ namespace VRCForge.Editor
                         commitState = "no_change"
                     });
             }
+
+            if (condition != null && condition.Value<string>() != GestureManagerRuntimeBridge.CurrentPlayTransitionId())
+                return VRCForgeToolResult.RejectedBeforeMutation(
+                    "play_mode_transition_changed", "The requested entry no longer owns the current Play session.",
+                    "unity_editor_state", "play_mode_precondition");
 
             if (requested)
             {
