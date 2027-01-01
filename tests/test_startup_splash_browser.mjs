@@ -47,6 +47,7 @@ export async function createStartupBrowserFixture() {
 
     async function openStartup({
       desktop = true,
+      locale = "en-US",
       enabled = true,
       reducedMotion = "no-preference",
       listenerFails = false,
@@ -58,9 +59,9 @@ export async function createStartupBrowserFixture() {
     } = {}) {
       const page = await browser.newPage({ viewport, reducedMotion });
       await page.route("**/*", (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-      await page.addInitScript(({ desktop, enabled, splash, statusEvent, listenerFails, connected }) => {
+      await page.addInitScript(({ desktop, enabled, locale, splash, statusEvent, listenerFails, connected }) => {
         localStorage.setItem("vrcforge_onboarded", "true");
-        localStorage.setItem("vrcforge-locale", "en-US");
+        localStorage.setItem("vrcforge-locale", locale);
         if (!enabled) localStorage.setItem("vrcforge_startup_animation", "false");
 
         const replay = window.startupReplay = { removedAt: null, mountedAtRemoval: false, invoked: 0, phases: [], starts: [], bootstrap: [], catalogs: 0 };
@@ -120,7 +121,7 @@ export async function createStartupBrowserFixture() {
             if (listener.event === statusEvent) handlers.get(listener.handler)({ event: statusEvent, id, payload });
           }
         };
-      }, { desktop, enabled, splash, statusEvent, listenerFails, connected });
+      }, { desktop, enabled, locale, splash, statusEvent, listenerFails, connected });
       await beforeNavigate?.(page);
       const url = debug === undefined ? origin : `${origin}/?startupDebug=${debug}`;
       await page.goto(url, { waitUntil: "domcontentloaded" });
@@ -191,7 +192,61 @@ async function runTests() {
     assertDuration(later.removedAt - phaseTime(later, "leaving"), 90, 350, "1.5 s instant crossfade duration");
     await laterInk.close();
 
-    const coloring = await openStartup();
+    // Inspect the painted document while the actual app dependency is still outstanding.
+    let earlyShell;
+    const coloring = await openStartup({ locale: "zh-CN", beforeNavigate: async page => {
+      await page.addInitScript(() => performance.setResourceTimingBufferSize(4000));
+      await page.route(url => url.pathname === "/src/App.tsx", async route => {
+        earlyShell = await page.locator(splash).evaluate(shell => {
+          const root = document.getElementById("root");
+          return {
+            hidden: shell.hidden, rootInert: root.inert, beforeRoot: shell.nextElementSibling === root,
+            painted: document.documentElement.dataset.vrcforgeStartupShell,
+            duration: getComputedStyle(shell).animationDuration,
+            illustrationIgnored: shell.querySelector("canvas")?.getAttribute("aria-hidden"),
+            statusHidden: shell.querySelector('[role="status"]')?.hidden,
+            recoveryHidden: shell.querySelector('[role="alertdialog"]')?.hidden,
+            retry: shell.querySelectorAll('[role="alertdialog"] button').length,
+            interactive: [...shell.querySelectorAll("button,input,a,select,textarea,[tabindex]")]
+              .filter(element => element.getClientRects().length > 0 && element.tabIndex >= 0).length,
+          };
+        });
+        await route.fallback();
+      });
+    } });
+    assert.deepEqual(earlyShell, {
+      hidden: false, rootInert: true, beforeRoot: true, painted: "ready", duration: "3.55s",
+      illustrationIgnored: "true", statusHidden: true, recoveryHidden: true, retry: 1, interactive: 0,
+    });
+    await coloring.waitForFunction(() => window.__vrcforgeStartupMetrics.sidebarsMountedMs !== undefined);
+    const { metrics, resources } = await coloring.evaluate(() => ({
+      metrics: window.__vrcforgeStartupMetrics,
+      resources: performance.getEntriesByType("resource").map(({ name, startTime, responseEnd }) =>
+        ({ path: new URL(name).pathname, startTime, responseEnd })),
+    }));
+    const resource = file => {
+      const value = resources.find(entry => entry.path.endsWith("/" + file));
+      assert.ok(value, "missing browser resource " + file);
+      return value;
+    };
+    const entryResources = ["react.js", "react-dom_client.js", "i18n.ts", "App.tsx", "styles.css"].map(resource);
+    assert.ok(entryResources.every(item => Math.round(item.startTime) >= metrics.startupShellPaintedMs));
+    assert.ok(entryResources.every(item => Math.round(item.responseEnd) <= metrics.appDependenciesReadyMs));
+    assert.ok(Math.max(...entryResources.map(item => item.startTime)) < Math.min(...entryResources.map(item => item.responseEnd)),
+      "the app, styles, React and i18n begin loading together after paint");
+    const fallback = resource("en-US.json"), chosen = resource("zh-CN.json");
+    assert.ok(Math.max(fallback.startTime, chosen.startTime) < Math.min(fallback.responseEnd, chosen.responseEnd),
+      "fallback and selected translations load concurrently");
+    assert.ok(Math.round(Math.max(fallback.responseEnd, chosen.responseEnd)) <= metrics.appDependenciesReadyMs);
+    assert.ok(metrics.appDependenciesReadyMs <= metrics.appRenderRequestedMs);
+    assert.ok(metrics.appRenderRequestedMs <= metrics.shellCommittedMs && metrics.shellCommittedMs <= metrics.shellPaintedMs);
+    assert.ok(metrics.centerUsableMs <= metrics.sidebarsRequestedMs);
+    for (const [file, mounted] of [["app-sidebar.tsx", metrics.leftSidebarMountedMs], ["runtime-sidebar.tsx", metrics.rightSidebarMountedMs]]) {
+      const item = resource(file);
+      assert.ok(metrics.sidebarsRequestedMs <= Math.round(item.startTime));
+      assert.ok(Math.round(item.responseEnd) <= mounted && mounted <= metrics.sidebarsMountedMs);
+    }
+    assert.ok(resource("sub-agent-sidebar.tsx").startTime < metrics.centerUsableMs);
     await expectPhase(coloring, "coloring");
     await coloring.evaluate(() => window.startupReplay.send({ ok: true, status: "ready" }));
     const midColor = await expectDismissed(coloring);

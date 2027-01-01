@@ -4,21 +4,20 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { chromium } from "playwright";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourcePath = path.join(root, "src/lib/attachment-payloads.ts");
-const chatSessionsSource = await readFile(path.join(root, "src/features/chat/history/stored-chat.ts"), "utf8");
-const chatThreadSource = await readFile(path.join(root, "src/lib/chat-thread.ts"), "utf8");
-const compactionControllerSource = await readFile(path.join(root, "src/features/chat/turns/use-context-compaction-controller.ts"), "utf8");
-const requestSource = await readFile(path.join(root, "src/features/chat/turns/prepare-turn-request.ts"), "utf8");
-const chatRunControllerSource = await readFile(path.join(root, "src/features/chat/turns/turn-receipt.ts"), "utf8");
-const attachmentIngestSource = await readFile(path.join(root, "src/lib/attachment-ingest.ts"), "utf8");
 const rustCommandsSource = await readFile(path.join(root, "src-tauri/src/commands.rs"), "utf8");
 const { outputFiles: [bundle] } = await build({
   stdin: {
     contents: `
       export { hasUnresolvedTurnWork } from "../features/chat/turns/turn-ownership";
       export { isRunningChildOf } from "../features/subagents/use-sub-agent-tasks";
+      export { ingestChatAttachment } from "./attachment-ingest";
+      export { normalizeStoredChatSnapshot } from "../features/chat/history/stored-chat";
+      export { applyRuntimeResponseToChat, classifySteerReceipt } from "../features/chat/turns/turn-receipt";
+      export { prepareTurnRequest } from "../features/chat/turns/prepare-turn-request";
       export * as payloads from "./attachment-payloads";
       export * as chatThreads from "./chat-thread";
     `,
@@ -29,15 +28,52 @@ const { outputFiles: [bundle] } = await build({
   format: "esm",
   platform: "node",
 });
-const { payloads, chatThreads, hasUnresolvedTurnWork, isRunningChildOf } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}`);
+const { payloads, chatThreads, hasUnresolvedTurnWork, isRunningChildOf, ingestChatAttachment,
+  normalizeStoredChatSnapshot, applyRuntimeResponseToChat, classifySteerReceipt, prepareTurnRequest } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}`);
 
-test("desktop vault upload uses bounded chunks and aborts abandoned sessions", () => {
-  assert.match(attachmentIngestSource, /file\.slice\(offset, Math\.min\(file\.size, offset \+ chunkSize\)\)/);
-  assert.match(attachmentIngestSource, /"begin_chat_attachment_upload"/);
-  assert.match(attachmentIngestSource, /"append_chat_attachment_upload"/);
-  assert.match(attachmentIngestSource, /"finish_chat_attachment_upload"/);
-  assert.match(attachmentIngestSource, /"abort_chat_attachment_upload"/);
-  assert.doesNotMatch(attachmentIngestSource, /new Uint8Array\(await file\.arrayBuffer\(\)\)/);
+test("desktop vault upload sends bounded byte ranges and aborts an abandoned session", async () => {
+  const original = globalThis.window;
+  const size = 65536;
+  const bytes = Uint8Array.from({ length: size * 2 + 17 }, (_, index) => index % 251);
+  try {
+    for (const fail of [false, true]) {
+      const file = new File([bytes], "example.zip", { type: "application/zip" });
+      let wholeReads = 0;
+      file.arrayBuffer = () => { wholeReads++; throw Error("unexpected whole-file read"); };
+      const calls = [];
+      globalThis.window = { __TAURI_INTERNALS__: {
+        invoke: async (command, input, options) => {
+          calls.push({ command, input, options });
+          if (command === "begin_chat_attachment_upload") return { ok: true, uploadId: "upload-A", chunkSize: size };
+          if (fail && command === "append_chat_attachment_upload" && calls.length === 3) throw Error("transport failed");
+          if (command === "finish_chat_attachment_upload") return { ok: true, attachment: { payloadHash: "a".repeat(64) } };
+          return { ok: true };
+        },
+      } };
+      const result = await ingestChatAttachment(file, { endpoint: "", chatId: "owner" }, key => key);
+      assert.equal(wholeReads, 0);
+      assert.equal(calls[0].command, "begin_chat_attachment_upload");
+      assert.deepEqual(calls[0].input.request.body, { name: file.name, chatId: "owner", declaredType: file.type, size: file.size });
+      const chunks = calls.slice(1, -1);
+      assert.equal(chunks.length, fail ? 2 : 3);
+      for (const [index, { command, input, options }] of chunks.entries()) {
+        assert.equal(command, "append_chat_attachment_upload");
+        assert.deepEqual(input, bytes.slice(index * size, (index + 1) * size));
+        assert.equal(options.headers["x-vrcforge-upload-id"], "upload-A");
+        assert.equal(options.headers["x-vrcforge-upload-offset"], String(index * size));
+      }
+      assert.equal(calls.at(-1).command, fail ? "abort_chat_attachment_upload" : "finish_chat_attachment_upload");
+      assert.deepEqual(calls.at(-1).input.request.body, { uploadId: "upload-A" });
+      assert.equal(result.payloadHash, fail ? undefined : "a".repeat(64));
+      if (fail) assert.equal(result.error, "attachments.vaultUploadFailed");
+      else assert.equal(result.payloadKind, "vault_file");
+    }
+  } finally {
+    globalThis.window = original;
+  }
+});
+
+test("native vault commands expose asynchronous IPC signatures", () => {
   for (const command of ["begin_chat_attachment_upload", "append_chat_attachment_upload", "finish_chat_attachment_upload", "abort_chat_attachment_upload"]) {
     assert.match(rustCommandsSource, new RegExp(`pub async fn ${command}`));
   }
@@ -73,14 +109,14 @@ test("persistence stores one text payload and leaves only a stable message refer
 });
 
 test("restored chat normalization keeps and validates the attachment payload vault", () => {
-  assert.match(
-    chatSessionsSource,
-    /attachmentPayloads:\s*normalizeAttachmentPayloadVault\(chat\.attachmentPayloads\)/,
-  );
-  assert.match(
-    chatSessionsSource,
-    /compactedAttachmentRefs:\s*normalizeCompactedAttachmentReferences\(chat\.compactedAttachmentRefs\)/,
-  );
+  const vault = {};
+  const refs = payloads.collectCompactedAttachmentReferences([{ type: "user", attachments: [textAttachment()] }], vault);
+  const stored = { id: "owner", items: [], attachmentPayloads: vault, compactedAttachmentRefs: [{ ...refs[0], text: "untrusted" }] };
+  const read = value => normalizeStoredChatSnapshot([JSON.parse(JSON.stringify(value))]).chats[0];
+  assert.deepEqual(read(stored).attachmentPayloads, vault);
+  assert.deepEqual(read(stored).compactedAttachmentRefs, refs);
+  const bad = { [refs[0].payloadHash]: { ...vault[refs[0].payloadHash], text: "modified" } };
+  assert.equal(read({ ...stored, attachmentPayloads: bad }).attachmentPayloads, undefined);
 });
 
 test("a file follow-up restores exactly one referenced attachment body", () => {
@@ -184,7 +220,6 @@ test("compacted attachment refs remain body-free, preserve distinct filenames, a
 
   const selected = payloads.referencedAttachmentPayloadVault([], vault, refs);
   assert.deepEqual(Object.keys(selected), [refs[0].payloadHash]);
-  assert.match(chatThreadSource, /referencedAttachmentPayloadVault\(referencedItems, vault, compactedAttachmentRefs\)/);
 
   const named = payloads.resolveHistoricalAttachmentPayloads([], vault, "what is in duplicate.txt?", refs);
   assert.equal(named.degraded, undefined);
@@ -278,30 +313,109 @@ test("manual compaction preserves attachment bodies and legacy refs on success a
   }
 });
 
-test("runtime replacement captures summarized attachment refs and the next request consumes them", () => {
-  assert.match(chatRunControllerSource, /collectCompactedAttachmentReferences\(\s*sourceItems\.filter\(\(item\) => marker\.summarizedItemIds\?\.includes\(item\.id\)\)/);
-  assert.match(requestSource, /chat\?\.compactedAttachmentRefs/);
+test("runtime projection and restart preserve user attachments and compacted references for the next turn", () => {
+  const vault = {};
+  const attachment = payloads.persistAttachmentReference(textAttachment(), vault);
+  const refs = payloads.collectCompactedAttachmentReferences([
+    { type: "user", attachments: [textAttachment({ id: "archived", name: "prior.txt", text: "older contents" })] },
+  ], vault);
+  const chat = { id: "chat", sessionId: "session", attachmentPayloads: vault, compactedAttachmentRefs: refs,
+    items: [{ id: "human", type: "user", text: "notes", attachments: [attachment] },
+      { id: "answer", type: "agent", response: { plan: { reply: "Previous answer" } } }] };
+  const t = key => key;
+  const turn = { id: "turn", chatId: chat.id, text: "continue", attachments: [] };
+  const prepare = (current, text) => prepareTurnRequest({ chat: current, chatId: current.id, turn: { ...turn, text },
+    startedAt: 0, background: false, prepared: null, t });
+  const request = prepare(chat, turn.text);
+  const apply = contextCompaction => {
+    const response = { ok: true, plan: { reply: "Continued" }, turnId: "new", contextCompaction };
+    return applyRuntimeResponseToChat(chat, {
+      turn, response, request, responseTurnId: response.turnId, startedAt: 0, elapsedSeconds: 1,
+      steer: classifySteerReceipt(response, new Map(), chat.id, chat.sessionId), touchChat: value => value, t,
+    });
+  };
+  const visible = apply({ applied: true, summary: "Visible handoff" });
+  assert.ok(visible.midTurnCompactionApplied);
+  const persisted = chatThreads.filterPersistableChats([visible.chat]);
+  const restored = normalizeStoredChatSnapshot(JSON.parse(JSON.stringify(persisted))).chats[0];
+  const marker = restored.items.find(item => item.type === "compact");
+  assert.equal(marker.detail, "Visible handoff");
+  assert.ok(!marker.summarizedItemIds.includes("human"), "user rows remain available after projection");
+  assert.deepEqual(restored.compactedAttachmentRefs, refs);
+  assert.deepEqual(prepare(restored, "what is in notes.txt?").requestAttachments.map(item => item.text), [textAttachment().text]);
+  assert.deepEqual(prepare(restored, "what is in prior.txt?").requestAttachments.map(item => item.text), ["older contents"]);
+
+  const native = apply({ applied: true, target: "native_history", beforeTokens: 2800, afterTokens: 700 });
+  assert.equal(native.midTurnCompactionApplied, false);
+  assert.equal(native.chat.compaction.status, "applied");
+  assert.equal(native.chat.compaction.afterTokens, 700);
+  assert.equal(native.chat.items.some(item => item.type === "compact"), false);
+  assert.equal(native.chat.sessionId, chat.sessionId);
+  assert.deepEqual(native.chat.attachmentPayloads, vault);
 });
 
-test("successful visible-only history replacement starts a fresh runtime session", () => {
-  assert.match(
-    compactionControllerSource,
-    /sessionId:\s*payload\.nativeApplied \? chat\.sessionId : ""/,
-  );
-});
-
-test("native metrics-only compaction is a completed audit without visible summary replacement", () => {
-  assert.match(chatRunControllerSource, /runtimeCompaction\.target === "native_history"/);
-  assert.match(chatRunControllerSource, /const nativeApplied = runtimeCompaction\.applied === true && runtimeCompaction\.target === "native_history"/);
-  assert.match(chatRunControllerSource, /const status = nativeApplied\s*\n\s*\? "applied"/);
-});
-
-test("compaction guard reads the latest callback before and after provider await", () => {
-  assert.match(compactionControllerSource, /hasUnresolvedRuntimeStateRef\.current\s*=\s*hasUnresolvedRuntimeState/);
-  const beforeAwait = compactionControllerSource.indexOf("await compactAgentHistory(");
-  assert.ok(beforeAwait > 0);
-  assert.match(compactionControllerSource.slice(0, beforeAwait), /hasUnresolvedRuntimeStateRef\.current\?\.\(request\.chatId, snapshot\.sessionId, allowPendingApproval\)/);
-  assert.match(compactionControllerSource.slice(beforeAwait), /hasUnresolvedRuntimeStateRef\.current\?\.\(request\.chatId, latestBeforeCommit\.sessionId, allowPendingApproval\)/);
+test("compaction rechecks current work after the provider returns and before replacing history", async () => {
+  const entry = await build({
+    stdin: { resolveDir: root, loader: "tsx", contents: `
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import { flushSync } from "react-dom";
+      import { useContextCompactionController } from "./src/features/chat/turns/use-context-compaction-controller";
+      const root = createRoot(document.querySelector("main"));
+      const chat = window.chat = { id: "owner", sessionId: "original", revision: 0, items: [
+        { type: "user", id: "human", text: "Inspect" },
+        { type: "agent", id: "reply", response: { plan: { reply: "Finished" } } },
+      ] };
+      function update(id, change) {
+        Object.assign(chat, change(chat), { revision: chat.revision + 1 });
+        return true;
+      }
+      function Owner({ pending }) {
+        const controller = useContextCompactionController({
+          readContextChat: async () => structuredClone(chat), getChatById: () => chat, updateChat: update,
+          updateChatIfRevision: (id, revision, change) => revision === chat.revision && update(id, change),
+          persistChatsNow: async () => { window.saved = true; },
+          hasUnresolvedRuntimeState: (id, session) => pending && id === chat.id && session === chat.sessionId,
+        });
+        window.compact = () => controller.compactChat({ chatId: chat.id, endpoint: location.origin });
+        return null;
+      }
+      window.render = pending => flushSync(() => root.render(<Owner pending={pending}/>));
+    ` }, bundle: true, write: false, platform: "browser",
+  });
+  const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+  const release = Promise.withResolvers();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    let requests = 0;
+    await page.route("**/*", async route => {
+      if (route.request().isNavigationRequest()) return route.fulfill({ contentType: "text/html", body: "<main></main>" });
+      requests++;
+      await release.promise;
+      await route.fulfill({ json: { ok: true, summary: "Late summary" } });
+    });
+    await page.goto("https://compaction.invalid/");
+    await page.addScriptTag({ content: entry.outputFiles[0].text });
+    const skipped = await page.evaluate(async () => { window.render(true); return (await window.compact()).status; });
+    assert.equal(skipped, "skipped");
+    assert.equal(requests, 0);
+    const request = page.waitForRequest("**/api/app/agent/compact");
+    await page.evaluate(() => { window.render(false); window.pending = window.compact(); });
+    await request;
+    await page.evaluate(() => window.render(true));
+    release.resolve();
+    const result = await page.evaluate(async () => ({ status: (await window.pending).status, chat: window.chat, saved: !!window.saved }));
+    assert.equal(result.status, "skipped");
+    assert.equal(result.chat.compaction.failureClass, "runtime_pending");
+    assert.equal(result.chat.sessionId, "original");
+    assert.deepEqual(result.chat.items.map(item => item.id), ["human", "reply"]);
+    assert.equal(result.saved, false);
+    assert.equal(requests, 1);
+  } finally {
+    release.resolve();
+    await browser.close();
+  }
 });
 
 function unresolved(work, allowPendingApproval = false) {

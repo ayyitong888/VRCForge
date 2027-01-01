@@ -1,67 +1,30 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, general, history as savedChat, openWorkspace } from "./test_sidebar_project_navigation_ui.mjs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
-const app = readFileSync("src/App.tsx", "utf8");
-const handoffStart = app.indexOf("  const handoffSourceId = useRef(activeChatId);");
-const handoff = app.slice(handoffStart, app.indexOf("  async function compactChat()", handoffStart));
-const submit = app.slice(app.indexOf("  async function submitMessage("), app.indexOf("  function handleConversationMouseUp("));
-assert.match(app, /useComposerDraft\(\s*activeChatId,\s*activeProjectPath,\s*activeChatId === linkedDraftChatId \|\| !activeChat \|\| !isUnstartedChat\(activeChat\),/);
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
 import React, {useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {useComposerDraft} from "./src/hooks/use-composer-draft";
-import {useConversationScroll} from "./src/hooks/use-conversation-scroll";
 import {isUnstartedChat} from "./src/lib/chat-thread";
-import {buildChatHistory} from "./src/lib/conversation-utils";
-import {useComposerAttachments} from "./src/hooks/use-composer-attachments";
 import {submitComposerTurn} from "./src/features/chat/turns/submit-composer-turn";
-import {useChatRunController} from "./src/features/chat/turns/use-chat-run-controller";
 function Fixture() {
   const initial = new URLSearchParams(location.search).get("chat") ?? "a";
   const [activeChatId,setChatId] = useState(initial);
-  const endRef = useRef(null);
-  const conversationScroll = useConversationScroll({chatKey:activeChatId, endRef});
-  const [posted,setPosted] = useState(null);
   const [activeProjectPath,setProject] = useState("D:/project/a");
   const [pendingReplyQuestionId,setQuestion] = useState("");
   const chats = useRef(new Map(["a","b"].map(id=>[id,{id,sessionId:id,items:[]}]))).current;
   const nextChatId = useRef(0);
   const getChatById = id => chats.get(id);
   const activeChat = getChatById(activeChatId);
-  const {scope,reserveAttachmentAppend,input,setInput,attachments,setAttachments,read,beginSubmission,seedNewConversationDraft,unityCaptureRequested} = useComposerDraft(
+  const {input,setInput,attachments,setAttachments,read,beginSubmission} = useComposerDraft(
     activeChatId, activeProjectPath, !activeChat || !isUnstartedChat(activeChat), pendingReplyQuestionId
   );
-  const readComposerDraft = read;
-  const readComposerInput = () => read().input;
-  const readComposerAttachments = () => read().attachments;
-  const displayChat = {id:activeChatId,projectPath:activeProjectPath,projectType:"general",items:[
-    {id:"human",type:"user",text:"  verbatim original  "},
-    {id:"relay",type:"user",text:"automated relay",forwardedByAgent:true},
-  ]};
-  const t = key=>key, activeProjectType = "general";
-  const theme = "light", resolveComputerUseAccentHex = () => undefined;
-  const setDraftHandoffSource = source => {window.handoffSource = source;};
-  const newConversation = (path, type) => {setChatId("");setProject(path);window.newProjectType=type;};
-  const readContextChat = async () => displayChat;
-  const reportChatSaveError = error => { throw error; };
-  ${handoff}
-  window.handoff = openNewConversationWithHandoff;
-  const activeChatPending = false, chatAvailable = true;
-  const setError = ()=>{}, setChatRunError = ()=>{};
-  const activateWorkspace = ()=>{};
-  const {addQuote, hasPendingFiles, validateMessageAttachmentCounts} = useComposerAttachments({
-    scope, reserveAttachmentAppend, setAttachments, readComposerAttachments, activeChatId,
-  });
-  window.quote = addQuote;
-  const beginPredictionSubmission = () => () => () => {};
-  const loadChatOwner = async (id) => getChatById(id);
-  const sessionHandoff = {consume: async()=>({context:{promptPrefix:"HARNESS HANDOFF TEST DATA"}})};
-  const resolveContextLimit = ()=>({known:false}), providerSnapshot = {}, currentModelInfo = null, apiConfig = null;
   function ensureActiveChat() {
     if (activeChatId) return activeChatId;
     const id = "new-chat-" + (++nextChatId.current);
@@ -69,33 +32,26 @@ function Fixture() {
     setChatId(id);
     return id;
   }
-  const noop = () => {};
-  const {runTurnNow} = useChatRunController({
-    endpoint: location.origin, runtimeConnected: true, ensureActiveChat, getChatById,
-    updateChat: (id, change) => chats.set(id, change(chats.get(id))),
-    touchChat: value => value, refresh: noop, refreshRuntimeRuns: noop, refreshBackgroundGoals: noop,
-    persistChatsNow: async () => {}, setError, handleRuntimeSessionFailure: setError, reportChatSaveError,
-  });
-  function submitTurn(turn) {
-    window.lastTurn = turn;
-    setPosted(turn);
-    if (window.captureRequest) return runTurnNow(turn.chatId, turn).then(ok => ok ? "started" : "not_accepted");
-    return new Promise(resolve=>{
-      window.start = ()=>{getChatById(turn.chatId).sessionId="runtime-session";setProject("D:/project/A");};
-      window.finish = resolve;
+  window.submit = () => {
+    const draft = read();
+    const ownerChatId = ensureActiveChat();
+    return void submitComposerTurn({
+      ownerChatId, owner: getChatById(ownerChatId), deliveryMode: "queue",
+      message: draft.input, attachments: draft.attachments,
+    }, {
+      getChatById, finishSubmission: beginSubmission(draft),
+      reportFailure: error => { throw error; },
+      submitTurn: turn => new Promise(resolve => {
+        window.lastTurn = turn;
+        window.start = () => { getChatById(turn.chatId).sessionId = "runtime-session"; setProject("D:/project/A"); };
+        window.finish = resolve;
+      }),
     });
-  }
-  ${submit}
+  };
   window.select = (id, project="D:/project/a")=>{setChatId(id);setProject(project);};
-  window.submit = ()=>void submitMessage();
   window.attach = id=>setAttachments([{id}]);
   window.questionMode = setQuestion;
-  return <><div data-chat-history-scroll data-pinned={conversationScroll.pinned} style={{height:120,overflowY:"auto"}}
-      onScroll={event=>conversationScroll.onScroll(event.currentTarget)}>
-      <div data-conversation-item-id="previous" style={{height:3000}}/>
-      {posted?.chatId === activeChatId && <div id="sent">{posted.text}</div>}
-      <div ref={endRef}/>
-    </div>
+  return <>
     <textarea aria-label="Draft" value={input} onChange={e=>setInput(e.target.value)}/>
     <output id="attachments">{attachments.map(a=>a.id).join(",")}</output></>;
 }
@@ -140,14 +96,9 @@ try {
   await page.evaluate(()=>{window.questionMode("");window.select("a");});
   await expectDraft("A 继续改模");
   assert.equal(await page.locator("#attachments").textContent(), "a");
-  const history = page.locator("[data-chat-history-scroll]");
-  await history.evaluate(node=>{node.scrollTop=100;});
-  await page.waitForSelector('[data-pinned="false"]');
   await page.evaluate(()=>window.submit());
   await expectDraft("");
-  assert.ok(await page.locator("#sent").evaluate(row=>row.getBoundingClientRect().bottom <= row.parentElement.getBoundingClientRect().bottom + 1),
-    "a manual send reveals the outgoing message even while reading a long previous turn");
-  assert.equal(await page.evaluate(()=>window.lastTurn.text), "A 继续改模", "handoff data does not enter the submitted composer text");
+  assert.equal(await page.evaluate(()=>window.lastTurn.text), "A 继续改模");
   await page.evaluate(()=>window.select("b"));
   await expectDraft("B 的输入");
   await page.close();
@@ -205,29 +156,81 @@ try {
   await page.goto(url + "/?chat=new-chat-2");
   await expectDraft("启动时继续写下一条");
   assert.equal(await page.evaluate(()=>window.lastTurn), undefined);
-  await page.evaluate(()=>{window.select("a","D:/project/pressure");});
-  await expectDraft("");
-  await page.evaluate(()=>window.handoff());
-  await expectDraft("  verbatim original  ");
-  assert.deepEqual(await page.evaluate(()=>window.handoffSource), {chatId:"a",projectPath:"D:/project/pressure"});
-  assert.equal(await page.evaluate(()=>window.newProjectType), "general");
-  assert.equal(await page.evaluate(()=>window.lastTurn), undefined, "handoff creates a draft without sending");
-  const requests = [];
-  await page.route("**/api/app/agent/message", async route => {
-    requests.push(route.request().postDataJSON());
-    await route.fulfill({ json: {ok: true} });
-  });
-  await draft().fill("Handwritten message");
-  const response = page.waitForResponse(r => r.url().endsWith("/api/app/agent/message"));
-  await page.evaluate(()=>{window.captureRequest=true; window.quote("Selected passage"); window.submit();});
-  await response;
-  assert.equal(await page.evaluate(() => window.lastTurn.text), "Handwritten message");
-  assert.ok(!requests[0].message.includes("Selected passage"), "attachment metadata must not inline the passage");
-  assert.deepEqual(requests.map(body => [body.message.split("\n")[0], body.attachments.map(file => file.text)]),
-    [["Handwritten message", ["Selected passage"]]], "quote travels exactly once as an attachment, outside the handwritten body");
-  console.log("PASS composer draft: independent chats and project scratch, reopen, send outcome, newer text and first-session transition");
+  console.log("PASS: independent drafts, question scope, crash recovery and first-session transition.");
 } finally {
   await browser?.close();
   server.closeAllConnections();
   await new Promise(resolve=>server.close(resolve));
+}
+
+const fixture = await createStartupBrowserFixture();
+try {
+  const pressure = savedChat("pressure", general, {
+    compaction: { generation: "receipt", status: "applied", pressure: true, afterTokens: 8500000, contextLimit: 10000000 },
+    items: [
+      { id: "human", type: "user", text: "  verbatim original  " },
+      { id: "relay", type: "user", text: "automated relay", forwardedByAgent: true },
+    ],
+  });
+  const longChat = savedChat("scroll", general, { items: [
+    ...Array.from({ length: 34 }, (_, i) => ({ id: "earlier-" + i, type: "user", text: "Earlier entry " + i })),
+    { id: "quote", type: "user", text: "Selected passage" },
+  ] });
+  const { page, requests, errors, composer } = await openWorkspace(fixture.openStartup, {
+    chats: [pressure, longChat], customProjects: [general],
+  });
+  await page.locator('[data-vrcforge-chat-id="pressure"]').click();
+  await page.getByRole("button", { name: en.compact.newWithHumanHandoff }).click();
+  const source = page.locator("[data-chat-handoff-source] a");
+  assert.equal(await source.getAttribute("href"), "vrcforge://chat/pressure");
+  assert.equal(await composer.inputValue(), "  verbatim original  ");
+  assert.ok(await page.locator("header").first().getByText(general.name, { exact: true }).isVisible());
+  assert.equal(requests.some(({ path }) => path === "/api/app/agent/message"), false);
+
+  const handoff = page.waitForRequest("**/api/app/agent/message");
+  await composer.press("Enter");
+  const first = (await handoff).postDataJSON();
+  assert.equal(first.projectType, general.projectType);
+  assert.equal(first.projectPath, general.path);
+  assert.notEqual(first.chatId, pressure.id);
+  assert.equal(first.message, "verbatim original");
+  await page.locator('[data-vrcforge-chat-id="scroll"]').click();
+  const passage = page.getByText("Selected passage", { exact: true }).first();
+  await passage.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  await page.getByRole("button", { name: en.contextMenu.addToChat }).click();
+  await composer.fill("Handwritten message");
+  const history = page.locator("[data-chat-history-scroll]");
+  assert.ok(await history.evaluate(node => node.scrollHeight > node.clientHeight + 200));
+  await history.evaluate(node => { node.scrollTop = 100; });
+  await page.getByRole("button", { name: en.chat.scrollToBottom }).waitFor();
+  const dispatched = page.waitForRequest("**/api/app/agent/message");
+  await composer.press("Enter");
+  const body = (await dispatched).postDataJSON();
+  assert.equal(body.chatId, "scroll");
+  assert.equal(body.projectType, "general");
+  assert.equal(body.projectPath, general.path);
+  assert.equal(body.message.split("\n")[0], "Handwritten message");
+  assert.ok(!body.message.includes("Selected passage"));
+  assert.deepEqual(body.attachments.map(file => file.text), ["Selected passage"]);
+  assert.equal(requests.some(({ path }) => path === "/api/app/session-handoff/consume"), false);
+  const sent = history.getByText("Handwritten message", { exact: true }).first();
+  await sent.waitFor();
+  await page.waitForFunction(() => {
+    const history = document.querySelector("[data-chat-history-scroll]");
+    return history.scrollHeight - history.scrollTop - history.clientHeight <= 2;
+  });
+  assert.ok(await sent.evaluate(node => {
+    const rect = node.getBoundingClientRect(), viewport = node.closest("[data-chat-history-scroll]").getBoundingClientRect();
+    return rect.bottom <= viewport.bottom + 1 && rect.top >= viewport.top - 1;
+  }), "manual send must reveal the outgoing message while reading history");
+  assert.deepEqual(errors, []);
+  console.log("PASS: real pressure handoff, selected quote, manual send and scroll to the outgoing message.");
+} finally {
+  await fixture.close();
 }

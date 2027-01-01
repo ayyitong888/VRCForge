@@ -15,14 +15,14 @@ const bundle = await build({
       window.requests.push({url: String(url), reply: data => resolve(Response.json(data))});
     });
     window.setInterval = callback => { window.poll = callback; return 1; };
-    function View({ sessionId }) {
-      const state = useRuntimeWorkspace({endpoint:location.origin, runtimeConnected:true, sessionId,
+    function View({ sessionId, connected }) {
+      const state = useRuntimeWorkspace({endpoint:location.origin, runtimeConnected:connected, sessionId,
         activeRuntimeProjectPath:sessionId && "/" + sessionId, pendingApprovals:0, sending:false,
         applyConfirmedHealth:noop, setAgentApprovals:value => window.approvals=value, setError:noop});
       window.state = state;
       return <output>{state.runtimeRuns.map(run => run.turnId).join(",")}</output>;
     }
-    window.select = id => flushSync(() => root.render(<View sessionId={id}/>));
+    window.select = (id, connected = true) => flushSync(() => root.render(<View sessionId={id} connected={connected}/>));
     window.select("A");
   ` }, define: { "process.env.NODE_ENV": '"test"' }, bundle: true, write: false, platform: "browser", format: "esm", jsx: "automatic",
 });
@@ -48,12 +48,21 @@ try {
   assert.equal((await request(0)).searchParams.get("sessionId"), "A");
   await select("B");
   assert.equal((await request(1)).searchParams.get("projectRoot"), "/B");
-  await reply(1, snapshot("new"));
+  await reply(1, { ...snapshot("new"), goals: { goals: [{ goalId: "goal" }] },
+    progress: { items: [{ id: "progress" }] }, memory: { memories: [{ id: "memory" }] },
+    desktopActions: { actions: [{ id: "past" }] } });
+  const scopedCounts = () => page.evaluate(() => {
+    const { runtimeRuns, agentGoals, agentProgress, agentMemory, desktopActions } = window.state;
+    return [runtimeRuns, agentGoals, agentProgress, agentMemory, desktopActions].map(rows => rows.length);
+  });
+  assert.deepEqual(await scopedCounts(), [1, 1, 1, 1, 1]);
   await reply(0, snapshot("old", "A"));
   assert.equal(await page.locator("output").textContent(), "new");
   await page.evaluate(() => window.state.patchRuntimeRun({sessionId:"B", clientTurnId:"retry", turnId:"old", status:"completed"}));
   assert.equal(await page.evaluate(() => window.state.runtimeRuns[0].status), "running");
   await select("");
+  assert.deepEqual(await scopedCounts(), [0, 0, 0, 0, 0], "scope clears immediately, before the global action receipt");
+  assert.equal((await request(2)).pathname, "/api/app/agent/desktop-actions");
   assert.equal((await request(2)).searchParams.get("activeOnly"), "true");
   assert.equal(await page.locator("output").textContent(), "");
   assert.equal(await page.evaluate(() => window.state.activeDesktopActions[0].id), "stop");
@@ -124,6 +133,19 @@ try {
   await page.waitForFunction(() => window.state.agentQuestions.some(item => item.questionId === "question-race" && item.status === "pending" && item.questionFeedbackRevision === 1));
   assert.equal(await page.evaluate(() => window.state.agentQuestions.find(item => item.questionId === "visual-race")?.status), "answered",
     "a new feedback revision reopens only its own question");
+  await select("");
+  assert.deepEqual(await page.evaluate(() => window.state.agentQuestions.map(item => [item.questionId, item.status])),
+    [["question-race", "pending"]], "a connected project switch retains active questions but drops answered rows");
+  await request(16);
+  await reply(16, { actions: [{ id: "desktop", status: "running" }] });
+  assert.deepEqual(await page.evaluate(() => window.state.activeDesktopActions.map(item => item.id)), ["desktop"]);
+  await page.evaluate(() => { void window.state.refreshRuntimeRuns(); });
+  assert.equal((await request(17)).pathname, "/api/app/agent/desktop-actions");
+  assert.equal((await request(17)).searchParams.get("activeOnly"), "true");
+  await page.evaluate(() => window.select("", false));
+  assert.deepEqual(await page.evaluate(() => window.state.agentQuestions), [], "disconnect drops the old endpoint's questions");
+  await reply(17, { actions: [{ id: "late", status: "running" }] });
+  assert.deepEqual(await page.evaluate(() => window.state.activeDesktopActions), [], "disconnect clears stale stop targets");
   console.log("PASS scoped history, retry identity, global stop, merged refresh and diff ordering");
 } finally {
   await browser.close();
