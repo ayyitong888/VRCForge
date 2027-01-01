@@ -1,35 +1,9 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import { mergeConversationTimelineItems } from "../src/lib/chat-timeline-presentation.ts";
+import { deliveryPage, loadChatModules } from "./fixtures/chat-delivery.mjs";
 
-const thread = fs.readFileSync("src/lib/chat-thread.ts", "utf8");
-const helper = fs.readFileSync("src/lib/chat-timeline-presentation.ts", "utf8");
-const workspace = fs.readFileSync("src/components/chat/chat-presentation.tsx", "utf8");
-
-assert.match(thread, /mergeConversationTimelineItems/);
-assert.match(helper, /export function mergeConversationTimelineItems/);
-assert.match(helper, /timeline_event/);
-assert.match(helper, /timestamp/);
-assert.match(workspace, /mergeConversationTimelineItems/);
-assert.match(workspace, /conversationItems/);
-
-// Executable contract for the one-card merge semantics: all event facts keep
-// their real ordering, but the turn is rendered once rather than as one chat
-// message per event.
-const turnA = [
-  { id: "a-planner", kind: "planner", timestamp: "2026-01-01T00:00:01.000Z", sequence: 1 },
-  { id: "a-delegate", kind: "tool_call", timestamp: "2026-01-01T00:00:02.000Z", sequence: 2 },
-  { id: "a-final", kind: "assistant", timestamp: "2026-01-01T00:00:05.000Z", sequence: 5 },
-];
-const turnB = [{ id: "b-tool", kind: "tool_result", timestamp: "2026-01-01T00:00:04.000Z", sequence: 4 }];
-const registry = { id: "registry-started", kind: "subagent", timestamp: "2026-01-01T00:00:03.000Z", sequence: 3 };
-const tokens = [...turnA, registry, ...turnB]
-  .sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.sequence - b.sequence || a.id.localeCompare(b.id));
-assert.deepEqual(tokens.map((e) => e.id), ["a-planner", "a-delegate", "registry-started", "b-tool", "a-final"]);
-assert.equal(new Set(tokens.map((e) => e.id)).size, tokens.length);
-assert.match(helper, /Keep Runtime and registry facts inside their owning turn card/);
-assert.match(helper, /lifecycleByTurnIndex/);
-assert.doesNotMatch(helper, /events\.filter\(\(event\) => event\.kind === "assistant"\)/);
+const { mergeConversationTimelineItems } = await loadChatModules(
+  'export { mergeConversationTimelineItems } from "./src/lib/chat-timeline-presentation";',
+);
 
 const response = {
   clientTurnId: "turn-1",
@@ -102,4 +76,35 @@ const activeWithQueuedInput = mergeConversationTimelineItems([
 ]);
 assert.deepEqual(activeWithQueuedInput.map((item) => item.type), ["user", "streaming", "user"], "queued/steered user prose must not split registry facts out of the still-active turn");
 assert.deepEqual(activeWithQueuedInput[1].timeline.map((event) => event.id), ["live-plan-2", "registry-3"]);
+
+await deliveryPage(`
+  import { initializeI18n } from "./src/i18n";
+  import { ChatPresentation } from "./src/components/chat/chat-presentation";
+  import { ConversationCard } from "./src/components/chat/conversation-card";
+  await initializeI18n();
+  window.show = conversation => {
+    render(<ChatPresentation conversation={conversation} runtimeRuns={[]} agentQuestions={[]}
+      sessionHandoffSourceChatId="chat" editingItemId="" onAnswerQuestion={()=>{}} onDismissQuestion={()=>{}}>
+      {({history}) => {
+        window.rows = history.conversationItems;
+        return window.rows.map(item => <ConversationCard key={item.id} item={item}/>);
+      }}
+    </ChatPresentation>);
+    return window.rows.map(item => [item.id, item.timeline?.map(event => event.id)]);
+  };
+`, async page => {
+  const event = { id:"registry", sequence:1, timestamp:"2026-08-14T00:00:07.000Z", kind:"subagent",
+    sessionId:"session-overlap", clientTurnId:"client-b", turnId:"turn-b",
+    payload:{label:"review",subagentStatus:"started"} };
+  const conversation = [
+    {id:"agent-a",type:"agent",response:overlappingA},
+    {id:"registry",type:"timeline_event",createdAt:event.timestamp,event},
+    {id:"agent-b",type:"agent",response:overlappingB},
+  ];
+  assert.deepEqual(await page.evaluate(items => window.show(items), conversation),
+    [["agent-a",["a-start","a-end"]],["agent-b",["b-start","registry","b-end"]]]);
+  assert.equal(await page.locator("[data-vrcforge-turn-card]").count(), 2);
+  assert.equal(await page.locator("[data-vrcforge-timeline-event]").count(), 0);
+  assert.deepEqual(await page.locator("[data-vrcforge-final-reply]").allInnerTexts(), ["a","b"]);
+});
 console.log("cross-source timeline contract: passed");
