@@ -12,6 +12,7 @@ import json
 import sys
 from typing import Any, Awaitable, Callable, Mapping, Sequence, TextIO
 
+from backend.transport.stdio import serve as serve_requests
 from backend.external.resource_contract import McpWriteReceiptUnavailable, WRITE_RECEIPT_READBACK_GUIDANCE
 from agent_mcp_2026 import (
     PROTOCOL_VERSION as VRCFORGE_2026_PROTOCOL_VERSION,
@@ -464,24 +465,13 @@ def run_standard_stdio_loop(
 ) -> int:
     source = input_stream or sys.stdin
     sink = output_stream or sys.stdout
-    for raw_line in source:
-        message, parse_error = _decode_stdio_message(raw_line, max_line_bytes)
-        if parse_error:
-            response = _error(None, -32700, parse_error)
-        elif is_jsonrpc_notification(message) and message.get("method") == "notifications/cancelled":
-            continue
-        else:
-            response = _dispatch_stdio_1x_request(router, message)
-        if response is None:
-            continue
-        sink.write(json.dumps(response, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n")
-        for notification in router.drain_notifications():
-            sink.write(
-                json.dumps(notification, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-                + "\n"
-            )
-        sink.flush()
-    return 0
+
+    def dispatch(message, error):
+        if error:
+            return _error(None, -32700, error), router
+        return _dispatch_stdio_1x_request(router, message), router
+
+    return serve_requests((_decode_stdio_message(line, max_line_bytes) for line in source), dispatch, sink)
 
 
 def run_negotiated_stdio_loop(
@@ -504,24 +494,23 @@ def run_negotiated_stdio_loop(
     sink = output_stream or sys.stdout
     diagnostics = diagnostic_stream or sys.stderr
     selected_profile: str | None = None
-    for raw_line in source:
-        message, parse_error = _decode_stdio_message(raw_line, max_line_bytes)
+
+    def dispatch(message, parse_error):
+        nonlocal selected_profile
         if parse_error:
             response = _error(None, -32700, parse_error)
         else:
             request_id = message.get("id") if isinstance(message, Mapping) else None
             if selected_profile is None:
                 if is_jsonrpc_notification(message):
-                    continue
+                    return None, None
                 method = message.get("method") if isinstance(message, Mapping) else None
                 params = message.get("params") if isinstance(message, Mapping) else None
                 meta = params.get("_meta") if isinstance(params, Mapping) else None
                 if isinstance(meta, Mapping) and "io.modelcontextprotocol/protocolVersion" in meta:
                     if meta["io.modelcontextprotocol/protocolVersion"] != VRCFORGE_2026_PROTOCOL_VERSION:
                         response = _dispatch_stdio_2026_request(router_2026, message)
-                        sink.write(json.dumps(response, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n")
-                        sink.flush()
-                        continue
+                        return response, None
                     selected_profile = "vrcforge-2026"
                 elif method == "initialize":
                     selected_profile = "mcp-1x"
@@ -547,9 +536,7 @@ def run_negotiated_stdio_loop(
                             ),
                         },
                     )
-                    sink.write(json.dumps(response, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n")
-                    sink.flush()
-                    continue
+                    return response, None
                 diagnostics.write(
                     json.dumps(
                         {
@@ -565,23 +552,13 @@ def run_negotiated_stdio_loop(
                 diagnostics.flush()
             if selected_profile == "vrcforge-2026":
                 if is_jsonrpc_notification(message):
-                    continue
+                    return None, None
                 response = _dispatch_stdio_2026_request(router_2026, message)
             else:
-                if is_jsonrpc_notification(message) and message.get("method") == "notifications/cancelled":
-                    continue
                 response = _dispatch_stdio_1x_request(router_standard, message)
-        if response is None:
-            continue
-        sink.write(json.dumps(response, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n")
-        active_router = router_2026 if selected_profile == "vrcforge-2026" else router_standard
-        for notification in active_router.drain_notifications():
-            sink.write(
-                json.dumps(notification, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-                + "\n"
-            )
-        sink.flush()
-    return 0
+        return response, router_2026 if selected_profile == "vrcforge-2026" else router_standard
+
+    return serve_requests((_decode_stdio_message(line, max_line_bytes) for line in source), dispatch, sink)
 
 
 __all__ = [

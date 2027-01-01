@@ -12,9 +12,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from http.client import IncompleteRead
+from http.client import HTTPConnection, HTTPSConnection, IncompleteRead
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import Any, Mapping
 from urllib.parse import urlsplit, urlunsplit
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
@@ -26,6 +26,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from dashboard_foundation import read_vrcforge_version
 from backend.external.resource_contract import McpWriteReceiptUnavailable, WRITE_RECEIPT_READBACK_GUIDANCE, is_write_receipt_alias
+from backend.transport.stdio import request_connection
 from backend.tools.argument_validation import tool_argument_issues, tool_argument_validator
 from agent_mcp_2026 import (
     PROTOCOL_VERSION, TOOL_EXECUTION_GUIDANCE,
@@ -928,21 +929,22 @@ class VRCForgeBridge:
                 **dict(extra_headers or {}),
             },
         )
-        try:
-            with urllib.request.urlopen(
-                request,
-                timeout=self.timeout_seconds if timeout_seconds is None else timeout_seconds,
-            ) as response:  # noqa: S310 - loopback-only URL.
-                text = response.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            text = exc.read().decode("utf-8", errors="replace")
+        transport = HTTPSConnection if request.type == "https" else HTTPConnection
+        timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
+        with closing(transport(request.host, timeout=timeout)) as connection:
+            try:
+                connection.connect()
+                with request_connection(connection.sock):
+                    connection.request(method, request.selector, body, dict(request.header_items()))
+                    with connection.getresponse() as response:
+                        text = response.read().decode("utf-8", errors="replace")
+                        status = response.status
+            except OSError as exc:
+                raise urllib.error.URLError(exc) from exc
+        if status >= 400:
             if not allow_http_error:
-                raise ExternalHttpBridgeError(
-                    status_code=exc.code,
-                    path=path,
-                    body=text,
-                ) from exc
-            return {"ok": False, "status": exc.code, "error": text}
+                raise ExternalHttpBridgeError(status_code=status, path=path, body=text)
+            return {"ok": False, "status": status, "error": text}
         return json.loads(text or "{}")
 
 

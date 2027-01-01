@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Sequence, TextIO
 
+from backend.transport.stdio import serve as serve_requests
 from backend.external.resource_contract import McpWriteReceiptUnavailable, WRITE_RECEIPT_READBACK_GUIDANCE
 from dashboard_foundation import read_vrcforge_version
 from external_tool_result_contract import build_external_tool_error, external_exception_details, external_jsonrpc_error, is_mcp_error_status
@@ -937,39 +938,40 @@ def run_stdio_loop(
     sink = output_stream if output_stream is not None else sys.stdout
     if max_line_bytes <= 0:
         raise ValueError("max_line_bytes must be positive")
-    while True:
-        line = source.readline(max_line_bytes + 2)
-        if line == "":
-            break
-        truncated = len(line) == max_line_bytes + 2 and not line.endswith("\n")
-        if truncated:
-            while True:
-                remainder = source.readline(max_line_bytes + 2)
-                if remainder == "" or remainder.endswith("\n"):
-                    break
-        try:
-            encoded = line.encode("utf-8")
-        except UnicodeEncodeError:
-            encoded = b""
-        if truncated or not encoded or len(encoded) > max_line_bytes:
-            response = _error(None, -32700, "Invalid or oversized JSON line")
-        else:
+
+    def requests():
+        while True:
+            line = source.readline(max_line_bytes + 2)
+            if line == "":
+                break
+            truncated = len(line) == max_line_bytes + 2 and not line.endswith("\n")
+            if truncated:
+                while True:
+                    remainder = source.readline(max_line_bytes + 2)
+                    if remainder == "" or remainder.endswith("\n"):
+                        break
             try:
-                message = _strict_json_loads(line)
+                encoded = line.encode("utf-8")
+            except UnicodeEncodeError:
+                encoded = b""
+            if truncated or not encoded or len(encoded) > max_line_bytes:
+                yield None, "Invalid or oversized JSON line"
+                continue
+            try:
+                yield _strict_json_loads(line), ""
             except (json.JSONDecodeError, ValueError, RecursionError):
-                response = _error(None, -32700, "Invalid JSON")
-            else:
-                if isinstance(message, list):
-                    response = _error(None, -32600, "JSON-RPC batch requests are not supported")
-                elif is_jsonrpc_notification(message):
-                    continue
-                else:
-                    response = _dispatch_stdio_2026_request(router, message)
-        sink.write(json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n")
-        for notification in router.drain_notifications():
-            sink.write(json.dumps(notification, ensure_ascii=False, separators=(",", ":")) + "\n")
-        sink.flush()
-    return 0
+                yield None, "Invalid JSON"
+
+    def dispatch(message, error):
+        if error:
+            return _error(None, -32700, error), router
+        if isinstance(message, list):
+            return _error(None, -32600, "JSON-RPC batch requests are not supported"), router
+        if is_jsonrpc_notification(message):
+            return None, router
+        return _dispatch_stdio_2026_request(router, message), router
+
+    return serve_requests(requests(), dispatch, sink)
 
 
 serve_stdio = run_stdio_loop

@@ -140,6 +140,91 @@ def test_invalid_activation_returns_a_search_call_without_dispatch(monkeypatch):
     assert bridge.calls == []
 
 
+@pytest.mark.parametrize("profile", ["standard", "modern", "negotiated-standard", "negotiated-modern"])
+def test_stdio_cancels_the_matching_inflight_http_request_and_preserves_input_order(profile):
+    import io
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from agent_mcp_2026 import Mcp2026Router, run_stdio_loop
+    from agent_mcp_standard import (
+        LATEST_PROTOCOL_VERSION, McpStandardRouter, run_negotiated_stdio_loop, run_standard_stdio_loop,
+    )
+    from test_agent_mcp_2026 import _request
+    from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
+
+    started = threading.Event()
+    disconnected = threading.Event()
+    calls = []
+
+    class WaitingPeer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.connection.settimeout(3)
+            started.set()
+            try:
+                if not self.connection.recv(1):
+                    disconnected.set()
+            except ConnectionResetError:
+                disconnected.set()
+            except TimeoutError:
+                pass
+
+    def dispatch(_name, args):
+        calls.append(args["item"])
+        if args["item"] == "waiting":
+            bridge.request_json("POST", "/mcp", token="fixture", payload=args)
+        return {"ok": True}
+
+    modern = profile.endswith("modern")
+    def request(rid, item):
+        params = {"name": "probe", "arguments": {"item": item}}
+        if modern:
+            return _request("tools/call", params, request_id=rid)
+        return {"jsonrpc": "2.0", "method": "tools/call", "id": rid, "params": params}
+
+    def cancel(rid):
+        return {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": rid}}
+
+    frames = [] if modern else [
+        {"jsonrpc": "2.0", "method": "initialize", "id": 0, "params": {"protocolVersion": LATEST_PROTOCOL_VERSION,
+         "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+    ]
+    frames.extend([request(7, "waiting"), request(8, "queued"), cancel(8), cancel(7), request(9, "next")])
+
+    class Input(io.StringIO):
+        def readline(self, *args):
+            line = super().readline(*args)
+            if "notifications/cancelled" in line:
+                assert started.wait(5)
+            return line
+
+    out = io.StringIO()
+    streams = {"input_stream": Input("".join(json.dumps(m) + "\n" for m in frames)), "output_stream": out}
+    definition = [{"name": "probe", "description": "Read probe", "inputSchema": {"type": "object"}, "effect": "read"}]
+    new = Mcp2026Router(lambda _: definition, dispatch, surface="stdio")
+    standard = McpStandardRouter(lambda: definition, dispatch)
+    with HTTPServer(("127.0.0.1", 0), WaitingPeer) as server:
+        bridge = VRCForgeBridge(base_url=f"http://127.0.0.1:{server.server_port}", config_path=None,
+                                timeout_seconds=6, start_runtime=False)
+        server.timeout = 5
+        worker = threading.Thread(target=server.handle_request)
+        worker.start()
+        try:
+            if profile.startswith("negotiated"):
+                run_negotiated_stdio_loop(new, standard, **streams, diagnostic_stream=io.StringIO())
+            elif modern:
+                run_stdio_loop(new, **streams)
+            else:
+                run_standard_stdio_loop(standard, **streams)
+        finally:
+            worker.join(6)
+    assert disconnected.is_set()
+    assert calls == ["waiting", "next"]
+    assert [json.loads(line)["id"] for line in out.getvalue().splitlines()] == ([9] if modern else [0, 9])
+
+
 def test_modern_stdio_ignores_unmatched_cancel_and_processes_next_frame():
     import io
     from agent_mcp_2026 import Mcp2026Router, run_stdio_loop
