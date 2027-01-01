@@ -1,3 +1,5 @@
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { openWorkspace, unity } from "./test_sidebar_project_navigation_ui.mjs";
 import { openAppSelect, selectAppOption } from "./fixtures/app-select.mjs";
 // Local UI-only fixture: no provider credentials, connector config, or external requests.
 // Test server is loopback-only, fixture-owned, and closed in finally.
@@ -11,9 +13,6 @@ import tailwindcss from "tailwindcss";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
-const app = await readFile("src/App.tsx", "utf8");
-assert.match(app, /externalAgentVerified\s*=\s*hasRecentConnectorSelfTest\(/);
-
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
 import React,{StrictMode,useState} from 'react';import{createRoot}from'react-dom/client';
 import i18n from 'i18next';import{initReactI18next}from'react-i18next';import en from './src/locales/en-US.json';
@@ -83,3 +82,46 @@ try {
   assert.equal(await page.locator("#returned").innerText(),"1","unmount must not return or mutate onboarding");
   console.log("external setup tour: gateway/client selection, no-op actions, nested scroll, Escape, unmount: ok");
 } finally { if(browser)await browser.close(); await new Promise(resolve=>server.close(resolve)); }
+
+// Run the actual App wiring as well. A gateway alone (or an expired self-test)
+// cannot complete the onboarding checklist.
+const startup = await createStartupBrowserFixture();
+try {
+  for (const fresh of [false, true]) {
+    const { page, errors } = await openWorkspace(startup.openStartup, {
+      selectedProjectPath: unity.path,
+      beforeNavigate: page => page.addInitScript(() => localStorage.removeItem("vrcforge_onboarded")),
+      respond: async ({ path }, route) => {
+        if (path === "/api/app/agent/memory/review") {
+          await route.fulfill({ json: { ok: true, runStatus: { state: "idle" }, candidates: [] } });
+          return true;
+        }
+        if (path !== "/api/app/external-agent/connectors") return;
+        await route.fulfill({ json: {
+          ok: true, contextProjectPath: unity.path, gateway: { enabled: true },
+          clients: { deepseekHarness: { installed: true } },
+          connectorActions: { deepseekHarness: {
+            action: "install", ok: true, verificationScope: "installation_self_test",
+            verificationExpiresAt: Date.now() / 1000 + (fresh ? 120 : -120), handshake: { ready: true },
+          } },
+        } });
+        return true;
+      },
+    });
+    await page.locator("header").first().getByText(unity.name, { exact: true }).waitFor();
+    const onboarding = page.locator("[data-vrcforge-onboarding]");
+    await onboarding.getByRole("button", { name: "Configure MCP client" }).click();
+    if (fresh) {
+      await onboarding.locator('[data-vrcforge-onboarding-checklist-item][data-state=done][aria-current=step]').waitFor();
+      assert.equal(await page.locator(".driver-popover").count(), 0);
+    } else {
+      await page.locator("[data-connector-verification=expired]").waitFor();
+      await page.locator(".driver-popover").waitFor();
+      assert.equal(await onboarding.isVisible(), false);
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+} finally {
+  await startup.close();
+}

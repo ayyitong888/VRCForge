@@ -1,123 +1,123 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { selectAppOption } from "./fixtures/app-select.mjs";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, history, openWorkspace, unity } from "./test_sidebar_project_navigation_ui.mjs";
 
-const auditSource = await readFile(
-  new URL("../src/components/skills/skill-package-audit-list.tsx", import.meta.url),
-  "utf8",
-);
-const runtimeSource = await readFile(
-  new URL("../src/components/runtime/runtime-sidebar-ui.tsx", import.meta.url),
-  "utf8",
-);
-const runtimeActivitySource = await readFile(
-  new URL("../src/components/runtime/runtime-activity-panel.tsx", import.meta.url),
-  "utf8",
-);
-const chatCardSource = await readFile(
-  new URL("../src/components/chat/conversation-card.tsx", import.meta.url),
-  "utf8",
-);
-const chatWorkspaceSource = await readFile(
-  new URL("../src/components/chat/chat-history.tsx", import.meta.url),
-  "utf8",
-);
-const appSource = await readFile(
-  new URL("../src/App.tsx", import.meta.url),
-  "utf8",
-);
-const sidebarSource = await readFile(
-  new URL("../src/components/sidebar/app-sidebar.tsx", import.meta.url),
-  "utf8",
-);
-const sidebarPrimitiveSource = await readFile(
-  new URL("../src/components/sidebar/sidebar.tsx", import.meta.url),
-  "utf8",
-);
-const pathToSkillSource = await readFile(
-  new URL("../src/components/skills/path-to-skill-capture-panel.tsx", import.meta.url),
-  "utf8",
-);
-const probeSource = await readFile(
-  new URL("../scripts/diagnose_packaged_skill_ecosystem.mjs", import.meta.url),
-  "utf8",
-);
+const chat = history("capture", unity);
+const tool = "vrcforge_build_test_readiness";
+const steps = [{ kind: "validation", tool, status: "completed" }];
+const run = {
+  id: "run", status: "completed", skillTool: tool, skillStatus: "executed", steps,
+  turnId: "turn-1", clientTurnId: "client-1", sessionId: chat.sessionId, projectRoot: unity.path,
+};
+const runs = [run, { ...run, id: "other", sessionId: "other-session", clientTurnId: "client-2", turnId: "turn-2" }];
+chat.items = runs.flatMap(({ turnId, clientTurnId }) => [
+  { id: "user-" + turnId, type: "user", text: "Inspect project", createdAt: chat.createdAt },
+  { id: turnId, type: "agent", createdAt: chat.createdAt, response: {
+    ok: true, sessionId: chat.sessionId, turnId, clientTurnId, status: "completed",
+    plan: { nextStep: "done", reply: "Inspected " + turnId },
+  } },
+]);
+const audit = Array.from({ length: 12 }, (_, index) => ({
+  event: index % 2 ? "installed" : "disabled",
+  skill_id: "entry-" + index, package_version: "1.0." + index,
+  signer_fingerprint: "signer-" + index, risk_level: "high", enabled: Boolean(index % 2),
+}));
+const startup = await createStartupBrowserFixture();
+try {
+  const { page, requests, errors } = await openWorkspace(startup.openStartup, {
+    chats: [chat], selectedProjectPath: unity.path,
+    respond: async ({ path, body }, route) => {
+      const reply = async json => { await route.fulfill({ json }); return true; };
+      if (path === "/api/app/runtime/snapshot") return reply({ ok: true, runs: { runs } });
+      if (path === "/api/app/skill-packages") return reply({ ok: true, installed: [], audit });
+      if (path === "/api/app/skills/check") return reply({ ok: true, checks: [] });
+      if (path === "/api/app/path-to-skill/preview" || path === "/api/app/path-to-skill/write") {
+        return reply({ ok: true, manifest: { id: body.packageId }, files: ["SKILL.md"] });
+      }
+    },
+  });
 
-for (const marker of [
-  'data-vrcforge-skill-audit="true"',
-  "data-vrcforge-skill-audit-search",
-  "data-vrcforge-skill-audit-event-filter",
-  "data-vrcforge-skill-audit-row",
-  "data-vrcforge-skill-audit-event={event}",
-  "data-vrcforge-skill-audit-version={version}",
-  "data-vrcforge-skill-audit-field={key}",
-  "data-vrcforge-skill-audit-field-value",
-  "data-vrcforge-skill-audit-status",
-  "data-vrcforge-skill-audit-next",
-]) {
-  assert.ok(auditSource.includes(marker), `audit UI is missing semantic marker: ${marker}`);
+  // Only the matched response should offer capture in the chat.
+  const row = page.locator('[data-vrcforge-chat-id="capture"]');
+  await row.click();
+  const message = page.locator('[data-vrcforge-agent-client-turn="client-1"]');
+  const other = page.locator('[data-vrcforge-agent-client-turn="client-2"]');
+  await other.waitFor();
+  const capture = message.locator("button[data-vrcforge-save-operation-as-skill]");
+  await capture.waitFor();
+  assert.equal(await row.getAttribute("data-vrcforge-chat-active"), "true");
+  assert.equal(await capture.getAttribute("data-vrcforge-save-operation-tool"), tool);
+  assert.equal(await other.locator("[data-vrcforge-save-operation-as-skill]").count(), 0, "wrong session");
+  assert.equal(await page.locator("[data-vrcforge-runtime-activity-panel]").count(), 0);
+  assert.equal(await page.locator("[data-vrcforge-environment-status], [data-vrcforge-project-environment]")
+    .locator("[data-vrcforge-save-operation-as-skill]").count(), 0);
+  await capture.click();
+
+  const manager = page.locator("[data-vrcforge-installed-skills]");
+  const panel = manager.locator("[data-vrcforge-path-to-skill-panel=true]");
+  const labels = en.package.pathToSkill;
+  await manager.getByText(en.package.pathToSkillAdvanced, { exact: true }).click();
+  await panel.locator("[data-vrcforge-path-to-skill-prefilled]").waitFor();
+  const summary = JSON.parse(await panel.locator("[data-vrcforge-path-to-skill-operation-summary]").inputValue());
+  assert.deepEqual(summary.steps, steps);
+  assert.equal(summary.projectPath, "{{projectPath}}");
+  assert.equal(JSON.stringify(summary).includes(unity.path), false);
+  const identity = panel.locator("[data-vrcforge-path-to-skill-package-id]");
+  const preview = panel.locator("[data-vrcforge-path-to-skill-preview]");
+  const confirm = panel.locator("[data-vrcforge-path-to-skill-confirmation]");
+  const write = panel.getByRole("button", { name: labels.writeSource, exact: true });
+  const output = panel.getByLabel(labels.sourceOutput, { exact: true });
+  await identity.fill("example.first");
+  await preview.click();
+  await output.fill("first");
+  await confirm.click();
+  assert.ok(await write.isEnabled());
+  await identity.fill("example.second");
+  assert.equal(await confirm.count(), 0);
+  assert.equal(await write.count(), 0);
+  await preview.click();
+  await confirm.waitFor();
+  assert.equal(await confirm.getAttribute("aria-checked"), "false");
+  assert.ok(await write.isDisabled());
+  await confirm.click();
+  await output.fill("second");
+  assert.ok(await write.isDisabled());
+  assert.equal(await confirm.getAttribute("aria-checked"), "false");
+  assert.equal(requests.some(({ path }) => path.endsWith("/path-to-skill/write")), false);
+  await confirm.click();
+  await write.click();
+  await panel.getByText(labels.sourceWritten, { exact: true }).waitFor();
+  const writes = requests.filter(({ path }) => path.endsWith("/path-to-skill/write")).map(item => item.body);
+  assert.deepEqual(writes, [{ summary, packageId: "example.second", outputPath: "second", writeSource: true, useTempOutput: false }]);
+
+  await manager.getByText(en.package.governance, { exact: true }).click();
+  const list = manager.locator("[data-vrcforge-skill-audit=true]");
+  const rows = list.locator("[data-vrcforge-skill-audit-row]");
+  const next = list.locator("[data-vrcforge-skill-audit-next]");
+  const status = list.locator("[data-vrcforge-skill-audit-status]");
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 10);
+  assert.equal(await rows.first().getAttribute("data-vrcforge-skill-audit-version"), "1.0.11");
+  assert.equal(await rows.first().getAttribute("data-vrcforge-skill-audit-event"), "installed");
+  const signer = rows.first().locator('[data-vrcforge-skill-audit-field="signerFingerprint"] [data-vrcforge-skill-audit-field-value]');
+  assert.equal(await signer.innerText(), "signer-11");
+  await next.click();
+  assert.equal(await rows.count(), 2);
+  assert.ok(await next.isDisabled());
+  assert.match(await status.textContent(), /12 records.*Page 2 of 2/);
+  await selectAppOption(list.locator("[data-vrcforge-skill-audit-event-filter]"), "disabled");
+  assert.equal(await rows.count(), 6);
+  assert.match(await status.textContent(), /6 records.*Page 1 of 1/);
+  const search = list.locator("[data-vrcforge-skill-audit-search]");
+  await search.fill("SIGNER-11");
+  assert.equal(await rows.count(), 0, "query and event filter must both match");
+  await list.getByText(en.package.auditView.empty).waitFor();
+  await search.fill("SIGNER-10");
+  assert.equal(await rows.count(), 1);
+  assert.equal(await rows.first().getAttribute("data-vrcforge-skill-audit-version"), "1.0.10");
+  assert.equal(await rows.first().locator('[data-vrcforge-skill-audit-field="enabled"] [data-vrcforge-skill-audit-field-value]').innerText(), "false");
+  assert.deepEqual(errors, []);
+} finally {
+  await startup.close();
 }
-
-assert.ok(runtimeSource.includes("data-vrcforge-save-operation-tool="));
-assert.ok(runtimeSource.includes("data-vrcforge-runtime-run-capturable="));
-assert.ok(runtimeActivitySource.includes("RuntimeRunRow"));
-assert.ok(runtimeActivitySource.includes("data-vrcforge-runtime-activity-panel"));
-assert.ok(
-  !appSource.includes("RuntimeActivityPanel") && !appSource.includes("activityPanel={runtimeActivityPanel}"),
-  "the central runtime ledger must not remain in chat",
-);
-assert.ok(
-  chatWorkspaceSource.includes("matchPathToSkillRuntimeOperation(item.response, runtimeRuns)"),
-  "Save operation as Skill must use the exact agent-response/runtime-run match",
-);
-assert.ok(chatCardSource.includes("data-vrcforge-save-operation-as-skill"));
-assert.ok(chatCardSource.includes("data-vrcforge-agent-client-turn="));
-assert.ok(sidebarSource.includes('semanticId="skills"'));
-assert.ok(sidebarSource.includes("data-vrcforge-sidebar-nav={semanticId}"));
-assert.ok(sidebarSource.includes("chatId={chat.id}"));
-assert.ok(sidebarPrimitiveSource.includes("data-vrcforge-chat-id={chatId || undefined}"));
-assert.ok(sidebarPrimitiveSource.includes('data-vrcforge-chat-active={active ? "true" : "false"}'));
-for (const marker of [
-  'data-vrcforge-path-to-skill-panel="true"',
-  "data-vrcforge-path-to-skill-package-id",
-  "data-vrcforge-path-to-skill-preview",
-  "data-vrcforge-path-to-skill-confirmation",
-]) {
-  assert.ok(pathToSkillSource.includes(marker), `Path-to-Skill UI is missing semantic marker: ${marker}`);
-}
-const identityFieldStart = pathToSkillSource.indexOf("data-vrcforge-path-to-skill-package-id");
-const identityFieldEnd = pathToSkillSource.indexOf("value={skillName}", identityFieldStart);
-assert.ok(identityFieldStart >= 0 && identityFieldEnd > identityFieldStart);
-assert.ok(
-  pathToSkillSource.slice(identityFieldStart, identityFieldEnd).includes("invalidatePreview();"),
-  "changing Path-to-Skill identity after preview must invalidate preview and confirmation",
-);
-const invalidatePreviewStart = pathToSkillSource.indexOf("function invalidatePreview() {");
-const buildRequestStart = pathToSkillSource.indexOf("function buildRequest()", invalidatePreviewStart);
-assert.ok(invalidatePreviewStart >= 0 && buildRequestStart > invalidatePreviewStart);
-assert.ok(
-  pathToSkillSource.slice(invalidatePreviewStart, buildRequestStart).includes("invalidateConfirmation();"),
-  "preview invalidation must clear the user's prior confirmation",
-);
-
-for (const selector of [
-  "[data-vrcforge-skill-audit=",
-  "[data-vrcforge-skill-audit-row]",
-  "[data-vrcforge-skill-audit-field]",
-  "[data-vrcforge-save-operation-tool=",
-  "[data-vrcforge-chat-id=",
-  "[data-vrcforge-agent-client-turn",
-  "[data-vrcforge-sidebar-nav=",
-  "[data-vrcforge-path-to-skill-panel=",
-  "[data-vrcforge-path-to-skill-preview]",
-  "[data-vrcforge-path-to-skill-confirmation]",
-]) {
-  assert.ok(probeSource.includes(selector), `packaged probe is missing semantic selector: ${selector}`);
-}
-assert.ok(probeSource.includes("seedAndActivateContextualRuntimeChat"));
-assert.ok(probeSource.includes("session_id: sessionId"));
-assert.ok(probeSource.includes("persistContextualRuntimeResponse"));
-assert.ok(probeSource.includes("checks.centralRuntimeLedgerAbsent = !document.querySelector('[data-vrcforge-runtime-activity-panel]')"));
-assert.ok(probeSource.includes("checks.operationInMatchedAgentMessage = agentMessage.contains(target)"));
-assert.ok(probeSource.includes("operationOutsideEnvironmentPanel"));
-
-console.log("skill package audit and Path-to-Skill semantic UI contract passed");

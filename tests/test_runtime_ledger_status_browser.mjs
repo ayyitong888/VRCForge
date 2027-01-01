@@ -11,7 +11,7 @@ import React,{useState} from 'react';import {createRoot} from 'react-dom/client'
 import {RuntimeActivityPanel} from './src/components/runtime/runtime-activity-panel';
 import {initializeI18n} from './src/i18n';
 function Fixture(){const [status,setStatus]=useState('waiting_for_model');window.setStatus=setStatus;
-return <RuntimeActivityPanel key={status} endpoint={window.location.origin} runs={[{id:'fixture-run-a',sessionId:'fixture-session',clientTurnId:'fixture-turn',turnId:'turn-a',status,messageSummary:'Run A'}, {id:'fixture-run-b',sessionId:'fixture-session',clientTurnId:'fixture-turn',turnId:'turn-b',status,messageSummary:'Run B'}]} onSaveOperationAsSkill={()=>{}}/>}
+return <RuntimeActivityPanel key={status} endpoint={window.location.origin} runs={[{id:'fixture-run-a',sessionId:'fixture-session',clientTurnId:'fixture-turn',turnId:'turn-a',status,messageSummary:'Run A',skillTool:'vrcforge_build_test_readiness',skillStatus:'executed',steps:[{kind:'validation',tool:'vrcforge_build_test_readiness',status:'completed'}]}, {id:'fixture-run-b',sessionId:'fixture-session',clientTurnId:'fixture-turn',turnId:'turn-b',status,messageSummary:'Run B'}]} onSaveOperationAsSkill={summary=>{window.savedSummary=summary}}/>}
 void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<Fixture/>));
 `},bundle:true,write:false,format:"iife",platform:"browser",plugins:process.env.VRCFORGE_LEDGER_BASELINE==='1'?[{name:'actual-head-ledger',setup(build){build.onLoad({filter:/runtime-(activity-panel|sidebar-ui)\.tsx$/},args=>({contents:execFileSync('git',['show','HEAD:'+args.path.replaceAll('\\','/').split('/src/')[1].replace(/^/,'src/')],{encoding:'utf8'}),loader:'tsx'}));}}]:[]});
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://127.0.0.1');if(url.pathname.endsWith('/api/app/agent/runs/detail')){const turn=url.searchParams.get('turnId');const run={id:'fixture-run-'+turn.slice(-1),sessionId:'fixture-session',clientTurnId:'fixture-turn',turnId:turn,status:'completed',messageSummary:'Detail '+turn,steps:[{summary:'loaded'}]};return setTimeout(()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true,run}));},turn==='turn-a'?80:5);}res.setHeader('Content-Type','text/html');res.end(`<style>svg{width:14px;height:14px}</style><div id="root"></div><script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
@@ -28,6 +28,25 @@ assert.ok(!(await page.locator('[data-vrcforge-runtime-run-detail]').innerText()
 await page.locator('[data-vrcforge-runtime-run-detail]').waitFor({timeout:1500});
 await page.locator('[data-vrcforge-runtime-run-detail-close]').click();
 assert.equal(await page.locator('[data-vrcforge-runtime-run-detail]').count(),0,'run detail must close from the real list');
-for(const status of ['completed','failed']){await page.evaluate(s=>window.setStatus(s),status);await page.waitForFunction(()=>!document.querySelector('[data-vrcforge-current-run-ledger]'));}
+const panel = page.locator("[data-vrcforge-runtime-activity-panel]");
+for (const status of ["completed", "failed"]) {
+  await page.evaluate(value => window.setStatus(value), status);
+  await page.locator("[data-vrcforge-current-run-ledger]").waitFor({ state: "detached" });
+  await panel.getByRole("button").first().click();
+  const first = panel.locator('[data-vrcforge-runtime-run-turn-id="turn-a"]');
+  await first.waitFor();
+  assert.equal(await first.getAttribute("data-vrcforge-runtime-run-capturable"), String(status === "completed"));
+  const save = panel.locator("[data-vrcforge-save-operation-as-skill]");
+  if (status === "completed") {
+    assert.equal(await save.count(), 1, "only the run with recorded steps can be captured");
+    assert.equal(await save.getAttribute("data-vrcforge-save-operation-tool"), "vrcforge_build_test_readiness");
+    await save.click();
+    assert.deepEqual(await page.evaluate(() => window.savedSummary.steps), [
+      { kind: "validation", tool: "vrcforge_build_test_readiness", status: "completed" },
+    ]);
+  } else {
+    assert.equal(await save.count(), 0, "failed runs must not become reusable operations");
+  }
+}
 assert.deepEqual(errors,[]);console.log('PASS: real run ledger opens and translates all shared active states, terminal rows remain folded.');
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

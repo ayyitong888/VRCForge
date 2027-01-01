@@ -1,80 +1,216 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+import postcss from "postcss";
+import tailwind from "tailwindcss";
 
-const source = await readFile(
-  new URL("../src/components/skills/skill-package-manager-panel.tsx", import.meta.url),
-  "utf8",
-);
-const api = await readFile(new URL("../src/lib/api/skill-packages.ts", import.meta.url), "utf8");
-const config = await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8");
-const composer = await readFile(new URL("../src/components/chat/composer.tsx", import.meta.url), "utf8");
-const workspace = await readFile(new URL("../src/components/skills/skills-workspace.tsx", import.meta.url), "utf8");
-const locales = await Promise.all(["zh-CN", "zh-TW", "en-US", "ja-JP"].map(async (locale) =>
-  JSON.parse(await readFile(new URL(`../src/locales/${locale}.json`, import.meta.url), "utf8"))
+const config = await readFile("src-tauri/tauri.conf.json", "utf8");
+const locales = await Promise.all(["zh-CN", "zh-TW", "en-US", "ja-JP"].map(async locale =>
+  JSON.parse(await readFile("src/locales/" + locale + ".json", "utf8"))
 ));
+const { package: copy, vskOpen } = locales[2];
+const { css } = await postcss([tailwind]).process(
+  (await readFile("src/theme.css", "utf8")) + "\n@tailwind base; @tailwind utilities;",
+  { from: "src/styles.css" },
+);
+const bundle = await build({
+  stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+    import { StrictMode, Suspense, useState } from "react";
+    import { createRoot } from "react-dom/client";
+    import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+    import { emit, TauriEvent } from "@tauri-apps/api/event";
+    import { initializeI18n } from "./src/i18n";
+    import { fetchOfficialKey } from "./src/lib/api/skill-packages";
+    import { useSkillsWorkspaceController } from "./src/features/skills/use-skills-workspace-controller";
 
-assert.ok(source.includes("getCurrentWebview"), "desktop drag and drop must use the Tauri webview event");
-assert.ok(source.includes("onDragDropEvent"), "desktop drag and drop must receive absolute dropped paths from Tauri");
-assert.ok(source.includes("payload.paths.find"), "drop handler must filter paths from the native event");
-assert.ok(source.includes('.endsWith(".vsk")'), "drop handler must reject non-vsk files");
-assert.ok(source.includes("onPreflight(path)"), "drop import must preflight through the existing backend API");
-assert.ok(source.includes("onImport(path)"), "drop import must use the existing backend import API");
-assert.ok(source.includes("data-vrcforge-skill-dropzone"), "skill package drop zone needs a semantic marker");
-assert.ok(source.includes("data-vrcforge-skill-package-enabled"), "package enable control needs a semantic marker");
-assert.ok(source.includes("runSetEnabled(id, !enabled)"), "enable switch must use the existing package state API");
-assert.ok(source.includes("onExport(exportSkillName.trim()"), "export must use the existing package export API");
-assert.ok(api.includes('fetch_official_skill_signing_key'), "official key status must use the typed Tauri command");
-assert.ok(api.includes("payload.key || {}"), "official key status must unwrap the backend key envelope");
-assert.ok(api.includes("publicKeyPath"), "official key status must preserve the public key path field");
-assert.ok(source.includes("<details"), "advanced governance/export areas should be collapsible");
-assert.ok(source.includes("role=\"switch\""), "package enable control must use the switch affordance");
-// Thumb containment and symmetric alignment are measured in test_switch_alignment_browser.mjs.
-assert.ok(source.includes("break-words font-medium") && source.includes("break-all text-muted-foreground"), "long official Skill names and IDs must wrap instead of truncating");
-assert.ok(source.includes("advancedActions"), "package governance actions must be behind an advanced disclosure");
-assert.ok(source.includes("preparePackageExport(pkg)"), "package rows must offer export preparation");
-assert.ok(source.includes("requestUnityToolInstall"), "Unity tool installation must use the existing API");
-assert.ok(source.includes("hasUnityToolEntrypoint(pkg)"), "Unity install must only appear for declared Unity tool entrypoints");
-assert.ok(source.includes("selectedUnityProjectPath"), "Unity install must use the selected Unity project");
-assert.ok(source.includes("onRefreshApprovals"), "Unity install must refresh the existing approval queue");
-assert.match(source, /pkg\.title \|\| pkg\.name \|\| pkg\.manifest\?\.title \|\| pkg\.manifest\?\.name/, "installed package titles must use their existing manifest display names");
-assert.ok(source.includes('if (pkg.official === true)'), "Official must require an explicitly verified backend identity");
-assert.ok(source.includes('labels.push("Official")'), "verified official signer identity must be displayed");
-assert.ok(source.includes("skillPackageExecutionMode(pkg)"), "installed skills must expose one execution mode concept");
-assert.ok(source.includes("pkg.execution || manifest.execution"), "canonical execution field must take precedence over compatibility aliases");
-assert.ok(source.includes("package.executionMode."), "execution mode must use localized labels");
-assert.ok(source.includes("skillPackageExecutionDescription(pkg)"), "execution mode must explain deterministic gates or agent-guided selection");
-assert.ok(source.includes("executionPlan"), "signed deterministic execution plans must remain visible to the frontend");
-assert.ok(source.includes("skillPackageRiskLabel(pkg)"), "risk badges must use localized human-readable labels");
-assert.ok(source.includes("package.risk.${key}"), "risk levels must map through localized labels");
+    const registry = [{ name: "Custom entry", source: "user" }, { name: "Builtin entry", source: "builtin" }];
+    const packages = window.packages;
+    const calls = window.calls = [];
+    mockWindows("main");
+    mockIPC(async (command, args) => {
+      const request = args?.request;
+      calls.push([command, request?.body, request?.id]);
+      if (command === "fetch_official_skill_signing_key") return { key: {
+        exists: true, fingerprint: "fixture-fingerprint", publicKeyPath: "public.pem",
+      } };
+      if (command === "fetch_skills") return { skills: registry, count: registry.length };
+      if (command === "check_skills") return { checks: [] };
+      if (command === "fetch_skill_packages") return { installed: packages };
+      if (command === "request_unity_tool_install") return { ok: true, status: "pending_approval" };
+      if (command === "set_skill_package_enabled") {
+        const entry = packages.find(pkg => pkg.id === request.id);
+        entry.enabled = request.body.enabled;
+        return { ok: true, state: { registryEntry: entry } };
+      }
+      if (command === "preflight_skill_package") {
+        if (window.rejectPreview) throw Error("Preview unavailable");
+        return new Promise(resolve => { window.finishPreview = resolve; });
+      }
+      if (command === "import_skill_package" || command === "export_skill_package") return { ok: true };
+      throw Error("Unexpected IPC: " + command);
+    }, { shouldMockEvents: true });
+    window.readKey = () => fetchOfficialKey("fixture");
+    window.drop = payload => emit(TauriEvent.DRAG_DROP, payload);
+    function Fixture({ t }) {
+      const [project, setProject] = useState("");
+      window.setProject = setProject;
+      const controller = useSkillsWorkspaceController({
+        endpoint: "fixture", runtimeConnected: true, bootstrapSkills: registry, isSkillsActive: true,
+        showSkills() {}, refresh: async () => {}, t, setError: message => { if (message) throw Error(message); },
+      });
+      window.openSkills = () => controller.openSkills();
+      return <Suspense>{controller.renderSkillsWorkspace({ selectedUnityProjectPath: project,
+        onRefreshApprovals: () => calls.push(["refreshApprovals"]) })}</Suspense>;
+    }
+    initializeI18n().then(i18n => createRoot(document.getElementById("root")).render(<StrictMode><Fixture t={i18n.t} /></StrictMode>));
+  ` },
+  bundle: true, write: false, jsx: "automatic",
+});
+const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+try {
+  const page = await browser.newPage({ locale: "en-US", deviceScaleFactor: 2, viewport: { width: 1100, height: 900 } });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(5000);
+  const id = "fixture." + "identifier".repeat(8);
+  const title = "Display" + "Name".repeat(22);
+  await page.setContent('<div id="root"></div>');
+  await page.evaluate(({ id, title }) => {
+    window.packages = [
+      { id, official: true, enabled: true, signature_status: "signed", riskLevel: "high", executionMode: "agentic",
+        manifest: { title, execution: "deterministic", entrypoints: { unityTools: "tools", executionPlan: "steps" } } },
+      { id: "legacy", name: "Legacy", author: "VRCForge", enabled: true },
+    ];
+  }, { id, title });
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await page.waitForFunction(() => window.openSkills !== undefined);
+  await page.evaluate(() => window.openSkills());
+  const manager = page.locator("[data-vrcforge-installed-skills]");
+  const catalog = page.locator("[data-vrcforge-skill-catalog]");
+  const editor = page.locator("[data-vrcforge-skill-editor]");
+  const zone = manager.locator("[data-vrcforge-skill-dropzone]");
+  await zone.getByText(copy.dropHint, { exact: true }).waitFor();
+  const installed = manager.locator("[data-vrcforge-installed-skill-card]");
+  const current = installed.filter({ hasText: title });
+  const legacy = installed.filter({ hasText: "Legacy" });
+  await current.waitFor();
+  assert.equal(await installed.count(), 2);
+  assert.ok(await manager.evaluate(el => el.open && el === el.parentElement.firstElementChild));
+  assert.equal(await catalog.evaluate(el => el.open), false);
+  assert.equal(await editor.evaluate(el => el.open), false);
+  assert.ok((await manager.boundingBox()).y < (await editor.boundingBox()).y);
+  assert.ok((await editor.boundingBox()).y < (await catalog.boundingBox()).y);
+  await manager.getByText(copy.title, { exact: true }).click();
+  assert.equal(await zone.isVisible(), false);
+  await manager.getByText(copy.title, { exact: true }).click();
+  await catalog.locator("summary").click();
+  await catalog.getByText("Custom entry", { exact: true }).waitFor();
+  const builtin = catalog.getByText("Builtin entry", { exact: true });
+  assert.equal(await builtin.count(), 0);
+  await catalog.locator("[data-vrcforge-show-builtin-skills]").click();
+  await builtin.waitFor();
+  await catalog.locator("summary").click();
+
+  const governance = manager.getByText(copy.governance, { exact: true });
+  assert.ok((await legacy.boundingBox()).y < (await zone.boundingBox()).y);
+  assert.ok((await legacy.boundingBox()).y < (await governance.boundingBox()).y);
+  assert.ok(await manager.getByText(copy.officialKey).isHidden());
+  await governance.click();
+  await manager.getByText(copy.officialKey, { exact: true }).click();
+  await manager.getByText("fixture-fingerprint", { exact: true }).waitFor();
+  assert.equal((await page.evaluate(() => window.readKey())).publicKeyPath, "public.pem");
+  await governance.click();
+
+  for (const card of [current, legacy]) await card.getByText(vskOpen.details, { exact: true }).click();
+  for (const label of ["Official", "Signed", copy.risk.high, copy.executionMode.deterministic, copy.executionMode.deterministicDescription]) {
+    assert.ok(await current.getByText(label, { exact: true }).isVisible(), label);
+  }
+  assert.ok(await legacy.getByText(copy.executionMode.agentic, { exact: true }).isVisible());
+  assert.equal(await legacy.getByText("Official", { exact: true }).count(), 0);
+  assert.ok(await legacy.getByText("Legacy", { exact: true }).evaluate(el =>
+    el.offsetHeight === parseFloat(getComputedStyle(el).lineHeight)));
+  const toggle = current.getByRole("switch");
+  const prepare = current.getByRole("button", { name: copy.export, exact: true });
+  await page.setViewportSize({ width: 390, height: 760 });
+  for (const value of [title, id]) {
+    assert.ok(await current.getByText(value, { exact: true }).evaluate(el =>
+      el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 && el.offsetHeight > parseFloat(getComputedStyle(el).lineHeight)));
+  }
+  const [switchBox, exportBox] = await Promise.all([toggle.boundingBox(), prepare.boundingBox()]);
+  assert.ok(switchBox.x + switchBox.width < exportBox.x || switchBox.y + switchBox.height < exportBox.y);
+  assert.ok(await current.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await page.setViewportSize({ width: 1100, height: 900 });
+
+  const install = current.getByRole("button", { name: copy.installUnityTools });
+  assert.equal(await legacy.getByRole("button", { name: copy.installUnityTools }).count(), 0);
+  assert.ok(await install.isDisabled());
+  await page.evaluate(() => window.setProject("selected-project"));
+  await install.click();
+  await manager.getByText(copy.unityToolInstallQueued, { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.calls.slice(-2)), [
+    ["request_unity_tool_install", { projectPath: "selected-project" }, id], ["refreshApprovals"],
+  ]);
+  const enabled = await current.getByText(copy.messages.packageEnabled, { exact: true }).evaluate(el => getComputedStyle(el).color);
+  await toggle.click();
+  await current.locator('[data-vrcforge-skill-package-enabled="false"]').waitFor();
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  assert.ok(await install.isDisabled());
+  const disabled = await manager.getByText(copy.messages.packageDisabled, { exact: true }).evaluateAll(els =>
+    els.map(el => getComputedStyle(el).color));
+  assert.equal(disabled.length, 2);
+  assert.ok(disabled.every(color => color === disabled[0] && color !== enabled));
+  await toggle.click();
+  await current.locator('[data-vrcforge-skill-package-enabled="true"]').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.calls.filter(([cmd]) => cmd === "set_skill_package_enabled")),
+    [false, true].map(enabled => ["set_skill_package_enabled", { enabled, syncProjectedSkill: true }, id]));
+
+  const exportPanel = manager.locator("details").filter({ has: page.getByText(copy.exportSection, { exact: true }) });
+  assert.ok(await exportPanel.getByLabel(copy.outputPath).isHidden());
+  await prepare.click();
+  assert.equal(await exportPanel.getByLabel(copy.skillName).inputValue(), title);
+  await exportPanel.getByLabel(copy.outputPath).fill("  exported.vsk  ");
+  await exportPanel.getByRole("button", { name: copy.export, exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.calls.at(-1).slice(0, 2)), [
+    "export_skill_package", { skillName: title, outputPath: "exported.vsk", release: false, privateKeyPath: undefined },
+  ]);
+
+  // Tauri supplies physical coordinates. Use a real drop event at two device pixels per CSS pixel.
+  const drop = async (paths, outside = false) => {
+    await zone.scrollIntoViewIfNeeded();
+    await zone.evaluate((node, { paths, outside }) => {
+      const rect = node.getBoundingClientRect();
+      const x = outside ? rect.left - 1 : rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      return window.drop({ paths, position: { x: x * devicePixelRatio, y: y * devicePixelRatio } });
+    }, { paths, outside });
+  };
+  const packageCalls = () => page.evaluate(() => window.calls
+    .filter(([cmd]) => cmd === "preflight_skill_package" || cmd === "import_skill_package").map(item => item.slice(0, 2)));
+  await drop(["outside.vsk"], true);
+  await drop(["readme.txt"]);
+  await manager.getByText(copy.dropInvalid, { exact: true }).waitFor();
+  assert.deepEqual(await packageCalls(), []);
+  await page.evaluate(() => { window.rejectPreview = true; });
+  await drop(["failed.vsk"]);
+  await manager.getByText("Preview unavailable", { exact: true }).waitFor();
+  assert.deepEqual(await packageCalls(), [["preflight_skill_package", { packagePath: "failed.vsk" }]]);
+  await page.evaluate(() => { window.rejectPreview = false; window.calls.length = 0; });
+  const request = { packagePath: "C:/selected folder/first.VSK" };
+  await drop(["not-a-package.txt", request.packagePath, "second.vsk"]);
+  assert.deepEqual(await packageCalls(), [["preflight_skill_package", request]], "no import before preflight resolves");
+  await page.evaluate(() => window.finishPreview({ ok: true, preview: { warnings: ["Preview warning"] } }));
+  await manager.getByText(copy.messages.packageImported, { exact: true }).waitFor();
+  assert.deepEqual(await packageCalls(), [["preflight_skill_package", request], ["import_skill_package", request]]);
+  assert.equal(await zone.getByLabel(copy.packagePath).inputValue(), request.packagePath);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}
+
 assert.ok(locales.every((locale) => locale.package.executionMode.agentic && locale.package.risk.high), "all locales must expose smart execution and risk labels");
-assert.ok(source.includes("skillPackageMessageTone(displayMessage)"), "package status messages must use semantic tones");
-assert.ok(source.includes('message === i18n.t("package.messages.packageDisabled")') && source.includes('return "muted"'), "disabled status must never use the success tone");
 assert.ok(locales.every((locale) => /permission|权限|權限|権限/.test(locale.package.executionMode.deterministicDescription)), "deterministic mode must follow the current permission mode");
-assert.ok(source.includes('return ["deterministic", "fixed", "fixed_steps", "fixed-steps"].includes(raw) ? "deterministic" : "agentic"'), "legacy packages must default to agentic mode");
-assert.ok(!source.includes('pkg.author === "VRCForge"'), "an author declaration alone must never grant Official identity");
-assert.ok(source.includes("data-vrcforge-installed-skill-card"), "installed skills must render as independent cards");
-assert.match(source, /flex min-w-0 flex-wrap items-center justify-end gap-2/, "package actions must retain spacing around the switch");
-assert.match(source, /<details\s+open\s+className="[^"]*"\s+data-vrcforge-installed-skills>/, "the VSK package manager must itself be collapsible and initially expanded");
-assert.match(source, /<summary className="[^"]*">\s*<Shield/, "the VSK package manager needs a visible collapsible header");
-assert.ok(workspace.includes("showBuiltinSkills"), "built-in tools must be opt-in");
-assert.ok(workspace.includes("skill.source !== \"builtin\""), "default skill list must hide built-in tools");
-assert.ok(workspace.includes("data-vrcforge-skill-editor"), "skill editor must be a collapsed secondary section");
-assert.ok(workspace.includes("data-vrcforge-show-builtin-skills"), "built-in visibility must have a clear toggle");
-assert.ok(workspace.indexOf("<SkillPackageManagerPanel") < workspace.indexOf("data-vrcforge-skill-catalog"), "installed VSK panel must be the first workspace card in the DOM");
-assert.ok(workspace.includes('data-vrcforge-skill-catalog'), "skill catalog must be a collapsible card");
-assert.ok(workspace.includes('data-vrcforge-skill-editor'), "skill editor must be a collapsible card");
-assert.match(workspace, /<Card as="details" className="[^"]*" data-vrcforge-skill-catalog>/, "the skill catalog must be collapsed initially");
-assert.match(workspace, /<Card as="details" className="[^"]*\border-last\b[^"]*" data-vrcforge-skill-catalog>/, "the skill catalog must remain the last workspace card");
-assert.match(workspace, /<Card as="details" className="[^"]*" data-vrcforge-skill-editor>/, "the skill editor must be collapsed initially");
-assert.ok(source.indexOf("packages.map") < source.indexOf('package.governance'), "installed package cards must precede governance");
-assert.ok(source.indexOf("packages.map") < source.indexOf('data-vrcforge-skill-dropzone'), "installed package cards must precede import dropzone");
-assert.ok(!source.includes("grid-cols-[minmax(0,1fr)_76px_150px_minmax(300px,390px)]"), "installed packages must not use the wide table layout");
-assert.ok(source.includes("isInsidePackageDropzone"), "skill native drops must be scoped to the dropzone bounds");
-assert.ok(source.includes('i18n.t("package.dropHint")'), "skill drop copy must be localized");
-assert.ok(composer.includes("onDragDropEvent"), "Composer must retain native drag/drop support when Tauri native drops are enabled");
-assert.match(composer, /composerRef\.current\??\.getBoundingClientRect\(\)/, "Composer native drops must be scoped to its bounds");
-assert.ok(composer.includes("convertFileSrc(path)"), "native dropped files must use Tauri's exact dropped-path asset scope");
-assert.ok(composer.includes("onAttachFiles?.(files)"), "native dropped files must use the existing attachment ingest");
 for (const locale of locales) {
   assert.ok(locale.package.dropHint && locale.package.dropInvalid, "all locales must define native skill drop copy");
   assert.ok(locale.package.pathToSkillAdvanced && locale.package.exportSection, "all locales must define advanced section labels");
@@ -84,5 +220,3 @@ assert.ok(!locales[0].package.pathToSkillAdvanced.includes("工作流转"), "ope
 assert.ok(locales[0].package.pathToSkill.description.includes("原子工具"), "Skill authoring must explain that execution steps and atomic tools belong to the same Skill");
 assert.ok(JSON.parse(config).app.security.csp.includes("asset:"), "asset protocol must be allowed for exact native dropped paths");
 assert.equal(JSON.parse(config).app.windows[0].dragDropEnabled, true, "Tauri native drag/drop must be enabled");
-
-console.log("skill package workspace drag/drop, toggle, export, and disclosure UI contract passed");

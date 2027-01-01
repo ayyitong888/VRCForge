@@ -11,12 +11,12 @@ export const getCurrentWebview = () => ({ onDragDropEvent: callback => {
   window.dispatchNativeDrop = payload => onDrop({ payload });
   return Promise.resolve(() => {});
 } });
-export const convertFileSrc = path => "http://fixture.local/" + path.split(/[\\/]/).pop();
-export const invoke = async () => undefined;
 `;
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import { useState } from "react";
+    import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
+    if (window.__TAURI_INTERNALS__) mockConvertFileSrc("windows");
     import { flushSync } from "react-dom";
     import { createRoot } from "react-dom/client";
     import { initializeI18n } from "./src/i18n";
@@ -68,7 +68,7 @@ const bundle = await build({
     void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture />));
   ` },
   plugins: [{ name: "mock-tauri-drop", setup(build) {
-    build.onResolve({ filter: /^@tauri-apps\/api\/(webview|core)$/ }, args => ({ path: args.path, namespace: "tauri-mock" }));
+    build.onResolve({ filter: /^@tauri-apps\/api\/webview$/ }, args => ({ path: args.path, namespace: "tauri-mock" }));
     build.onLoad({ filter: /.*/, namespace: "tauri-mock" }, () => ({ contents: tauriMock, loader: "js" }));
   } }],
   bundle: true, write: false, format: "iife", jsx: "automatic",
@@ -82,10 +82,10 @@ try {
   let fileFetchStarted;
   let startFileFetch;
   fileFetchStarted = new Promise(resolve => { startFileFetch = resolve; });
-  let fetchCount = 0;
-  await page.route("http://fixture.local/**", async route => {
-    fetchCount += 1;
-    if (fetchCount === 1) {
+  const reads = [];
+  await page.route("**/*", async route => {
+    reads.push(route.request().url());
+    if (reads.length === 1) {
       startFileFetch();
       await new Promise(resolve => { releaseFileFetch = resolve; });
     }
@@ -104,9 +104,14 @@ try {
     form.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
   });
   const bounds = await dropForm.boundingBox();
-  await page.evaluate(({ x, y }) => { window.nativeDropDone = false; void window.dispatchNativeDrop({ type: "drop", position: { x, y }, paths: ["C:/note.txt"] }); },
+  await page.evaluate(({ x, y }) => window.dispatchNativeDrop({
+    type: "drop", position: { x: x - 1, y }, paths: ["C:/outside/note.txt"],
+  }), bounds);
+  assert.deepEqual(reads, [], "drops outside the composer must not read a file");
+  await page.evaluate(({ x, y }) => { window.nativeDropDone = false; void window.dispatchNativeDrop({ type: "drop", position: { x, y }, paths: ["C:/selected folder/note.txt"] }); },
     { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
   await fileFetchStarted;
+  assert.deepEqual(reads, ["http://asset.localhost/" + encodeURIComponent("C:/selected folder/note.txt")]);
   await page.evaluate(() => window.switchDestination());
   releaseFileFetch();
   await page.waitForFunction(() => window.nativeDropDone);

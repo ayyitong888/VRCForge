@@ -24,7 +24,8 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
   const [imported, setImported] = useState(false);
   const busyRef = useRef(false);
   const verifiedPath = useRef("");
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const doneRef = useRef<HTMLButtonElement>(null);
   const callbacks = useRef({ onPreflight, onImport });
   callbacks.current = { onPreflight, onImport };
   const path = paths[0] || "";
@@ -65,7 +66,7 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
     verifiedPath.current = "";
     setError("");
     setImported(false);
-    dialogRef.current?.querySelector<HTMLButtonElement>("[data-vsk-cancel]")?.focus();
+    cancelRef.current?.focus();
     // Read-only verification is the ONLY action performed by opening a file.
     void callbacks.current.onPreflight(path).then((result) => {
       if (!active) return;
@@ -80,7 +81,7 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
   }, [path]);
 
   useEffect(() => {
-    if (imported) dialogRef.current?.querySelector<HTMLButtonElement>("[data-vsk-done]")?.focus();
+    if (imported) doneRef.current?.focus();
   }, [imported]);
 
   function dismiss() {
@@ -119,7 +120,7 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
   const trustStatuses = new Set(["trusted", "untrusted", "revoked", "unsigned_dev"]);
   const signatureStatuses = new Set(["signed", "dev"]);
   return (
-    <ModalShell ref={dialogRef} open={Boolean(path)} onClose={dismiss} canDismiss={() => !busyRef.current}
+    <ModalShell initialFocusRef={cancelRef} open={Boolean(path)} onClose={dismiss} canDismiss={() => !busyRef.current}
       labelledBy="vsk-open-title" className="max-h-[85vh] w-[min(92vw,26rem)]">
       <h2 id="vsk-open-title" className="flex items-center gap-2 text-lg font-semibold" aria-live="polite">
         {imported && <CheckCircle2 className="size-5 text-primary" aria-hidden="true" />}
@@ -138,7 +139,7 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
         <progress aria-labelledby="vsk-open-title" className="mt-4 block h-2 w-full accent-primary" />
       ) : imported ? (
         <div className="mt-5 flex justify-end gap-2">
-          <Button data-vsk-done type="button" variant="secondary" onClick={dismiss}>{t("vskOpen.done")}</Button>
+          <Button ref={doneRef} data-vsk-done type="button" variant="secondary" onClick={dismiss}>{t("vskOpen.done")}</Button>
           <Button type="button" onClick={() => { dismiss(); onManage(); }}>{t("vskOpen.manage")}</Button>
         </div>
       ) : (
@@ -162,7 +163,7 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
           {!preview && !error && <p role="status" className="mt-3 text-sm">{t("vskOpen.checking")}</p>}
           {error && <p role="alert" className="mt-3 whitespace-pre-wrap text-sm text-destructive">{error}</p>}
           <div className="mt-5 flex justify-end gap-2">
-            <Button data-vsk-cancel type="button" variant="secondary" onClick={dismiss}>{t("common.cancel")}</Button>
+            <Button ref={cancelRef} data-vsk-cancel type="button" variant="secondary" onClick={dismiss}>{t("common.cancel")}</Button>
             <Button type="button" disabled={!preview || !!error} onClick={() => { void confirmImport(); }}>{t("vskOpen.confirm")}</Button>
           </div>
         </>
