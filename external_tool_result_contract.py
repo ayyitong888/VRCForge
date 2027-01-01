@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+from backend.context.page_progress import INCOMPLETE_READ_FLAGS, PAGE_PROGRESS_FIELDS
 from tool_failure_guidance import failure_guidance, instruction, search_error, warn_incomplete_tool_receipt
 
 
@@ -150,11 +151,6 @@ _INTERRUPTION_EXCEPTION_TYPES = frozenset(
 INCOMPLETE_OPERATION_STATES = frozenset(
     {"partial", "interrupted", "cancelled", "canceled", "rolled_back", "rollback_failed", "unknown", "not_executed", "denied"}
 )
-PAGE_PROGRESS_FIELDS = (
-    "textOffset", "textTotalChars", "totalChars", "nextTextOffset", "offset", "returnedItems", "totalItems",
-    "nextOffset", "totalCount", "remainingCount", "pageSize", "currentPage", "pageCount", "remainingPages",
-    "hasMore", "previewTruncated", "truncated", "downscaled", "nextCursor", "nextRequest",
-)
 OPERATION_PROGRESS_FIELDS = (
     "completionKnown",
     "persistenceState", "executionId", "checkpointId", "jobId", "jobStatus",
@@ -229,18 +225,6 @@ def read_page_views(receipt: Mapping[str, Any]):
         if (kind == "receipt" or kind in envelopes) and isinstance(item.get("pages"), (list, tuple)):
             children.extend((page, "page") for page in item["pages"] if isinstance(page, Mapping))
         pending.extend(reversed(children))
-
-
-def page_progress(page: Mapping[str, Any]) -> dict[str, Any]:
-    progress = {key: page[key] for key in PAGE_PROGRESS_FIELDS if key in page}
-    request = progress.get("nextRequest")
-    if isinstance(request, Mapping):
-        arguments = request.get("arguments", request)
-        if isinstance(arguments, Mapping):
-            for cursor, following in (("textOffset", "nextTextOffset"), ("offset", "nextOffset")):
-                if type(arguments.get(cursor)) is int:
-                    progress.setdefault(following, arguments[cursor])
-    return progress
 
 
 def _has_restored_incident(receipt: Mapping[str, Any]) -> bool:
@@ -426,7 +410,7 @@ def classify_receipt_status(
                 for item in candidates
             )
             or any(page.get(flag) is True for page in read_page_views(receipt)
-                   for flag in ("truncated", "hasMore", "downscaled"))
+                   for flag in INCOMPLETE_READ_FLAGS)
             or explicit_raw in {"truncated", "partial", "incomplete"}
         ):
             return "truncated", False

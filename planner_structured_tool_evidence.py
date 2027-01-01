@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from backend.unity.transaction_contract import public_scope
-from external_tool_result_contract import page_progress
+from backend.context.page_progress import page_progress
 
 
 _SECRET_KEYS = frozenset({

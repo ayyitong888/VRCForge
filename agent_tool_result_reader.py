@@ -15,6 +15,7 @@ import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from backend.context.receipt_lookup import archive_record, batch_member, child_selector
+from backend.context.page_progress import source_completeness
 from backend.context.result_schema import DEFAULT_RESULT_SOURCE as _DEFAULT_RESULT_SOURCE, INPUT_SCHEMA, MAX_PAGE_ITEMS
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, removed_check_page_root
 from backend.tools.scan_weight_receipts import scan_weight_fields
@@ -1069,6 +1070,14 @@ def _retained_page(step, params, position, sanitize, *, stale, host_verification
         # These facts were filtered by the owner before retention. They apply
         # to every page, even when the source summary is far beyond this slice.
         page["sourceCompleteness"] = root["sourceCompleteness"]
+    elif source == "result" and isinstance(root, Mapping):
+        if coverage := source_completeness(root):
+            page["sourceCompleteness"] = coverage
+        # Point to the retained request, without forwarding its arguments or
+        # treating a producer cursor as another page of this selected field.
+        request = root.get("nextRequest")
+        if root.get("hasMore") is True and isinstance(request, Mapping) and _safe_key("nextRequest", request, sanitize):
+            page["sourceNextRequestPointer"] = "/nextRequest"
     constraints, constraints_truncated = _source_constraints(root, pointer, sanitize)
     if constraints or constraints_truncated:
         page["sourceConstraints"] = constraints

@@ -13,11 +13,11 @@ import math
 from os.path import normcase, normpath
 import re
 from typing import Any
+from backend.context.page_progress import INCOMPLETE_READ_FLAGS, page_progress, preferred_page
 from tool_failure_guidance import failure_guidance, instruction, search_error, warn_incomplete_tool_receipt
 
 from external_tool_result_contract import (
     INCOMPLETE_OPERATION_STATES,
-    page_progress,
     READ_STATUS_SET,
     WRITE_STATUS_SET,
     canonical_result_facts,
@@ -1027,9 +1027,7 @@ def normalize_agent_tool_result(
         if key in owner:
             result[key] = _bounded_value(owner[key])
     pages = list(read_page_views(receipt)) if not write else _views(value, nested_keys=_CARRIER_KEYS)
-    page = next((view for view in pages if any(view.get(flag) is True for flag in ("hasMore", "truncated", "downscaled"))), None)
-    if page is None:
-        page = next((view for view in pages if any(isinstance(view.get(flag), bool) for flag in ("hasMore", "truncated", "downscaled"))), None)
+    page = preferred_page(pages)
     if page is not None:
         for key, value_at_key in page_progress(page).items():
             if key != "nextRequest":
@@ -1041,7 +1039,7 @@ def normalize_agent_tool_result(
     if not write:
         if status == "truncated":
             result["truncated"] = True
-        for flag in ("hasMore", "downscaled"):
+        for flag in INCOMPLETE_READ_FLAGS:
             if any(view.get(flag) is True for view in pages):
                 result[flag] = True
     request_owner = next((view for view in pages if "nextRequest" in view), owner)
@@ -1128,11 +1126,12 @@ def normalize_agent_tool_result(
                 route = instruction("Read back the affected target to verify the write took effect; do not repeat the write.")
         elif status == "truncated":
             req = result.get("nextRequest")
-            route = (
-                {"action": "call_tool", "tool": str(req["tool"]), "arguments": dict(req["arguments"])}
-                if isinstance(req, Mapping) and isinstance(req.get("tool"), str) and isinstance(req.get("arguments"), Mapping)
-                else instruction("If more is needed, check the source's read options or report the gap.")
-            )
+            if isinstance(req, Mapping) and isinstance(req.get("tool"), str) and isinstance(req.get("arguments"), Mapping):
+                route = {"action": "call_tool", "tool": str(req["tool"]), "arguments": dict(req["arguments"])}
+            elif result.get("previewTruncated"):
+                route = instruction("For omitted values, use the needed item's nextRequest if available.")
+            else:
+                route = instruction("If more is needed, check the source's read options or report the gap.")
         elif verification["state"] == "failed":
             route = instruction("Inspect the failed verification checks and their evidence, then repeat the check after correcting the cause.")
         else:

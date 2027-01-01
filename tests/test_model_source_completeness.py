@@ -86,3 +86,25 @@ def test_text_page_extent_uses_the_returned_cursor_without_inventing_a_full_read
     assert observations.model_source_completeness({"result": page})[0]["facts"] == {
         "hasMore": True, "textOffset": 12, "textTotalChars": 100,
     }
+
+
+def test_exact_retained_field_preserves_producer_limits_separately_from_its_own_page():
+    from agent_tool_result_reader import result_continuation
+
+    step = {"index": 0, "actionId": "sample", "tool": "fixture_scan", "result": {
+        "frames": [{"state": "ready"}], "hasMore": True, "truncated": True,
+        "nextRequest": {"tool": "fixture_scan", "arguments": {"offset": 1, "token": "private"}},
+    }}
+    sanitize = sanitize_planner_observation_text
+    step["resultRead"] = result_continuation("owner", "turn", "project", step, sanitize)
+    with bind_tool_result_context("owner", "turn", "project", [step]):
+        ref = step["resultRead"]["resultRef"]
+        page = read_tool_result({"resultRef": ref, "jsonPointer": "/frames/0/state"}, sanitize=sanitize)
+        assert page["items"][0]["value"] == "ready" and page["hasMore"] is False
+        assert page["sourceCompleteness"] == [
+            {"jsonPointer": "", "facts": {"hasMore": True, "truncated": True, "nextOffset": 1}},
+        ]
+        assert "private" not in json.dumps(page)
+        assert page["sourceNextRequestPointer"] == "/nextRequest"
+        route = read_tool_result({"resultRef": ref, "jsonPointer": page["sourceNextRequestPointer"]}, sanitize=sanitize)
+        assert any(item.get("value") == "fixture_scan" for item in route["items"])

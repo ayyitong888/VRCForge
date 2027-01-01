@@ -4,8 +4,49 @@ import re
 
 import pytest
 
+from tests.test_native_call_batch import batch, batch_result
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 from agent_task_loop import AgentTaskLoop
+
+
+def result_reference(request, call_id):
+    receipt = next(message for message in request["messages"] if message.get("tool_call_id") == call_id)
+    return re.search(r"\bresult_[0-9a-f]{32}\b", receipt["content"]).group()
+
+
+def test_last_page_with_omitted_values_keeps_each_field_readable_in_the_same_batch(tmp_path):
+    def fields(request):
+        ref = result_reference(request, "inspect")
+        return batch(*[
+            {"id": identity, "tool": "vrcforge_read_tool_result",
+             "arguments": {"resultRef": ref, "jsonPointer": pointer, "limit": 1}}
+            for identity, pointer in [
+                ("index", "/groups"), ("first", "/groups/0/items/0/name"), ("second", "/groups/0/items/1/name"),
+            ]
+        ])
+
+    gateway, model, _ = setup_gateway(tmp_path, [
+        call("inspect", "vrcforge_get_gameobject", {"gameObjectPath": "Avatar"}), fields, finish,
+    ])
+    calls = []
+    values = [{"name": f"Item {i}", "detail": "data " * 80} for i in range(100)]
+
+    def inspect(args):
+        calls.append(args)
+        return {"ok": True, "groups": [{"items": values}]}
+
+    gateway.register_tool("vrcforge_get_gameobject", "Inspect a scene object.", "plan/preview", inspect, write=False)
+    run(gateway, tmp_path, maxAgenticTurns=3)
+    receipt = batch_result(model)
+    rows = receipt["observations"]
+    assert len(calls) == 1 and [r["stepId"] for r in rows] == ["index", "first", "second"]
+    pages = [json.loads(r["observation"].split("; retainedResultPage=", 1)[1]) for r in rows]
+    assert pages[0]["hasMore"] is False and pages[0]["previewTruncated"] is True
+    assert pages[0]["items"][0]["nextRequest"]["arguments"]["jsonPointer"] == "/groups/0"
+    assert [p["items"][0]["value"] for p in pages[1:]] == [values[0]["name"], values[1]["name"]]
+    assert [r["outcome"]["status"] for r in rows] == ["truncated", "ok", "ok"]
+    assert receipt["batch"]["incompleteStepIds"] == ["index"]
+    assert receipt["batch"]["notExecuted"] == []
 
 
 def test_failed_optional_result_page_does_not_poison_later_evidence(tmp_path):
@@ -84,10 +125,6 @@ def test_explicitly_required_reader_failure_still_blocks_completion():
 
 @pytest.mark.parametrize("followup", ["next-page", "other-field", "other-result", "direct-final", "shell-page", "planner-failure"])
 def test_validation_findings_pagination_at_turn_end(tmp_path, followup, monkeypatch):
-    def result_reference(request, call_id):
-        receipt = next(message for message in request["messages"] if message.get("tool_call_id") == call_id)
-        return re.search(r"\bresult_[0-9a-f]{32}\b", receipt["content"]).group()
-
     def read_first_page(request):
         return call("findings-first", "vrcforge_read_tool_result", {
             "resultRef": result_reference(request, "report"), "source": "result",

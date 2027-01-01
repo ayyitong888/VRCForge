@@ -1,6 +1,8 @@
 {
   "files": [
     "backend/__init__.py",
+    "backend/context/__init__.py",
+    "backend/context/page_progress.py",
     "backend/external/__init__.py",
     "backend/external/resource_contract.py",
     "backend/tools/__init__.py",
