@@ -222,6 +222,9 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
         return bounded_planner_tool_schema(request_model.model_json_schema(by_alias=True))
     if name == "vrcforge_request_project_selection":
         return {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    if name == "vrcforge_visual_feedback":
+        from backend.tasks.question_guidance import VISUAL_FEEDBACK_INPUT_SCHEMA
+        return deepcopy(VISUAL_FEEDBACK_INPUT_SCHEMA)
     if name in {"vrcforge_ask_user", "vrcforge_call_user"}:
         from agent_question_service import CALL_USER_INPUT_SCHEMA, QUESTION_INPUT_SCHEMA
         return deepcopy(CALL_USER_INPUT_SCHEMA if name == "vrcforge_call_user" else QUESTION_INPUT_SCHEMA)

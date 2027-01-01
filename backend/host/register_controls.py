@@ -1,7 +1,7 @@
 """Register Agent controls against the same owners used by the channel workflows."""
 from __future__ import annotations
 
-from agent_question_service import (
+from backend.tasks.question_guidance import (
     ASK_USER_USAGE_INSTRUCTION, CALL_USER_USAGE_INSTRUCTION,
     QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION,
 )
@@ -233,6 +233,16 @@ def register_runtime_controls(
             params or {},
         ),
         effect="session",
+    )
+    register_tool(
+        "vrcforge_visual_feedback",
+        "When to use: read a visual review by questionId with its original answer, images and history. "
+        "On read, use captureReads.nextRequest to revisit a specific historical picture by its displayed position. "
+        "Set status and summary to record what was addressed, close it or reopen it. For partial feedback specify remaining. "
+        "Consider the user's exact words and the images in order. Cite later reviews with evidenceQuestionIds. "
+        "When NOT to use: posting cards, approving edits, marking TODOs or claiming technical verification. "
+        "Negative example: accepting one view does not confirm other views or an untested transition.",
+        "plan/preview", turns.questions.visual_feedback, effect="session",
     )
     register_tool(
         "vrcforge_ask_user",

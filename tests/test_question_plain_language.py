@@ -3,6 +3,7 @@ from backend.context import native as native_context, prompt as legacy_prompt
 import pytest
 
 from backend.host.composition import AGENT_GATEWAY
+from backend.tools.argument_validation import tool_argument_validator
 from backend.tools.schemas import planner_tool_input_schema
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 from tests.test_agent_question_service import HANDOFF
@@ -16,7 +17,13 @@ def test_question_and_choices_explain_the_human_task(tool):
     projected = canonical_unity_read_tool_input_schema(tool)
     assert projected["properties"] == fields and projected["required"] == schema["required"]
     if tool == "vrcforge_call_user":
-        assert set(HANDOFF) <= set(schema["required"])
+        for contract in (schema, projected):
+            validator = tool_argument_validator(contract)
+            assert validator.is_valid({"question": "Review this?", "kind": "visual_checkpoint"})
+            assert validator.is_valid({"question": "Can you finish this?", **HANDOFF})
+            for key in HANDOFF:
+                assert not validator.is_valid({"question": "Can you finish this?",
+                                               **{k: v for k, v in HANDOFF.items() if k != key}})
         assert all(fields[name]["type"] == "string" for name in HANDOFF)
     instruction = fields["question"]["description"]
     assert "everyday language" in instruction

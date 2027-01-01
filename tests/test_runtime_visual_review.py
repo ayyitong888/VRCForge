@@ -283,7 +283,25 @@ def test_native_get_through_card_and_authenticated_todo_answer(tmp_path):
         assert content["pngBase64"]
     gateway.questions.answer(question["questionId"],{**scope,"resolution":"pass","settleOnly":True,"displayedCaptureUris":uris})
     todo, = gateway.progress.scoped_todos(scope["sessionId"],str(tmp_path))
-    assert todo["status"] == "completed" and todo["completionEvidence"]["0"] == question["questionId"]
+    assert todo["status"] == "in_progress" and todo["completionEvidence"]["0"] == question["questionId"]
+    feedback = gateway.questions.visual_feedback({**scope, "questionId": question["questionId"]})
+    assert feedback["captureReads"][1] == {"imageIndex": 2, "nextRequest": {
+        "tool": "vrcforge_read_tool_result", "arguments": {
+            "source": "observation", "receiptId": turn["turnId"] + ":get", "captureId": IDS[1]}}}
+
+
+def test_review_frame_reads_distinguish_repeat_receipts_from_unrelated_captures():
+    _, read = observation()
+    images = prepare([read])["_validatedVisualEvidence"]["reviewedCaptures"]
+    original = {**read, "receiptId": "first"}
+    repeated = {**read, "receiptId": "repeat"}
+    ledger = SimpleNamespace(read_events=lambda **kw: [{"clientTurnId": "live", "steps": [original, repeated]}])
+    question = {"sessionId": "parent", "projectRoot": "Project", "reviewedVisualReceiptIds": ["first", "repeat"],
+                "reviewedCaptures": [images[1], {**images[1], "resourceUri": "other"}, {**images[1], "sessionId": "child"}]}
+    current, unknown, child = visual_review.frame_requests(ledger, question)
+    assert current["matchingReceiptIds"] == ["first", "repeat"]
+    assert current["nextRequest"]["arguments"]["captureId"] == IDS[1]
+    assert "nextRequest" not in unknown and "nextRequest" not in child
 
 
 def test_write_after_opening_the_card_invalidates_pending_pass(tmp_path):
@@ -315,7 +333,9 @@ def test_confirmed_protrusion_is_visible_but_preference_cannot_pass_technical_ch
     answer = gateway.questions.answer(q["questionId"], {**scope, "settleOnly": True, "resolution": "pass",
         "displayedCaptureUris": [frame["resourceUri"] for frame in q["reviewedCaptures"]]})
     assert answer["question"]["resolution"] == "pass"
-    assert "unresolved technical checks still apply" in gateway.questions._continuation_prompt(answer["question"])
+    assessment = gateway.questions.visual_feedback({**scope, "questionId": q["questionId"],
+                                                    "status": "resolved", "summary": "The visible defect is acceptable."})
+    assert assessment["reviewFacts"] == q["reviewFacts"] and assessment["resolution"] == "pass"
     todo, = gateway.progress.scoped_todos("parent", str(tmp_path))
     assert todo["status"] == "in_progress" and not todo["completionEvidence"]
 

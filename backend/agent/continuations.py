@@ -214,8 +214,7 @@ class RuntimeContinuations:
         """
         stable_id = str(question_id or "").strip()
         async_answer = task_seed.get("_questionBlocking") is False or task_seed.get("_questionKind") == "visual_checkpoint"
-        pause = task_seed.get("_visualClarification") or (
-            task_seed.get("_questionBlocking") and task_seed.get("_questionResolution") == "later")
+        pause = task_seed.get("_questionBlocking") and task_seed.get("_questionResolution") == "later"
         if async_answer and not pause:
             routed = self._route_async_question_answer(stable_id, task_seed, continuation_prompt)
             if routed is not None:

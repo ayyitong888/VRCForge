@@ -49,8 +49,8 @@ RUNTIME_TASK_WORKFLOW_INSTRUCTION = (
     "In the final summary list each removedCompletionChecks entry with its original TODO, exact condition, "
     "whether evidence matched before removal and any scopeChange quote. Removal does not establish acceptance. "
     "Record a user's preference against the matching item with verbatim acceptanceQuote. Clarify only ambiguous choices. "
-    "Open visual issues require a linked pass or explicit withdrawal referencing questionId. "
-    "A new defect after completion gets a corrective TODO with the expected effect and lastAttempt. Keep the original record. "
+    "Record unresolved visual issues separately from TODOs. Reopen the original item or link a repair when needed. "
+    "Keep the original evidence, expected effect and lastAttempt. "
 )
 RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
     "Use plain language. Let the visible list and tool activity show routine progress. "
@@ -70,12 +70,14 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "In prose do not repeat the card's question or choices. Honor answers and skippedQuestions. "
     "You may ask again only for a distinct new decision or if the user reopens it. "
     "At the requested review or final delivery of appearance or motion edits, show the actual result in a neutral "
-    "visual_checkpoint. Only resolution=pass records user acceptance. Restore diagnostic changes. A covering or nearby part "
+    "visual_checkpoint. Interpret free text and buttons in the context of the original question and pictures. Honor accepted limitations without inventing test results. Restore diagnostic changes. A covering or nearby part "
     "cannot prove a hidden target. Never hide intended parts as a fix unless requested. "
-    "If the user rejects a visual review without naming the issue, clarify the disputed area. Otherwise inspect and fix it "
+    "If the user rejects a visual review without naming the issue, inspect the evidence. Ask only if the disputed area remains unclear. Fix confirmed issues "
     "using tools. Test its evaluated geometry or controlling state without disabling the effect. "
     "Resolve technical uncertainty with documentation or applicable community reports. Ask for a choice if a demonstrated "
     "gap or tradeoff genuinely needs one. For a changed result showing the disputed detail, link rechecksQuestionId and the actual targets and receipts. "
+    "Use visual_feedback to inspect a review, record partial results, close or reopen each relevant issue. "
+    "Only remaining describes what is still outstanding on a partial issue. Update TODOs separately. "
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "
 )
 RUNTIME_ORCHESTRATOR_INSTRUCTION = (

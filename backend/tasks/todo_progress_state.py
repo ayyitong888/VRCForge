@@ -290,16 +290,6 @@ def _scope_changes(params, progress_id, turn, removed, previous, proposed):
     changes = params.get("scopeChanges", [])
     if not isinstance(changes, list):
         raise AgentGatewayError("scopeChanges must be an array.", status_code=400)
-    if turn and turn.decision_work and not changes:
-        # The cancelled entry cites the chosen option verbatim. Only the open
-        # review on that same TODO instance is withdrawn, never a technical receipt.
-        for pid, instance in turn.decision_work:
-            old, target = previous.get(pid, {}), proposed.get(pid, {})
-            pending = old.get("pendingVisualReviewIds") or ()
-            if (len(pending) == 1 and old.get("instanceId") == instance == target.get("instanceId")
-                    and old.get("status") in todo_gates.UNCHECKED_TODO_STATUSES and target.get("status") == "cancelled"
-                    and target.get("title") == turn.user_inputs[-1][1]):
-                changes = [*changes, {"progressId": pid, "questionId": pending[0], "quote": target["title"]}]
     if not changes:
         return {}
     available = {(row["progressId"], row["checkIndex"]) for row in removed}

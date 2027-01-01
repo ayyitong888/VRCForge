@@ -225,24 +225,18 @@ def test_delivery_after_selected_scope_cancellation_does_not_verify_unperformed_
                                          "reviewedTodoIds": ["extra"]})["question"]
     old = question["questionId"]
     gateway.questions.answer(old, {**scope, "resolution": "fail", "answer": "Check movement first."})
-    todo = gateway.progress.find("extra", scope)
-    request = {"inputId": "question-answer:q", "answerTaskId": task.task_id, "assignmentTaskId": task.task_id,
-               "questionKind": "decision", "text": answer, "selectedOptionId": "2",
-               "questionOptions": [{"id": "1", "value": "Continue"}, {"id": "2", "value": answer}],
-               "openWork": [todo]}
-    for invalid in ({}, {**request, "answerTaskId": "different"}, {**request, "selectedOptionId": "custom"},
-                    {**request, "openWork": [{**todo, "instanceId": "reused"}]}):
-        with bind_completion_receipts(gateway.progress, "vrcforge_progress_update", [], [("q", answer)], invalid):
-            assert ("extra", todo["instanceId"]) not in gateway.progress.turn.get().decision_work
-    with bind_completion_receipts(gateway.progress, "vrcforge_progress_update", [], [("q", answer)], request):
+    with bind_completion_receipts(gateway.progress, "vrcforge_progress_update", [], [("q", answer)]):
         changed = writes.update("extra", {**scope, "status": "cancelled", "title": answer})
     gateway.progress.turn.reset(token)
     assert changed["readbackVerified"]
     gateway, _, _ = setup_gateway(tmp_path, [])
     todo = gateway.progress.find("extra", scope)
-    assert todo["status"] == "cancelled" and todo["pendingVisualReviewIds"] == []
-    assert todo["withdrawnVisualReviews"] == [{"questionId": old, "inputId": "q", "quote": answer}]
+    assert todo["status"] == "cancelled" and not todo.get("pendingVisualReviewIds")
+    assert not todo.get("withdrawnVisualReviews")
     assert todo["completionChecks"] and not todo["completionEvidence"]
+    [review] = gateway.questions.unresolved_visual_feedback(session_id="native-session", project_root=str(tmp_path))
+    assert review["questionId"] == old
+    gateway.questions.visual_feedback({**scope, "questionId": old, "status": "resolved", "summary": answer})
     reviews = gateway.questions.unresolved_visual_feedback(session_id="native-session", project_root=str(tmp_path))
     assert not reviews
     task.record_action(kind="skill", tool=READER, action_id="checked", arguments={}, raw_result={"ok": True}, outcome={"status": "ok"})
