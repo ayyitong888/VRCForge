@@ -76,9 +76,25 @@ namespace VRCForge.Tests.EditMode
                 parameters.parameters = new[] { new VRCExpressionParameters.Parameter
                     { name = "Look", valueType = VRCExpressionParameters.ValueType.Int } };
                 avatar.expressionParameters = parameters;
-                foreach (var name in new[] { "Original", "Authored", "New" })
+                var menu = ScriptableObject.CreateInstance<VRCExpressionsMenu>();
+                var owner = ScriptableObject.CreateInstance<VRCExpressionsMenu>();
+                var ownerPath = folder + "/Controls.asset";
+                owner.controls = new System.Collections.Generic.List<VRCExpressionsMenu.Control>
+                {
+                    new VRCExpressionsMenu.Control { name = "Original", type = VRCExpressionsMenu.Control.ControlType.Toggle,
+                        parameter = new VRCExpressionsMenu.Control.Parameter { name = "Look" }, value = 0 }
+                };
+                AssetDatabase.CreateAsset(owner, ownerPath);
+                menu.controls = new System.Collections.Generic.List<VRCExpressionsMenu.Control>
+                {
+                    new VRCExpressionsMenu.Control { name = "Looks", type = VRCExpressionsMenu.Control.ControlType.SubMenu, subMenu = owner }
+                };
+                AssetDatabase.CreateAsset(menu, folder + "/Root.asset");
+                avatar.expressionsMenu = menu;
+                foreach (var name in new[] { "Original", "Authored", "New", "Second" })
                     new GameObject(name).transform.SetParent(root.transform, false);
                 root.transform.Find("New").gameObject.SetActive(false);
+                root.transform.Find("Second").gameObject.SetActive(false);
                 var controller = AnimatorController.CreateAnimatorControllerAtPath(folder + "/FX.controller");
                 controller.AddParameter("Look", AnimatorControllerParameterType.Int);
                 avatar.baseAnimationLayers = new[] { new VRCAvatarDescriptor.CustomAnimLayer
@@ -99,11 +115,13 @@ namespace VRCForge.Tests.EditMode
                 {
                     ["avatarPath"] = id, ["parameterName"] = "Look", ["outfitName"] = "New",
                     ["objectPaths"] = new JArray("New"), ["offObjectPaths"] = new JArray("Original", "Authored"),
-                    ["preview"] = true, ["clipOutputDir"] = folder, ["addMenuToggle"] = false
+                    ["preview"] = true, ["clipOutputDir"] = folder, ["addMenuToggle"] = true
                 };
                 var preview = (VRCForgeToolResult)WardrobeOutfitWriter.HandleCommand(query);
                 Assert.IsTrue(preview.IsSuccessful, preview.Message);
                 var plan = JObject.FromObject(preview.Payload)["plan"];
+                Assert.AreEqual(ownerPath, (string)plan["menuPath"]);
+                Assert.IsEmpty((string)plan["menuAssetPath"]);
                 var changes = plan["existingClipChanges"][clipPath];
                 Assert.IsFalse((bool)changes["New"]);
                 Assert.IsTrue((bool)changes["Original"]);
@@ -119,6 +137,29 @@ namespace VRCForge.Tests.EditMode
                 root.transform.Find("Original").gameObject.SetActive(true);
                 var applied = (VRCForgeToolResult)WardrobeOutfitWriter.HandleCommand(query);
                 Assert.IsTrue(applied.IsSuccessful, applied.Message);
+                var firstClipPath = (string)plan["clipPath"];
+                var secondQuery = new JObject
+                {
+                    ["avatarPath"] = id, ["parameterName"] = "Look", ["outfitName"] = "Second",
+                    ["objectPaths"] = new JArray("Second"), ["preview"] = true, ["clipOutputDir"] = folder
+                };
+                var secondPreview = (VRCForgeToolResult)WardrobeOutfitWriter.HandleCommand(secondQuery);
+                Assert.IsTrue(secondPreview.IsSuccessful, secondPreview.Message);
+                var second = JObject.FromObject(secondPreview.Payload)["plan"];
+                Assert.AreEqual(ownerPath, (string)second["menuPath"]);
+                Assert.IsFalse((bool)second["existingClipChanges"][firstClipPath]["Second"]);
+                secondQuery["preview"] = false;
+                secondQuery["expectedCheckpointAssetPaths"] = second["checkpointAssetPaths"];
+                secondQuery["expectedExistingClipChanges"] = second["existingClipChanges"];
+                var added = (VRCForgeToolResult)WardrobeOutfitWriter.HandleCommand(secondQuery);
+                Assert.IsTrue(added.IsSuccessful, added.Message);
+                owner = AssetDatabase.LoadAssetAtPath<VRCExpressionsMenu>(ownerPath);
+                CollectionAssert.AreEqual(new[] { "Original", "New", "Second" }, owner.controls.Select(item => item.name));
+                var firstClip = AssetDatabase.LoadAssetAtPath<AnimationClip>(firstClipPath);
+                Assert.AreEqual(1f, AnimationUtility.GetEditorCurve(firstClip, Binding("New"))[0].value);
+                Assert.AreEqual(0f, AnimationUtility.GetEditorCurve(firstClip, Binding("Second"))[0].value);
+                var secondClip = AssetDatabase.LoadAssetAtPath<AnimationClip>((string)second["clipPath"]);
+                Assert.AreEqual(0f, AnimationUtility.GetEditorCurve(secondClip, Binding("New"))[0].value);
                 var saved = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
                 Assert.AreEqual(0f, AnimationUtility.GetEditorCurve(saved, Binding("New"))[0].value);
                 Assert.AreEqual(1f, AnimationUtility.GetEditorCurve(saved, Binding("Original"))[0].value);
@@ -132,6 +173,20 @@ namespace VRCForge.Tests.EditMode
                     .Single(row => (string)row["clipPath"] == clipPath);
                 Assert.AreEqual(.3f, (float)audit["stopTime"], .0001f);
                 Assert.AreEqual("multi_key_flip", (string)audit["activationCurves"].Single(row => (string)row["path"] == "Authored")["pattern"]);
+                while (owner.controls.Count < VRCExpressionsMenu.MAX_CONTROLS)
+                    owner.controls.Add(new VRCExpressionsMenu.Control { name = "Other" });
+                var overflow = (VRCForgeToolResult)WardrobeOutfitWriter.HandleCommand(new JObject
+                {
+                    ["avatarPath"] = id, ["parameterName"] = "Look", ["outfitName"] = "Overflow",
+                    ["objectPaths"] = new JArray("New"), ["preview"] = true, ["clipOutputDir"] = folder
+                });
+                Assert.IsTrue(overflow.IsSuccessful, overflow.Message);
+                var nested = JObject.FromObject(overflow.Payload)["plan"];
+                Assert.AreEqual(ownerPath, (string)nested["menuPath"]);
+                Assert.IsTrue((bool)nested["menuOverflowToSubMenu"]);
+                var checkpoint = nested["checkpointAssetPaths"].Values<string>().ToArray();
+                CollectionAssert.Contains(checkpoint, ownerPath);
+                CollectionAssert.Contains(checkpoint, (string)nested["menuAssetPath"]);
             }
             finally
             {
