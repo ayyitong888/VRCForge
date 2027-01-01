@@ -871,6 +871,8 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             **native_metadata(step, sanitize_planner_observation_text),
             "observation": message,
             **structured_fields}
+    if outcome.get("status") == "truncated" and (coverage := model_source_completeness(step)):
+        observation["sourceCompleteness"] = coverage
     if receipt := tool_diagnostic_receipt(result):
         observation["toolReceipt"] = receipt
     observation.update(redaction.copy_planner_value(native_success_receipt(step)))

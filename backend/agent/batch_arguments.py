@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 
-from agent_tool_result_reader import select_result_field
+from agent_tool_result_reader import PAGE_SCHEMA, select_result_field
+from backend.agent.child_results import reference_facts
 from backend.common.paths import matches_saved_path
 from backend.common.values import _unique_model_json_object
 from backend.context.observations import sanitize_planner_observation_text
-from backend.context.page_progress import page_progress, source_page_extent
+from backend.context.page_progress import published_coordinates
 from backend.context.selection import model_operation, model_tool_payload
 from backend.tools.contracts import resolve_catalog_tool
 from backend.tools.modes import operation_target
@@ -70,19 +71,23 @@ def _contains_reference(value):
 def _field(source, pointer, field, *, for_write):
     """The original public value, never a clipped display string or a hidden field."""
     sanitize = sanitize_planner_observation_text
-    # The receipt publishes exact page coordinates even when the collection is partial.
-    # Only a read may consume them. Keep the raw continuation arguments private.
-    if not for_write and isinstance(source, dict) and source.get("hasMore") is True and not source.get("ambiguous"):
-        coordinates = source_page_extent(page_progress(source))
+    facts = reference_facts(source, for_write=for_write)
+    if isinstance(source, dict) and source.get("schema") == PAGE_SCHEMA and source.get("verified") is False:
+        facts = {} if for_write else published_coordinates(source)
+    # The producer publishes its next page even when the enumeration itself is incomplete.
+    if not for_write and facts is source and isinstance(source, dict) and source.get("hasMore") is True:
+        coordinates = published_coordinates(source)
         if pointer[1:] in coordinates:
-            source = coordinates
+            facts = coordinates
     try:
-        value = select_result_field(source, pointer, sanitize)
+        value = select_result_field(facts, pointer, sanitize)
+        if facts is not source and isinstance(value, (dict, list)):
+            raise ValueError("A control field cannot supply the entire report.")
     except (ValueError, PermissionError, TypeError, IndexError) as exc:
         raise BatchError(field, "field_unavailable", "The referenced result field is missing or private.") from exc
     # A pointer into a partial enumeration does not prove the chosen scope.
     node = source
-    for segment in pointer.split("/")[1:]:
+    for segment in (pointer.split("/")[1:] if facts is source else ()):
         if isinstance(node, dict):
             if (node.get("truncated") or node.get("sourceTruncated") or node.get("hasMore")
                     or node.get("enumerationComplete") is False or node.get("ambiguous")):

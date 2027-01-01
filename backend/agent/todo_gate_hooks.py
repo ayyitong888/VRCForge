@@ -212,6 +212,26 @@ def bind_completion_receipts(progress, tool, receipts, user_inputs=()):
         progress.turn.reset(token)
 
 
+def preview_todo_receipt(step, definition, arguments, receipt_id, display):
+    """A successful preview can satisfy a TODO for that preview only, never a write or goal receipt."""
+    from backend.tasks.progress import progress_result_confirmed
+
+    result = ensure_dict(step.get("result"))
+    outcome = ensure_dict(step.get("outcome"))
+    dedicated = bool(definition and definition.preview_for)
+    preview = dedicated or arguments.get("preview") is True or result.get("preview") is True
+    if (not preview or not receipt_id or step.get("status") != "executed" or outcome.get("status") != "ok"
+            or not result or not progress_result_confirmed(result)
+            or any(row.get(key) is True for row in (arguments, result, outcome)
+                   for key in ("mock", "mock_execute", "mockExecute"))):
+        return None
+    tool = step["tool"]
+    return {"id": receipt_id, "tool": tool, "kind": "preview", "dedicatedPreview": dedicated,
+            "completionTools": (tool, display) if display else (tool,),
+            "arguments": {**arguments, "mode": "preview"} if dedicated else arguments,
+            "result": result, "outcome": outcome}
+
+
 def project_completion_receipt(receipt, plan, read_catalog):
     """Preserve the executed projection when a runtime tool has several projections."""
     runtime = receipt["tool"]

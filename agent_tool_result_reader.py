@@ -1058,6 +1058,10 @@ def _retained_page(step, params, position, sanitize, *, stale, host_verification
                            "jsonPointer": pointer, "offset": offset, "totalItems": len(members),
                            "items": [], "redactedFields": 0, "hasMore": False, "previewTruncated": False}
     page.update(stale)
+    origin = step.get("result")
+    if isinstance(origin, Mapping) and origin.get("verified") is False:
+        # An exact read of an unverified report does not verify the report itself.
+        page["verified"] = False
     if limit != requested_limit:
         page.update(requestedLimit=requested_limit, effectiveLimit=limit,
                     maxPageItems=MAX_PAGE_ITEMS, limitReducedBy=requested_limit - limit)

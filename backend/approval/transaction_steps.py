@@ -53,6 +53,11 @@ def pending_write(status, observation):
     )
 
 
+def incomplete_observation(observation):
+    """A missing or partial job page establishes neither a failed nor a committed write."""
+    return observation.get("waitStatus") in {"incomplete", "unavailable"}
+
+
 def native_write_receipt(context, observations, *, raw_observations=()):
     """Complete the same provider call on human resume and durable audit recovery."""
     group = context.get("_batchWrites")
@@ -70,14 +75,21 @@ def native_write_receipt(context, observations, *, raw_observations=()):
     committed = [key for row in earlier for key in row.get("stepIds", [])]
     count = len(committed) + sum(1 for row in earlier if row.get("stepId")) + len(ids) + len(tail)
     result = {"count": count, "notExecuted": list(ids) if unstarted else []}
+    incomplete = [row["stepId"] for row in earlier if row.get("stepId")
+                  and ((row.get("outcome") or {}).get("status") or row.get("status")) == "truncated"]
+    if incomplete:
+        result["incompleteStepIds"] = incomplete
     if status in {"ok", "done", "completed", "success"}:
         committed.extend(ids)
     else:
         result["stopped"] = status
         raw = raw_observations[0].get("result") if raw_observations else None
         result.update(context.get("_batchFailure") or batch_write_failure(group, raw))
-        if pending_write(status, raw_observations[-1] if raw_observations else last):
+        terminal = raw_observations[-1] if raw_observations else last
+        if pending_write(status, terminal):
             result["pendingStepIds"] = ids
+        elif incomplete_observation(terminal):
+            result.update(incompleteStepIds=[*incomplete, *ids], observationComplete=False, failureKind="observation")
         result["notExecuted"].extend(tail)
     if committed:
         result["committedStepIds"] = committed

@@ -42,6 +42,11 @@ def completion_checks(value: Any, *, allow_milestones: bool = False) -> list[dic
 
 
 def _matches_selector(check, receipt):
+    if receipt.get("kind") == "preview" and not (
+            receipt.get("dedicatedPreview") and check["tool"] == receipt["tool"]
+            or check["arguments"].get("mode") == "preview" or check["arguments"].get("preview") is True
+            or check["result"].get("preview") is True):
+        return False
     if receipt.get("outcome", {}).get("status") == "truncated" and "status" not in check["result"]:
         return False
     return (check["tool"] in receipt.get("completionTools", (receipt["tool"],))

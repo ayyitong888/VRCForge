@@ -323,3 +323,94 @@ def test_missing_post_write_output_keeps_independent_read_and_its_evidence(group
     assert receipt["batch"]["blockedSteps"]["missing"]["path"] == "steps[3].arguments.path"
     assert receipt["observations"][-1]["stepId"] == "independent"
     assert "other-file" in json.dumps(receipt["observations"][-1])
+
+
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+@pytest.mark.parametrize("read_after", [False, True])
+def test_partial_page_survives_approval_and_reopened_native_history(group, monkeypatch, mode, read_after):
+    from tests.test_native_call_batch import read
+    from tests.test_native_runtime_continuations import _binding
+
+    def arrange(steps):
+        steps.insert(0, read("list", "page"))
+        if read_after:
+            steps.append(read("confirm", "check"))
+
+    gateway, model = setup_group(group, monkeypatch, mode, propose=arrange)
+    paths = []
+    def inspect(args):
+        paths.append(args["path"])
+        if args["path"] == "list":
+            return {"ok": True, "items": ["first"], "hasMore": True, "nextOffset": 1, "truncated": True}
+        return {"path": "Assets/x.mat"}
+    gateway._tools["vrcforge_read_text_file"].handler = inspect
+    result = run(gateway, group["project"], message="Read one page and make the two materials.")
+    if mode == "approval":
+        approval_id = result["approval_id"]
+        pending = gateway._approvals[approval_id]
+        group["owner"].approve(approval_id)
+        applied = group["owner"].apply_approved({"approval_id": approval_id})
+        gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    assert len(group["apply"]) == len(group["checkpoint"]) == 1
+    assert paths == ["list", "manifest"] + (["confirm"] if read_after else [])
+    from tests.test_mcp_write_transaction_contract import _gateway
+    reopened = _gateway(group["project"].parent)
+    snapshot = reopened.runtime_sessions.native_conversation("native-session", binding=_binding(group["project"]))
+    saved = json.loads(next(m["content"] for m in snapshot["messages"] if m.get("tool_call_id") == "group"))
+    for receipt in (batch_result(model), saved):
+        assert receipt["batch"]["committedStepIds"] == ["x", "y"]
+        assert receipt["batch"].get("incompleteStepIds") == ["page"], receipt["batch"]
+        assert receipt["observations"][0]["stepId"] == "page"
+        page, = receipt["observations"][0]["sourceCompleteness"]
+        assert page["facts"]["nextOffset"] == 1 and page["facts"]["hasMore"] is True
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_child_report_cannot_turn_an_unconfirmed_guess_into_a_write_proposal(group, monkeypatch, confirmed):
+    from backend.agent.child_results import query_receipt
+
+    def use_finding(steps):
+        steps[0].update(tool="vrcforge_read_subagent", arguments={"taskId": "child"})
+        steps[1]["arguments"]["steps"][0]["args"]["path"]["pointer"] = "/summary" if confirmed else "/task/summary"
+
+    gateway, model = setup_group(group, monkeypatch, "approval", propose=use_finding)
+    finding = query_receipt({"ok": True, "taskId": "child", "status": "completed", "summary": "Assets/x.mat",
+                             "plannerEvidence": {"evidenceCoverage": {"sourceIncomplete": not confirmed}}})
+    gateway.register_tool("vrcforge_read_subagent", "Read the assigned report.", "read/debug",
+                          lambda _: finding, write=False)
+    request = run(gateway, group["project"], message="Propose creating both materials.", maxAgenticTurns=2)
+    assert bool(request.get("approval_id")) is confirmed
+    if confirmed:
+        assert len(group["preview"]) == 1
+        group["owner"].reject(request["approval_id"])
+    else:
+        assert not group["preview"] and not gateway._approvals
+        assert batch_result(model)["batch"]["notExecuted"] == ["x", "y"]
+    assert not group["checkpoint"] and not group["apply"]
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_step_progress_is_bound_to_a_real_write_after_independent_preview(group, monkeypatch, approve):
+    from dataclasses import replace
+    from tests.test_native_operation_projection import DELTA, create_todo
+
+    def add_preview(steps):
+        steps.insert(0, {"id": "look", "tool": "unity_execute_transaction",
+                         "arguments": {"mode": "preview", "projectPath": str(group["project"]),
+                                       "steps": [{"id": "p", "op": "create", "args": {"name": "New"}}]}})
+    gateway, _ = setup_group(group, monkeypatch, "approval", propose=add_preview,
+                             progressDelta={**DELTA, "stepId": "y"})
+    gateway._tools[PREVIEW] = replace(gateway._tools[PREVIEW], handler=lambda _: {"ok": True, "diff": [1]})
+    status = create_todo(gateway, group["project"])
+    request = run(gateway, group["project"], message="Preview a separate change, then create the materials.")
+    approval_id = request["approval_id"]
+    assert not group["apply"] and status() == "pending"
+    if approve:
+        pending = gateway._approvals[approval_id]
+        group["owner"].approve(approval_id)
+        applied = group["owner"].apply_approved({"approval_id": approval_id})
+        gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+        assert len(group["apply"]) == 1 and status() == "completed"
+    else:
+        group["owner"].reject(approval_id)
+        assert not group["apply"] and status() == "pending"
