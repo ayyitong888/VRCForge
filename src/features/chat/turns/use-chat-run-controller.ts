@@ -89,7 +89,7 @@ type DispatchedTurn = {
   turnId?: string;
   confirmProviderConnection?: () => void;
   followup?: FollowupAdmission;
-  stopAcknowledgement?: { unityWriteMayHaveExecuted: boolean };
+  stopAcknowledgement?: { turnId?: string; unityWriteMayHaveExecuted: boolean };
   waitingForStep?: boolean;
 };
 
@@ -1893,7 +1893,10 @@ export function useChatRunController({
           if (!result.ok) {
             rejectStop();
           } else if (result.dispatchStopped && lane.dispatched === owner) {
-            owner.stopAcknowledgement = { unityWriteMayHaveExecuted: result.unityWriteMayHaveExecuted === true };
+            owner.stopAcknowledgement = {
+              turnId: owner.turnId || result.turnId || result.event?.turnId,
+              unityWriteMayHaveExecuted: result.unityWriteMayHaveExecuted === true,
+            };
             if (result.waitingForStep) {
               owner.waitingForStep = true;
               foregroundChanged();
