@@ -671,6 +671,8 @@ class RuntimePlannerService:
                                         if tool.name in (native_turn.admitted_tool_names or set())]
                         if native_turn.has_queued_calls:
                             native_turn.classify_queued_calls(native_tools)
+                        if calls and (skill_policy := observe.get("skillPolicy")):
+                            current_catalog = tool_selection.ToolRecoveryScope(current_catalog, skill_policy)
                         payload, rejection = planner_responses.native_action_payload(
                             receipt, native_tools, catalog=current_catalog, turn=native_turn, project_root=project_path,
                         )
@@ -1086,7 +1088,8 @@ class RuntimePlannerService:
                 )
                 return planner_failures.planner_argument_error_plan(
                     base=base, action_kind="control", tool_name="shell", arguments=shell_params,
-                    validation=tool_selection.shell_poll_correction(poll_args, visible_tools, catalog.visible_tools, native=False),
+                    validation=tool_selection.shell_poll_correction(
+                        poll_args, visible_tools, catalog.visible_tools, native=False, skill_policy=observe.get("skillPolicy")),
                     phase=phase,
                 )
             elif action == "shell" and action in control_actions and shell_command:

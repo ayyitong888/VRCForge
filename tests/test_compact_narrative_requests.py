@@ -39,7 +39,10 @@ def resume(planner, turn, model):
         planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"]
     plan(planner, turn)
-    request = model.requests[-1]
+    return provider_payload(model.requests[-1])
+
+
+def provider_payload(request):
     return build_openai_compatible_request_payload(
         _native_chat_settings(), request["instructions"],
         native_messages=[{"role": "system", "content": request["instructions"]}, *request["messages"]],
@@ -75,12 +78,68 @@ def test_latest_feedback_is_bound_to_the_result_it_addresses_in_both_requests(co
         (f"feedback-{index}", *pairs[index]) for index in reversed(range(len(pairs)))]
     latest = runtime_contexts(wire, "recentUserExchange")[-1]
     assert latest["assistant"] == pairs[-1][0] and latest["messageId"] == f"feedback-{len(pairs)-1}"
-    user_quotes = [row["content"].split("\n", 1)[1] for row in wire["messages"]
-                   if row["role"] == "user" and row["content"].startswith("[User message ")]
-    assert user_quotes == ["Check the preview.", *(text for _, text in pairs)]
-    assert "oldest to newest" in wire["messages"][0]["content"]
-    if not confirmed:
-        assert "search technical documentation and community discussions" in wire["messages"][0]["content"]
+    user_quotes = [row["content"] for row in wire["messages"] if row["role"] == "user"]
+    assert user_quotes == ["[User message ui-current]\nCheck the preview.", *(
+        f"[User message feedback-{index}]\n{text}" for index, (_, text) in enumerate(pairs)
+    )]
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_research_after_compaction_uses_current_scope_even_when_feedback_survives(restricted):
+    from backend.agent.tool_actions import record_planner_argument_failure
+    from backend.host.composition import create_runtime_planner_catalog
+    from tests.test_native_runtime_gateway import NativeModel, call
+
+    replay = NarrativeReplay(["Review the user's observation."])
+    state, planner, model, turn = fixture(replay, prior=False, current="Check the preview.", limit=64_000,
+                                          catalog=create_runtime_planner_catalog())
+    feedback = "The edge is missing. If the cause is unclear, check the documentation and community reports."
+    receipt(state, "preview", "ask_user", {"runtimeTool": "vrcforge_ask_user"}, assistant_text="Here is the preview.")
+    state.append_native_user("s", binding="b", input_id="feedback", message=feedback)
+    deny_search = {"skillPolicy": {"disallowedTools": ["vrcforge_web_search"]}}
+    before, after = ({}, deny_search) if restricted else (deny_search, {})
+    with planner.turn_scope.bind({}):
+        original = _request(planner, turn.snapshot(), observe=before)
+        planner.native_compaction.compact(original, turn, force=True)
+    assert turn.compaction["applied"] and original["_requestMetadata"]["webSearchAllowed"] is restricted
+    assert section(replay.requests[0], "TASK_INPUTS")[0] == feedback
+
+    query = {"query": "inspect clipped edges"}
+    provider = NativeModel([call("lookup", "web_search", query), {"role": "assistant", "content": "No search."}])
+    model.plan_native = provider.plan_native
+    params = {"_internalToolBlocks": ["core"]}
+    with planner.turn_scope.bind({}):
+        decision = planner.plan_agent_turn("Continue checking", params, after, native_turn=turn)
+    [request] = provider.requests
+    wire = provider_payload(request)
+    assert runtime_contexts(wire, "recentUserExchange")[-1] == {
+        "messageId": "feedback", "assistant": "Here is the preview.", "user": feedback,
+    }
+    guidance = runtime_contexts(wire, "webResearch")[-1]
+    load, _ = json.JSONDecoder().raw_decode(guidance[guidance.index("{"):])
+    assert "web_fetch" in load["tools"]
+    assert ("web_search" in load["tools"]) is not restricted
+    assert request["_requestMetadata"]["webSearchAllowed"] is not restricted
+    if not restricted:
+        assert decision["skillNeeded"] and decision["skillTool"] == "vrcforge_web_search"
+        assert decision["skillParams"] == query
+        return
+
+    assert not decision["skillNeeded"]
+    failure = decision["argumentValidation"]
+    assert failure["issues"][0]["code"] == "tool_not_visible"
+    record_planner_argument_failure(
+        plan=decision, validation=failure, action_kind=failure["actionKind"], tool_name=failure["tool"],
+        action_id=failure["actionId"], native_turn=turn, loop_state=turn._loop_state, steps=[], audit=[],
+        session_id="s", turn_id="current", client_turn_id="ui-current", detect_tool_loop=lambda *a, **kw: None,
+    )
+    turn.settle()
+    with planner.turn_scope.bind({}):
+        planner.plan_agent_turn("Continue checking", params, after, native_turn=turn)
+    [answer] = [row for row in provider_payload(provider.requests[-1])["messages"] if row.get("tool_call_id") == "lookup"]
+    [error] = json.loads(answer["content"])["observations"]
+    assert error["toolRoutingStarted"] is False
+    assert "load_internal_tool_block" not in error["admissionError"]
 
 
 def test_receipt_order_and_reconciled_working_notes_reach_the_next_provider():

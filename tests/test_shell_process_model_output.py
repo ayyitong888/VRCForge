@@ -1,5 +1,4 @@
 from backend.agent import retry as agent_retry
-from backend.agent import responses as planner_responses
 from backend.context import assembly as context_assembly
 from backend.context import observations
 import json
@@ -184,30 +183,35 @@ def test_harness_finishes_yielded_foreground_shell_after_independent_work(
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["legacy", "native"])
-def test_poll_correction_requests_existing_tool_block_before_invocation(native):
-    from tests.test_native_runtime_gateway import call
-    from tests.test_runtime_planner_service import FakeModel, PlannerModelResult
+@pytest.mark.parametrize("restricted", [False, True])
+def test_poll_correction_requests_existing_tool_block_before_invocation(native, restricted):
+    from tests.test_native_context_compaction import fixture
+    from tests.test_native_runtime_gateway import NativeModel, call
+    from tests.test_runtime_planner_service import FakeCatalog, FakeModel, PlannerModelResult
 
     loader = PlannerTool("load_internal_tool_block", "", "read", runtime_name="vrcforge_load_internal_tool_block", effect="session")
     process = PlannerTool("shell_process", "", "write", runtime_name="vrcforge_shell_process", write=True,
                           block="project_environment/shell")
-    catalog = PlannerCatalogSnapshot(visible_tools=(loader, process))
+    catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(loader, process)))
     payload = {"action": "shell", "shell_params": {"action": "poll", "sessionId": "shell-owned"}}
-    planner = RuntimePlannerService(
-        catalog=SimpleNamespace(read=lambda *args, **kwargs: catalog),
-        desktop=None, model=FakeModel(PlannerModelResult(json.dumps(payload))),
-    )
+    observe = {"skillPolicy": {"disallowedTools": [process.runtime_name]}} if restricted else {}
     if native:
-        control = PlannerTool("vrcforge_runtime_action", "", "control", effect="session")
-        receipt = call("wrong-poll", control.name, payload)
-        admission, rejected = planner_responses.native_action_payload(receipt, [control, loader], catalog=catalog)
-        assert admission is None
-        guidance = rejected["summary"]
+        state, planner, model, turn = fixture(prior=False, limit=64_000, catalog=catalog)
+        state.unload_internal_tool_block("s", process.block)
+        model.plan_native = NativeModel([call("wrong-poll", "vrcforge_runtime_action", payload)]).plan_native
+        with planner.turn_scope.bind({}):
+            plan = planner.plan_agent_turn("Check status.", {"_internalToolBlocks": ["core"]}, observe,
+                                           exposure_layer="execution", native_turn=turn)
     else:
-        plan = planner._llm_plan_agent_turn("Check status.", {}, [], exposure_layer="execution",
+        planner = RuntimePlannerService(catalog=catalog, desktop=None, model=FakeModel(PlannerModelResult(json.dumps(payload))))
+        plan = planner._llm_plan_agent_turn("Check status.", observe, [], exposure_layer="execution",
                                             internal_tool_blocks={"core"})
-        assert plan["continueLoop"] and not plan["shellNeeded"] and not plan["writeNeeded"]
-        guidance = plan["argumentValidation"]["summary"]
+    assert plan["continueLoop"] and not plan["shellNeeded"] and not plan["writeNeeded"] and not plan["skillNeeded"]
+    assert plan["argumentValidation"]["issues"][0]["code"] == "shell_poll_requires_process_tool"
+    guidance = plan["argumentValidation"]["summary"]
+    if restricted:
+        assert loader.name not in guidance and process.name not in guidance
+        return
     recipe = json.loads(guidance.split("Next call: ", 1)[1])
     load_args = {"block": "project_environment/shell", "tools": ["shell_process"]}
     if native:
