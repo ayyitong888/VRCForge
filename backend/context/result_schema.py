@@ -1,4 +1,5 @@
 """Bounded result pages, historical receipts and opt-in observation images."""
+from backend.common.media import CAPTURE_ID
 from backend.sessions.history_format import RECEIPT_ID_PATTERN
 
 DEFAULT_RESULT_SOURCE = "result"
@@ -15,8 +16,8 @@ INPUT_SCHEMA = {
                    "description": "With executionId set to the batch call ID, read one child or its atomic write group."},
         "receiptId": {"type": "string", "pattern": RECEIPT_ID_PATTERN,
                       "description": "Read a tool receipt by a recoverReceipts value, a receipt evidence ID or a history match's receiptId. Use textOffset to continue."},
-        "captureId": {"type": "string", "pattern": "^[0-9a-f]{32}:(0|[1-9][0-9]?)$",
-                      "description": "With receiptId and source=observation, request one exact archived jobId:fileIndex image from the observation index."},
+        "captureId": {"type": "string", "pattern": r"^(?:[0-9a-f]{32}:(0|[1-9][0-9]?)|" + CAPTURE_ID.pattern + ")$",
+                      "description": "With receiptId and source=observation, copy one captureId from the original preview or observation index."},
         "historyQuery": {"type": "string", "minLength": 1, "maxLength": 128,
                          "description": "Find literal keyword substrings in this conversation's archives and retained tool receipts. All whitespace-separated keywords must match the same record in any order. Review the excerpts, then open a receiptId for full text only if needed. Follow the page-level nextRequest for more matches."},
         "archiveId": {"type": "string", "pattern": "^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$",
@@ -35,7 +36,7 @@ INPUT_SCHEMA = {
         "matchNameOrPath": {"type": "string", "minLength": 1, "maxLength": 1024,
                             "description": "Find an exact known name or path among direct members of the selected retained array or object. Matches public name/path fields, object keys or string entries. Returns original JSON pointers and pages only the matches. Omit to browse all members. Does not search outside the retained collection."},
         "source": {"type": "string", "enum": ["result", "owner_model", "observation"], "default": DEFAULT_RESULT_SOURCE,
-                   "description": "With a get_runtime_observation receiptId, use observation for recorded views, delivery and linked assessments. Omit source to page the original text. Use owner_model only with the owner-validated model payload attached to this exact result reference."},
+                   "description": "Use observation for recorded views, linked assessments and previews published with the original receipt. Omit source to page the original text. Use owner_model only with the owner-validated model payload attached to this exact result reference."},
     },
 }
 INPUT_SCHEMA["oneOf"] = [

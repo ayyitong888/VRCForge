@@ -122,3 +122,49 @@ def test_observation_lookup_rejects_same_receipt_in_another_session_or_project(t
                                      "steps": [read]})
     with pytest.raises(ValueError, match="No original observation"):
         retained_observation(gateway.runtime_runs, "native-session", str(tmp_path), [], "action_original", None)
+
+
+def test_review_reopens_the_original_local_preview_without_rereading_the_file(tmp_path):
+    from PIL import Image
+    from backend.agent.visual_review import frame_requests
+    from backend.tools.general import general_read_local_image_tool
+    from scene_capture_preview import publish_local_image_preview
+
+    gateway, model, _ = setup_gateway(tmp_path, [])
+    project, session = str(tmp_path), "native-session"
+    path = tmp_path / "comparison.png"
+    Image.new("RGB", (48, 32), "red").save(path)
+    with gateway.resources.resource_context("runtime:native-session"), gateway.resources.registry.project_context(tmp_path):
+        result = general_read_local_image_tool({
+            "path": str(path), "_generalAllowedRoots": [project],
+            "_localImagePreviewContext": {"sessionId": session, "projectRoot": project},
+        }, publish_preview=lambda content, root, owner: publish_local_image_preview(
+            gateway.resources.registry, content, project_path=root, session_id=owner, context_id=f"runtime:{owner}"))
+    original, = [item for item in result["content"] if item["type"] == "image"]
+    original_png = original["data"]
+    original["data"] = "[OPAQUE_DATA_OMITTED]"
+    Image.new("RGB", (48, 32), "blue").save(path)
+    source = {"actionId": "action_picture", "tool": "vrcforge_read_local_image", "status": "executed",
+              "result": result, "harnessObservedAt": "2026-01-02T03:04:05Z"}
+    gateway.runtime_runs.append({"event": "runtime_turn_completed", "sessionId": session, "projectRoot": project,
+                                 "clientTurnId": "shown", "turnId": "old", "steps": [source]})
+    preview = result["preview"]
+    question = {"sessionId": session, "projectRoot": project, "reviewedVisualReceiptIds": [source["actionId"]],
+                "reviewedCaptures": [{"resourceUri": preview["resourceUri"], "clientTurnId": "shown"}]}
+    [read] = frame_requests(gateway.runtime_runs, question)
+    request = read["nextRequest"]
+    assert read["imageIndex"] == 1 and request["arguments"]["captureId"] == preview["captureId"]
+    model.replies = iter([call("view", request["tool"], request["arguments"]), finish])
+    gateway.turns.runtime_planner._tool_image_reader = partial(read_native_tool_image_resource, gateway.resources)
+    turn = run(gateway, tmp_path)
+    [step] = [step for step in turn["steps"] if step["tool"] == READER]
+    view = step["result"]
+    assert view["freshness"] == "historical" and view["receiptObservedAt"] == source["harnessObservedAt"]
+    assert "verified" not in view and "jobId" not in view and str(path) not in str(view)
+    [media] = [m for m in model.requests[-1]["messages"] if m.get("runtimeTurnMedia")]
+    [image] = media["runtimeTurnMedia"]
+    assert image["image_url"]["url"] == "data:image/png;base64," + original_png
+    with pytest.raises(ValueError, match="does not belong"):
+        runtime_review.observation_index([source], source["actionId"], "f" * 32 + ":0")
+    [other] = frame_requests(gateway.runtime_runs, {**question, "reviewedVisualReceiptIds": ["different"]})
+    assert "nextRequest" not in other

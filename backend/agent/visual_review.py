@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from agent_command_safety import normalize_filesystem_path
 from agent_general_no_progress import reviewed_visual_observations, visual_review_observations
-from backend.agent.runtime_review import START, diagnostic, observation_evidence, observation_index, record_seen
+from backend.agent.runtime_review import (
+    START, diagnostic, observation_evidence, observation_index, original_observation, record_seen,
+)
 from backend.tasks.todo_gates import CAPTURE_TOOLS
 from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from chat_resource_image import public_capture_previews
@@ -66,8 +68,6 @@ def _changed(step):
 
 def frame_requests(ledger, question):
     """Map displayed positions to retained observations without reading image bytes."""
-    from backend.agent.runtime_review import READ
-
     session = question["sessionId"]
     frames = question.get("reviewedCaptures", ())
     refs = set(question.get("reviewedVisualReceiptIds") or question.get("reviewedActionIds") or ())
@@ -75,7 +75,7 @@ def frame_requests(ledger, question):
     by_uri = {}
     for turn in filter(None, turns):
         for step in _history(ledger, session, question["projectRoot"], "", None, client_turn_id=turn):
-            if step.get("tool") != READ or step.get("historical"):
+            if not original_observation(step):
                 continue
             receipt = step.get("receiptId") or step.get("actionId")
             if receipt not in refs and step.get("actionId") not in refs:
@@ -89,7 +89,7 @@ def frame_requests(ledger, question):
     for index, frame in enumerate(frames, 1):
         matches = by_uri.get((frame.get("clientTurnId"), frame.get("resourceUri")))
         if frame.get("sessionId", session) != session or not matches or len(matches) != 1:
-            reads.append({"imageIndex": index, "reason": "No unique original runtime observation in this session."})
+            reads.append({"imageIndex": index, "reason": "No unique original capture in this session."})
             continue
         capture, receipts = next(iter(matches.items()))
         reads.append({"imageIndex": index, **({"matchingReceiptIds": list(receipts)} if len(receipts) > 1 else {}),

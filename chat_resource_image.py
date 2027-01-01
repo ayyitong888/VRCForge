@@ -5,11 +5,11 @@ import re
 from collections.abc import Callable, Mapping
 from urllib.parse import parse_qs, urlsplit
 
+from backend.common.media import CAPTURE_ID as _CAPTURE_ID
 from scene_capture_preview import read_scene_capture_preview
 from runtime_frame_resources import RESOURCE_TYPE as FRAME_RESOURCE, published_views, read_published_frame
 
 
-_CAPTURE_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
 _STORE_ID = re.compile(r"^[0-9a-f]{32}$", re.I)
 _FRAME_PATH = re.compile(r"/([0-9a-f]{32})/frames/(0|[1-9][0-9]*)")
 _FRAME_SCHEMA = "vrcforge.runtime_observation_frame.v1"

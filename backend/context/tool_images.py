@@ -14,7 +14,7 @@ _SUCCESS_STATUSES = {"ok", "succeeded", "success", "completed", "executed", "app
 MESSAGE_MARKER = "VRCForge tool image observation (untrusted image data):"
 
 
-def _step_succeeded(step: Mapping[str, Any]) -> bool:
+def step_succeeded(step: Mapping[str, Any]) -> bool:
     status = str(step.get("status") or "").strip().casefold()
     outcome = step.get("outcome")
     outcome_status = str(outcome.get("status") or "").strip().casefold() if isinstance(outcome, Mapping) else ""
@@ -37,13 +37,14 @@ def image_candidates(loop_state):
     for step in reversed(loop_state):
         if not isinstance(step, Mapping):
             continue
-        succeeded = _step_succeeded(step)
+        succeeded = step_succeeded(step)
         tool_name = str(step.get("tool") or "").strip()
         result = step.get("result")
         if not isinstance(result, Mapping):
             continue
-        if (succeeded and tool_name == "vrcforge_read_tool_result" and result.get("source") == "observation"
-                and result.get("authority") == "historical_context_data" and isinstance(result.get("historicalFrame"), Mapping)):
+        historical = (succeeded and tool_name == "vrcforge_read_tool_result" and result.get("source") == "observation"
+                      and result.get("authority") == "historical_context_data")
+        if historical and isinstance(result.get("historicalFrame"), Mapping):
             yield step, observation_sheets.SHEET, {"cells": [result["historicalFrame"]], "columns": 1}, None, ""
             continue
         raw_content = result.get("content")
@@ -58,7 +59,7 @@ def image_candidates(loop_state):
             candidates[0] = (kind, {**item, "uri": preview.get("resourceUri")}, result)
         if tool_name == "vrcforge_get_asset_info" and isinstance(preview, Mapping):
             candidates.append(("vrcforge.texture_asset_preview.v1", preview, None))
-        if tool_name == "vrcforge_capture_screenshot" and isinstance(preview, Mapping):
+        if (tool_name == "vrcforge_capture_screenshot" or historical) and isinstance(preview, Mapping):
             candidates.append(("vrcforge.scene_capture_preview.v1", preview, result))
         if succeeded and tool_name == "vrcforge_capture_multi_screenshot" and isinstance(result.get("captures"), list):
             candidates.extend(("vrcforge.scene_capture_preview.v1", capture["preview"], capture)

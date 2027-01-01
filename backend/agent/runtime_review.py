@@ -5,10 +5,11 @@ import json
 
 from backend.agent.visual_audit_review import temporary_hidden
 from backend.common.values import ensure_dict, ensure_list, summarize_text
-from backend.context.tool_images import MESSAGE_MARKER, MAX_SHEETS
+from backend.context.tool_images import MESSAGE_MARKER, MAX_SHEETS, step_succeeded
 from backend.context import observation_sheets
+from backend.tasks.todo_gates import CAPTURE_TOOLS
 from backend.tasks.todo_wardrobe_evidence import rows
-from chat_resource_image import avatar_view_previews
+from chat_resource_image import avatar_view_previews, public_capture_previews
 
 START = "vrcforge_start_runtime_observation"
 READ = "vrcforge_get_runtime_observation"
@@ -40,30 +41,66 @@ def _linked_review(steps, receipt):
     return None
 
 
+def original_observation(step):
+    """Only the original visual tool owns its captures, never a replay of its result."""
+    if step.get("historical"):
+        return False
+    tool = step.get("tool")
+    return tool == READ or ((tool in CAPTURE_TOOLS or tool == "vrcforge_read_local_image") and step_succeeded(step))
+
+
 def observation_index(steps, receipt_id, capture_id):
     """Only a retained successful read owns frames. Delivery is not a visual judgment."""
-    matches = [step for step in steps if step.get("tool") == READ and not step.get("historical")
-               and receipt_id in (step.get("actionId"), step.get("receiptId"))]
+    matches = [step for step in steps if receipt_id in (step.get("actionId"), step.get("receiptId"))
+               and original_observation(step)]
     if not matches:
         raise ValueError("No original observation read for this receipt in the current session and project.")
     step = matches[0]
     result = ensure_dict(step.get("result"))
+    if any(other.get("result") != result for other in matches[1:]):
+        raise ValueError("Ambiguous observation action. Use the exact original receipt ID.")
+    page = {"receiptObservedAt": step.get("harnessObservedAt") or step.get("observedAt"),
+            "freshness": "historical", "latestLinkedAssessment": _linked_review(steps, step),
+            "views": [], "imageRequested": bool(capture_id)}
+    if step.get("tool") == READ:
+        _runtime_views(page, steps, step, result, capture_id)
+    else:
+        # The published preview is the image that was shown. Its source file may have changed.
+        for row in public_capture_previews(result):
+            preview = row["preview"]
+            if preview["schema"] != "vrcforge.scene_capture_preview.v1":
+                continue
+            if capture_id and capture_id != preview["captureId"]:
+                continue
+            page["views"].append({"captureId": preview["captureId"], "angle": row["angle"]})
+            if capture_id:
+                page["preview"] = {**preview, **_preview_dimensions(result, preview["resourceUri"])}
+    if not page["views"]:
+        raise ValueError("This captureId does not belong to the selected observation.")
+    return page
+
+
+def _preview_dimensions(result, uri):
+    captures = result.get("captures")
+    for capture in captures if isinstance(captures, list) else [result]:
+        preview = ensure_dict(ensure_dict(capture).get("preview"))
+        if preview.get("resourceUri") == uri:
+            return {key: preview[key] for key in ("width", "height") if type(preview.get(key)) is int}
+    return {}
+
+
+def _runtime_views(page, steps, step, result, capture_id):
     if (result.get("schema") != "vrcforge.runtime_observation.v1" or result.get("ok") is not True
             or result.get("verified") is not True or result.get("status") != "completed"):
         raise ValueError("This receipt has no verified completed observation. Read its original text for details.")
-    if any(other.get("result") != result for other in matches[1:]):
-        raise ValueError("Ambiguous observation action. Use the exact original receipt ID.")
     seen = _delivered_capture_ids(steps, step)
     job = result["jobId"]
     start = next((s for s in steps if s.get("tool") == START
                   and ensure_dict(s.get("result")).get("jobId") == (result.get("observationRunId") or job)), {})
-    page = {"jobId": job, "avatarPath": result["avatarPath"],
-            "startObservedAt": start.get("harnessObservedAt") or start.get("observedAt"),
-            "receiptObservedAt": step.get("harnessObservedAt") or step.get("observedAt"),
-            "freshness": "historical", "sourceHasMore": result.get("hasMore"),
-            "sourceTruncated": result.get("truncated"), "sourceCoverageComplete": result.get("coverageComplete"),
-            "latestLinkedAssessment": _linked_review(steps, step),
-            "views": [], "imageRequested": bool(capture_id)}
+    page.update(jobId=job, avatarPath=result["avatarPath"],
+                startObservedAt=start.get("harnessObservedAt") or start.get("observedAt"),
+                sourceHasMore=result.get("hasMore"), sourceTruncated=result.get("truncated"),
+                sourceCoverageComplete=result.get("coverageComplete"))
     for group in observation_sheets.groups(result, MAX_SHEETS):
         if "error" in group:
             raise ValueError(group["error"])
@@ -75,9 +112,6 @@ def observation_index(steps, receipt_id, capture_id):
                 **{key: cell[key] for key in ("sampleIndex", "viewIndex", "viewRegion") if key in cell}})
             if capture_id:
                 page["historicalFrame"] = cell
-    if not page["views"]:
-        raise ValueError("This captureId does not belong to the selected observation.")
-    return page
 
 
 def _delivered_capture_ids(steps, step):
