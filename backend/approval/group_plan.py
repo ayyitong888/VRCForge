@@ -98,14 +98,15 @@ def check_live(ports, approval):
         raise _write_rejection(NAME, "The user input or project was replaced. Preview the remaining work again.", 409)
     if approval.get("permissionMode") and approval["permissionMode"] != config.execution_mode:
         raise _write_rejection(NAME, "The permission mode changed. Reassess the pending group.", 409)
-    if (ports.runtime_cancel_requested and ports.runtime_cancel_requested(
+    external = approval.get("approvalChannel") == "external_mcp"
+    if (not external and ports.runtime_cancel_requested and ports.runtime_cancel_requested(
             session_id=task["sessionId"], turn_id=task.get("turnId") or "",
             client_turn_id=task.get("clientTurnId") or "")):
         raise _write_rejection(NAME, "The group was stopped. Its pending steps are invalid.", 409)
     if task.get("clientTurnId") and ports.runtime_steer_pending(
             session_id=task["sessionId"], client_turn_id=task["clientTurnId"]):
         raise _write_rejection(NAME, "New user input invalidated the pending group. Reassess it.", 409)
-    steps = authorize_steps(ports, approval["arguments"], config, context=task)
+    steps = authorize_steps(ports, approval["arguments"], config, context=task, external=external)
     check_current_group(approval, steps)
     return steps
 

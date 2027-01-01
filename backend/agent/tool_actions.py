@@ -32,6 +32,14 @@ from backend.workspace.projects import extract_project_root
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 
+JOB_POLL_WINDOW_SECONDS = 180.0
+
+
+def observe_write_job(handler, initial, read, wait, *, timeout=JOB_POLL_WINDOW_SECONDS):
+    """Read the registered job outside its write lane in either client."""
+    return handler.await_observation(initial, read, wait, timeout=timeout, poll=agent_tool_wait.await_tool_observation)
+
+
 GENERAL_READ_TOOLS = frozenset(
     {
         "vrcforge_list_directory",

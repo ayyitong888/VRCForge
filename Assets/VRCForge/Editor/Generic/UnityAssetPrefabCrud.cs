@@ -1059,6 +1059,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_instantiate_prefab",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Instantiate a prefab asset into the active scene, optionally under a parent, keeping the prefab link (Undo-registered). Supports preview mode."
     )]

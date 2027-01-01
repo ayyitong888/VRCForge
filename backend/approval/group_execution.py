@@ -47,7 +47,9 @@ def _verified(member, handler, result, execution, receipt):
 def _call(ports, approval, recovery, operation, member, handler, call, receipt, validate, create):
     args = member["arguments"]
     task = approval["taskContext"]
-    context = transaction_dispatch.approved_context(handler.name, approval["id"], recovery["checkpoint"], True, args, task)
+    context = (transaction_dispatch.external_context(handler.name, approval["id"], args)
+               if approval.get("approvalChannel") == "external_mcp" else
+               transaction_dispatch.approved_context(handler.name, approval["id"], recovery["checkpoint"], True, args, task))
     context.update(transaction_recovery.core_binding(NAME, context["projectRoot"]))
     if (context.get("instanceId") != operation["coreInstanceId"] or context.get("projectId") != operation["projectId"]):
         raise ValueError("The approved Unity instance or project changed.")

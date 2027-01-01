@@ -44,7 +44,7 @@ def single_dispatcher(tools, child_read_only, checkpoint_choice_schema):
                 **({} if child_read_only else {"checkpoint_choice": checkpoint_choice_schema})}})
 
 
-def batch_dispatcher(single, tools):
+def batch_dispatcher(single, tools, *, preview_refs=True):
     fields = single.input_schema["properties"]
     transaction = tool_contracts.resolve_catalog_tool(tools, TRANSACTION)
     availability = ""
@@ -64,17 +64,22 @@ def batch_dispatcher(single, tools):
                            "tool": fields["tool"], "arguments": fields["arguments"]},
             "oneOf": [{"required": ["tool", "arguments"], "not": {"required": ["planRef"]}},
                       {"required": ["planRef"], "not": {"anyOf": [{"required": ["tool"]}, {"required": ["arguments"]}]}}]}
+    preview_hint = " or {id,planRef} from a verified preview without overrides" if preview_refs else ""
+    if not preview_refs:
+        del step["properties"]["planRef"]
+        del step["oneOf"]
+        step["required"] = ["tool", "arguments"]
     return tool_contracts.PlannerTool(
         "call_batch",
         "When to use: two or more decided operations. Independent read-only operations may overlap. "
-        "Use visible names and flat steps {id,tool,arguments} or {id,planRef} from a verified preview without overrides. "
+        "Use visible names and flat steps {id,tool,arguments}" + preview_hint + ". "
         "Reads (including advertised mode=preview) may follow or separate writes. Only listed writers qualify for batch use. "
         f"{availability}Adjacent group-capable writes share a checkpoint by default. "
         "Use different atomicityGroup values for separate commits. Each named group must be contiguous and share recovery. "
         'Use {"$from":"earlier-id","pointer":"/field"} for a verified public value, never for a new decision. '
         "A following read can use a published /nextOffset or /nextTextOffset even on a partial page. "
         "When NOT to use: one action, a new decision, unsafely reversible high-level composite writes or nested dispatch. "
-        "Negative example: never put session controls or unlisted writers in steps. Use separate top-level call_tool calls.",
+        "Negative example: never put session controls or unlisted writers in steps. Use separate top-level calls.",
         "runtime/dispatch", effect=ToolEffect.SESSION,
         input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
                       "properties": {"steps": {"type": "array", "minItems": 1, "items": step},
@@ -375,7 +380,7 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
     if delta and not any(t.runtime_name == "vrcforge_progress_update" for t in tools):
         return reject("progressDelta", "Progress changes are unavailable in the current scope.")
     advertised = tool
-    if tool.mode_targets:
+    if tool.mode_targets or tool.preview_parameter:
         tool, arguments = operation_target(tool, arguments)
         if tool is None:
             return reject("mode", "Choose an advertised operation mode.", schema=advertised.input_schema)

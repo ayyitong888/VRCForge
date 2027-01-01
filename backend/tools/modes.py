@@ -52,6 +52,8 @@ def model_operations(tools):
 
 
 def operation_target(tool: PlannerTool, arguments):
+    if tool.preview_parameter and arguments.get(tool.preview_parameter) is True:
+        return replace(tool, write=False, effect="read", batch_independent=False), arguments
     if not tool.mode_targets:
         return tool, arguments
     values = dict(arguments)

@@ -88,6 +88,16 @@ def test_standard_stdio_preflight_catalogue_and_approval_use_stateless_http(tmp_
         result = call("vrcforge_invoke_loaded_read_tool", activationHandle=read["activationHandle"],
                       toolName=read_name, arguments={})
         assert len(reads) == 1 and result["canonicalToolName"] == "vrcforge.test.roundtrip.read"
+        assert "vrcforge_call_batch" in {tool["name"] for tool in tools}
+        project = tmp_path / "Project"
+        (project / "Assets").mkdir(parents=True)
+        receipt = call("vrcforge_call_batch", projectPath=str(project), steps=[
+            {"tool": read_name, "arguments": {}}, {"tool": read_name, "arguments": {}},
+        ])
+        assert receipt["status"] == "done", receipt
+        assert [row["stepId"] for row in receipt["observations"]] == ["1", "2"]
+        again = call("vrcforge_call_batch", batchId=receipt["batchId"])
+        assert again["batch"] == receipt["batch"] and len(reads) == 3
         activation = call("vrcforge_load_tool_block", block=leaf, toolNames=[name])
 
         def write(**arguments):

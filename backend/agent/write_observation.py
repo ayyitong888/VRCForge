@@ -6,7 +6,7 @@ from backend.desktop.shell import runtime_shell_owner
 
 
 def collect_write_results(handler, initial, action_id, *, resolve, wait, timeout, skills, agent_name,
-                          progress, task_loop, steps, loop_state, pages, planner, native_binding, record_timeout, poll):
+                          progress, task_loop, steps, loop_state, pages, planner, native_binding, record_timeout, observe):
     """A wait is never a dispatch or retry of the writer."""
     if not handler or not handler.await_observation or not initial:
         return 0
@@ -23,7 +23,7 @@ def collect_write_results(handler, initial, action_id, *, resolve, wait, timeout
         return skills.execute(tool, arguments, agent_name, owner_id=owner)
 
     count = 0
-    for route, payload, status in handler.await_observation(initial, read, wait, timeout=timeout, poll=poll):
+    for route, payload, status in observe(handler, initial, read, wait, timeout=timeout):
         tool, args = route["tool"], route["arguments"]
         result = {**ensure_dict(payload.get("result")), "waitStatus": status}
         action = task_loop.record_action(kind="skill", tool=tool, arguments=args, raw_result=payload,

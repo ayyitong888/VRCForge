@@ -453,7 +453,7 @@ def register_writes(
     register_write_handler(
         "vrcforge_set_play_mode",
         "When to use: request one explicit Unity Play Mode state. Set isPlaying=false to exit Play Mode and "
-        "return to Edit Mode. For planned cleanup pass playModeTransitionId from the Gesture Manager entry result via $from to preserve pre-existing Play or Pause. "
+        "return to Edit Mode. For cleanup pass the exact playModeTransitionId string returned by the Gesture Manager entry to preserve pre-existing Play or Pause. "
         "退出 Play Mode（包括 Gesture Manager 启动的会话）时，设置 isPlaying=false。 "
         "The result includes Editor state readback. Generic Play does not bind Gesture Manager to an avatar. The dedicated Gesture Manager Play Mode entry binds the exact avatarPath. Project Play callbacks may save or generate assets; "
         "the inverse transition does not undo those writes. When NOT to use: do not treat transition_scheduled as final "

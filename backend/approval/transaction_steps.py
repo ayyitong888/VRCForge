@@ -84,7 +84,7 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
     context = context or {}
     allowed = ports.transaction_step_allowed
     original = context.get("_batchWrites")
-    composed = not external and supervised_group(original)
+    composed = supervised_group(original)
     field = "members" if composed else "steps"
     if "_batchWrites" in context:
         try:
@@ -98,7 +98,7 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
         if not config.auto_checkpoints_enabled:
             raise _write_rejection(NAME, "A batch transaction requires a checkpoint. No write was started.", 409)
         if (tool_block_reason(context.get("skillPolicy"), NAME, is_write=True)
-                or (allowed and not allowed(NAME, context.get("sessionId")))):
+                or (not external and allowed and not allowed(NAME, context.get("sessionId")))):
             raise _write_rejection(NAME, "Transaction writer outside active tool scope.", 403)
     steps = []
     rows = arguments.get(field)
@@ -123,7 +123,7 @@ def authorize_steps(ports, arguments, config, *, external=False, context=None):
             if stored:
                 member = stored[index]
                 args = member["arguments"]
-                steps.append((handler, args, _write_policy(handler, args, member["preview"])))
+                steps.append((handler, args, _write_policy(handler, args, member["preview"], external=external)))
             else:
                 steps.append((handler, args, None))  # Resolve risk from the handler's actual preview.
         else:
@@ -154,7 +154,7 @@ def check_current_group(approval, steps):
 
 
 def bind_group(context, source, arguments, preview, steps):
-    """Only called for an internal dispatch. Bind to the complete authoritative preview."""
+    """Bind the server-compiled group to its complete authoritative preview."""
     if not context:
         raise _write_rejection(NAME, "Missing task ownership for the write group.", 409)
     scope = preview["scope"] if isinstance(preview["scope"], dict) else {}

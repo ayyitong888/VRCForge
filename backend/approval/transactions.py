@@ -1139,6 +1139,9 @@ class AgentApprovalTransactionService:
         finally:
             self._external_call_stop.reset(token)
 
+    def external_call_stop(self):
+        return self._external_call_stop.get()
+
     def stop_queued_external_call(self, stop: threading.Event) -> None:
         stop.set()
 
@@ -6185,6 +6188,7 @@ class AgentApprovalTransactionService:
         params: Mapping[str, Any] | None,
         *,
         external_session_id: str = "",
+        batch_group=None,
     ) -> dict[str, Any]:
         """Prepare one real MCP write under the user's selected permission policy."""
 
@@ -6225,7 +6229,7 @@ class AgentApprovalTransactionService:
         arguments.pop(OWNED_ROLLBACK_ARGUMENT, None)
         arguments.pop("_restorePrepareForRecovery", None)
         caller_requested_preview = arguments.get("preview") is True
-        preview_candidate = write_handler.request_preparer is not None and (
+        preview_candidate = (write_handler.request_preparer is not None or write_handler.batch_member is not None) and (
             caller_requested_preview or arguments.get("dry_run") is True or arguments.get("dryRun") is True)
         user_constraints = self._ports.read_user_constraints()
         arguments = self._inject_user_constraints_for_apply(arguments, user_constraints)
@@ -6238,14 +6242,27 @@ class AgentApprovalTransactionService:
                 defer_transaction_check=preview_candidate,
             )
         steps = None
-        if normalized_target == "vrcforge_execute_transaction":
-            steps = self._authorize_steps(arguments, config, external=True)
+        task = {}
+        if normalized_target == groups.NAME:
+            arguments.pop("_authoring", None)
+            if batch_group:
+                task = {"sessionId": external_session_id, "projectRoot": arguments["projectPath"],
+                        "_batchWrites": batch_group}
+            steps = self._authorize_steps(arguments, config, external=True, context=task)
         preview: Any = None
-        if write_handler.request_preparer is not None:
+        composed = supervised_group(batch_group)
+        if composed:
+            arguments, preview, steps = group_plan.prepare(arguments, steps, task, build_approved_unity_execution_plan)
+        elif write_handler.request_preparer is not None:
             arguments, preview = _prepare_write_arguments(write_handler, arguments, None, external=True)
+        elif caller_requested_preview and write_handler.batch_member:
+            with _write_preparation(normalized_target, "batch_member", "Could not preview the scene edit", 409, external=True):
+                preview = write_handler.batch_member(write_handler, arguments, _prepare_write_arguments, [])["preview"]
+        if task:
+            bind_group(task, task, arguments, preview, steps)
 
         authoritative_preview_only = isinstance(preview, PreparedWritePreview) or bool(
-            caller_requested_preview and write_handler.request_preparer is not None and preview is not None
+            caller_requested_preview and preview is not None
         )
         from renderer_material_slot_assignment import observed_no_change
 
@@ -6285,11 +6302,11 @@ class AgentApprovalTransactionService:
         approved_execution_plan: dict[str, Any] | None = None
         if (
             write_handler.requires_approved_execution_context
-            and not observation_only
+            and not observation_only and not composed
         ):
             with _write_preparation(normalized_target, "approved_execution_plan_builder", "Could not prepare the Core execution plan", 409, external=True):
                 approved_execution_plan = build_approved_unity_execution_plan(
-                    self._external_mcp_planned_calls(write_handler, arguments)
+                    transaction_dispatch.external_planned_calls(write_handler, arguments)
                 )
                 check_import_scope(normalized_target, approved_execution_plan)
 
@@ -6299,6 +6316,7 @@ class AgentApprovalTransactionService:
         prepared = {
             **({"engramFacts": facts} if facts else {}),
             "_externalOperationId": operation_id,
+            **({"taskContext": task, "approvalChannel": "external_mcp"} if task else {}),
             "targetTool": normalized_target,
             "arguments": arguments,
             "preview": preview if preview is not None else summarize_params(arguments),
@@ -6339,48 +6357,6 @@ class AgentApprovalTransactionService:
                 prepared["requiresUserConfirmation"] = True
                 prepared["confirmationReason"] = review.confirmation_reason
         return prepared
-
-    def _external_mcp_planned_calls(
-        self,
-        write_handler: AgentWriteHandler,
-        arguments: Mapping[str, Any],
-    ) -> list[tuple[str, dict[str, Any]]]:
-        """Build the exact Core calls for the external handler invocation.
-
-        Internal approved-write builders intentionally canonicalize their plan
-        to the apply form (``preview=false``). External MCP may legitimately
-        invoke the same atomic tool with ``preview=true``. Preserve that
-        caller-selected no-write form without widening any other Core argument.
-        """
-
-        if write_handler.approved_execution_plan_builder is None:
-            raise AgentGatewayError(
-                f"Unity write target is not yet bound to an exact Core execution plan: {write_handler.name}",
-                status_code=409,
-                cause_code="external_mcp_execution_plan_missing",
-                failure_layer="external_mcp_write_preparation",
-                failure_phase="execution_plan_binding",
-                operation_kind="write",
-                tool=write_handler.name,
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-                commit_state="not_started",
-            )
-        plan_arguments = dict(arguments)
-        plan_arguments.pop("executionTarget", None)
-        planned_calls = list(
-            write_handler.approved_execution_plan_builder(plan_arguments)
-        )
-        if arguments.get("preview") is True:
-            adjusted_calls: list[tuple[str, dict[str, Any]]] = []
-            for tool_name, core_arguments in planned_calls:
-                adjusted_arguments = dict(core_arguments)
-                if "preview" in adjusted_arguments:
-                    adjusted_arguments["preview"] = True
-                adjusted_calls.append((tool_name, adjusted_arguments))
-            planned_calls = adjusted_calls
-        return planned_calls
 
     def _call_external_mcp_write_handler(
         self,
@@ -6499,8 +6475,11 @@ class AgentApprovalTransactionService:
             }
 
         write_handler = self._ports.state.write_handlers[target_tool]
-        if target_tool == "vrcforge_execute_transaction":
-            self._authorize_steps(arguments, self._ports.ensure_config(), external=True)
+        task = prepared.get("taskContext") or {}
+        composed = supervised_group(task.get("_batchWrites"))
+        if target_tool == groups.NAME:
+            steps = self._authorize_steps(arguments, self._ports.ensure_config(), external=True, context=task)
+            check_current_group(prepared, steps)
         frozen_execution_plan = ensure_dict(prepared.get("approvedUnityExecutionPlan"))
         operation_id = str(prepared.get("_externalOperationId") or "").strip() or (
             f"mcpwrite_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
@@ -6604,6 +6583,8 @@ class AgentApprovalTransactionService:
                     status_code=409,
                     cause_code="external_mcp_project_binding_missing",
                 )
+            if composed:
+                group_plan.revalidate(self._ports, prepared, build_approved_unity_execution_plan)
             requires_checkpoint = False
             if ((not write_handler.effect_declared or write_handler.requires_approved_execution_context
                  or write_handler.external_mcp_capability) and checkpoint_policy is None
@@ -6641,6 +6622,7 @@ class AgentApprovalTransactionService:
                     else:
                         owner = {
                             "id": operation_id, "executionId": execution_id, "operationId": operation_id,
+                            "taskContext": task, "approvalChannel": "external_mcp",
                             "targetTool": target_tool, "executionTarget": arguments.get("executionTarget"),
                             "riskLevel": (prepared["riskLevel"] if target_tool == groups.NAME
                                           else str(write_handler.risk_level or "")),
@@ -6666,7 +6648,7 @@ class AgentApprovalTransactionService:
                     **checkpoint_policy,
                     **checkpoint_skip_receipt,
                 })
-            if transaction_plan is None and write_handler.verification_prepare_handler is not None:
+            if not composed and transaction_plan is None and write_handler.verification_prepare_handler is not None:
                 failure_layer = "completion_verification_baseline"
                 verification_baseline = transaction_dispatch.verify_before_write(
                     write_handler.verification_prepare_handler, arguments,
@@ -6680,15 +6662,23 @@ class AgentApprovalTransactionService:
             with (self._ports.resource_context_for_approval(prepared),
                   capture_unity_mcp_core_call_audits() as core_call_audits,
                   restore_authorization.applying(recovery_approval) if recovery_approval else nullcontext()):
-                result = self._call_external_mcp_write_handler(
-                    write_handler,
-                    target_tool,
-                    operation_id,
-                    arguments,
-                    frozen_execution_plan,
-                    recovery=recovery,
-                    **({"execution_plan": transaction_plan} if transaction_plan is not None else {}),
-                )
+                if composed:
+                    if not recovery:
+                        raise _write_rejection(target_tool, "The shared write group has no checkpoint.", 409)
+                    result = self._call_write_handler(
+                        write_handler, target_tool, operation_id, checkpoint, arguments, "", frozen_execution_plan,
+                        verification_baseline, task, recovery, {**prepared, **owner},
+                    )
+                else:
+                    result = self._call_external_mcp_write_handler(
+                        write_handler,
+                        target_tool,
+                        operation_id,
+                        arguments,
+                        frozen_execution_plan,
+                        recovery=recovery,
+                        **({"execution_plan": transaction_plan} if transaction_plan is not None else {}),
+                    )
             source_tool_result = result
             capture_started = True
             checkpoint = self._record_write_return(

@@ -141,6 +141,10 @@ def serialize_tool(tool: AgentTool, input_schema: dict[str, Any], *, available: 
 
 
 def write_tool_input_schema(schema: dict[str, Any], handler: AgentWriteHandler | None) -> dict[str, Any]:
+    if handler is not None and handler.await_observation:
+        wait = {"type": "boolean", "default": getattr(handler.handler, "wait_by_default", False),
+                "description": "Wait for results from this job. Stop or timeout returns the last observation without restarting it."}
+        schema = {**schema, "properties": {**schema.get("properties", {}), "waitForResult": wait}}
     if handler is not None and not handler.effect_declared:
         # Existing write approvals need an attested project for their checkpoint.
         schema.setdefault("properties", {}).setdefault("projectPath", {

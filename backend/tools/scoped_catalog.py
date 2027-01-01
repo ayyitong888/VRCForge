@@ -146,10 +146,6 @@ def planner_write_tool(
     shared_descriptor = _planner_descriptor(definitions, handler, gateway_config, shared_unity_block, cache)
     input_schema = shared_descriptor["inputSchema"]
     properties = input_schema.get("properties", {})
-    if handler.await_observation:
-        properties = {**properties, "waitForResult": {"type": "boolean", "default": False,
-            "description": "Wait for the submitted job and collect its results in this turn. Stop or timeout returns the last observation without restarting the job."}}
-        input_schema = {**input_schema, "properties": properties}
     preview_schema = properties.get("preview")
     if handler.requires_approved_execution_context and isinstance(preview_schema, dict):
         # Internal approved writes apply changes; external MCP owns its preview lane.
@@ -162,8 +158,7 @@ def planner_write_tool(
         description=str(shared_descriptor["description"]),
         category="supervised-write",
         batch_independent=handler.batch_independent,
-        batch_boundary=(handler.batch_boundary or ("" if handler.batch_member and handler.batch_verify
-                         else "No bounded preview, readback and durable recovery contract. Use a separate top-level call.")),
+        batch_boundary=handler.shared_batch_boundary,
         write=True,
         advanced=bool(handler.advanced),
         block=(canonical_tool_owner(f"unity/{shared_unity_block}", str(projection.model_name)) if shared_unity_block else internal_tool_block_for_name(
