@@ -37,7 +37,6 @@ def test_failed_optional_result_page_does_not_poison_later_evidence(tmp_path):
         call("inspect", "vrcforge_get_gameobject", {"gameObjectPath": "Avatar"}),
         read_page("/controls"),
         read_page("/wardrobeCandidates/0/controls"),
-        finish,
         {"role": "assistant", "content": "Read the first page; more results remain."},
     ])
     gateway.register_tool(
@@ -62,7 +61,7 @@ def test_failed_optional_result_page_does_not_poison_later_evidence(tmp_path):
     assert result["plan"]["reply"].startswith("Read the first page; more results remain.")
     assert result["plan"]["nextStep"] == "done"
     assert result["plan"]["task"]["status"] == "completed"
-    assert len(model.requests) == 5
+    assert len(model.requests) == 4
 
 
 def test_explicitly_required_reader_failure_still_blocks_completion():
@@ -97,6 +96,8 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup, monkeypa
         reference = result_reference(request, "report")
         first = next(message for message in request["messages"] if message.get("tool_call_id") == "findings-first")
         observation = json.loads(first["content"])["observations"][0]
+        facts = json.JSONDecoder().raw_decode(observation["observation"].split("sourceCompleteness=", 1)[1])[0][0]["facts"]
+        assert (facts["offset"], facts["returnedItems"], facts["totalItems"], facts["hasMore"]) == (0, 15, 25, True)
         cursor = observation["next"]["arguments"]
         assert cursor == {
             "resultRef": reference, "source": "result", "jsonPointer": "/findings", "offset": 15, "limit": 15,
@@ -123,8 +124,6 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup, monkeypa
             return {"role": "assistant", "content": original}
         finishing = finish(request)
         final_call = finishing["tool_calls"][0]
-        if any(item.get("tool_call_id") == final_call["id"] for item in request["messages"]):
-            final_call["id"] = "final-after-notice"
         function = final_call["function"]
         function["arguments"] = json.dumps({**json.loads(function["arguments"]), "reply": original})
         return finishing
@@ -132,7 +131,7 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup, monkeypa
     replies = [call("report", "vrcforge_get_gameobject", {"gameObjectPath": "Avatar"}), read_first_page]
     if followup == "other-result":
         replies.append(call("second-report", "vrcforge_get_gameobject", {"gameObjectPath": "Other"}))
-    gateway, model, _ = setup_gateway(tmp_path, [*replies, read_followup, final, final])
+    gateway, model, _ = setup_gateway(tmp_path, [*replies, read_followup, final])
     gateway.register_tool(
         "vrcforge_get_gameobject", "When to use: inspect. When NOT to use: write.", "plan/preview",
         lambda args: {"ok": True, "findings": [{"id": i} for i in range(25)], "warnings": ["fixture"]},
@@ -164,24 +163,12 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup, monkeypa
     first_page, last_page = page_events
     assert (first_page["offset"], first_page["returnedItems"], first_page["totalItems"], first_page["hasMore"]) == (0, 15, 25, True)
     assert last_page["hasMore"] is False
-    reminders = [item for item in model.requests[-1]["messages"] if item.get("role") == "tool"
-                 and "runtime_pagination_reminder" in item["content"]]
+    assert len(model.requests) == len(replies) + 2
     if followup in {"next-page", "shell-page"}:
-        assert len(model.requests) == 4 and not reminders
         assert (last_page["offset"], last_page["returnedItems"], last_page["totalItems"]) == (15, 10, 25)
         assert first_page["sourceKey"] == last_page["sourceKey"]
-    elif followup == "direct-final":
-        assert not reminders
-        prefix = "Runtime pagination notice (data): "
-        notice, = [item for item in model.requests[-1]["messages"] if item["content"] and str(item["content"]).startswith(prefix)]
-        assert notice["role"] == "system" and notice["runtimeObservation"] is True
-        assert json.loads(notice["content"][len(prefix):])["nextRequest"]["arguments"]["offset"] == 15
     else:
         assert first_page["sourceKey"] != last_page["sourceKey"]
-        assert len(reminders) == 1
-        notice = json.loads(reminders[0]["content"])["observations"][0]
-        assert '"hasMore":true' in notice["observation"]
-        assert '"offset":15' in notice["observation"]
 
 
 def test_required_page_remains_available_after_verified_write():

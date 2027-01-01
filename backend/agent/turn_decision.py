@@ -27,8 +27,7 @@ def classify_reply(plan, step_index, param_command):
     command = str(plan.get("shellCommand") or "").strip()
     if not command and step_index == 0 and plan.get("shellNeeded") is True:
         command = param_command
-    # A failed plan is not a final answer. Pagination must not
-    # replace the failure or trigger another model request.
+    # A failed plan is not a final answer.
     final_candidate = (
         not plan.get("plannerFailed")
         and not command
@@ -65,38 +64,14 @@ class ReplyDecision:
             )
         return poll_target
 
-    def pagination(self, task_loop, reminded_pagination_ids):
-        pagination_info = task_loop.unfinished_pagination_info(settled=(
-            self.assessment.get("nextStep") == "done" and not self.completion_gate
-            and not self.held and not self.plan.get("todoCompletionAdvisory")
-            and ensure_dict(self.plan.get("completionClaim") or self.plan.get("completion_claim")).get("satisfied") is not False
-        )) if self.final_candidate else None
-        pagination_key = str((pagination_info or {}).get("actionId") or "")
-        pagination_terminal_exception = (
-            self.completion_gate.get("status") in {"failed", "unknown", "needs_user_action"}
-            or self.completion_gate.get("reason") in {
-                "tool_observation_unavailable", "tool_poll_timeout", "user_adjustment_handoff",
-                "user_adjustment_stop_unconfirmed",
-            }
-        )
-        needs_pagination_reminder = bool(
-            self.final_candidate
-            and not self.plan.get("outputTruncation")
-            and pagination_info is not None
-            and pagination_key
-            and pagination_key not in reminded_pagination_ids
-            and not pagination_terminal_exception
-        )
-        return pagination_info, pagination_key, needs_pagination_reminder
-
-    def publish(self, model_messages, publish_model_messages, turn_id, iterations, *, needs_pagination_reminder):
+    def publish(self, model_messages, publish_model_messages, turn_id, iterations):
         failed_final = (
             (ensure_dict(self.plan.get("completionClaim")).get("satisfied") is False
              and self.completion_gate.get("status") == "failed")
             or (self.assessment.get("nextStep") == "done"
                 and ensure_dict(self.assessment.get("task")).get("status") == "failed")
         )
-        if not self.held and not needs_pagination_reminder:
+        if not self.held:
             runtime_events.remember_model_messages(
                 model_messages, self.plan, turn_id=turn_id, iteration=iterations,
                 from_planner=True,

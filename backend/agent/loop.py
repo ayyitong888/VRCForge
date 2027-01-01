@@ -940,7 +940,6 @@ def run_turn_body(
         message=message, params=params, observe=observe, native_binding=native_binding,
     )
     manual_pressure_send = input_source.is_human or approval_continuation
-    reminded_pagination_ids: set[str] = set()
     visual_correction_progress = VisualAuditProgress()
     unresolved_completion_outcomes: dict[str, dict[str, Any]] = {}
     pending_approval_outcome: dict[str, Any] | None = None
@@ -1298,7 +1297,7 @@ def run_turn_body(
                 first_plan = plan
             # Preserve model-authored commentary as soon as the provider
             # response is accepted. A provisional final stays held until the
-            # pagination/completion gate below accepts it.
+            # completion check below accepts it.
             runtime_events.remember_model_messages(
                 model_messages, plan, turn_id=turn_id, iteration=iterations,
                 from_planner=True, include_finals=False,
@@ -1456,12 +1455,8 @@ def run_turn_body(
                     continue
                 last_plan = assess_task_terminal(plan)
                 break
-            pagination_info, pagination_key, needs_pagination_reminder = decision.pagination(
-                task_loop, reminded_pagination_ids,
-            )
             decision.publish(
                 model_messages, turn_progress.publish_model_messages, turn_id, iterations,
-                needs_pagination_reminder=needs_pagination_reminder,
             )
 
             planning_selected_write = action_preparation.selects_write(
@@ -1477,16 +1472,6 @@ def run_turn_body(
 
             action_kind = action_preparation.action_kind(plan, command)
             if action_kind is None:
-                if (
-                    needs_pagination_reminder
-                    and pagination_info is not None
-                    and incomplete_reply_reason != "unfinished_task_todos"
-                ):
-                    action_preparation.record_pagination_reminder(
-                        pagination_info, loop_state, plan, native_binding, native_turn,
-                    )
-                    reminded_pagination_ids.add(pagination_key)
-                    continue
                 if not incomplete_reply_reason:
                     # 没有工具动作（终止答复 / 未连接 / 让用户选模型）→ 结束本轮。
                     break
@@ -1507,9 +1492,6 @@ def run_turn_body(
                     previous_unfinished = remaining
                 native_incomplete_reply_continuations += 1
                 exhausted_incomplete = native_incomplete_reply_continuations > native_incomplete_reply_limit
-                if needs_pagination_reminder and pagination_info:
-                    guidance["pagination"] = pagination_info
-                    reminded_pagination_ids.add(pagination_key)
                 pause_plan = action_preparation.record_incomplete_reply(
                     plan, loop_state, incomplete_reply_reason, guidance,
                     exhausted_incomplete, planner_observe, task_loop,

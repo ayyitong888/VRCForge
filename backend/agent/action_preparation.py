@@ -1,7 +1,6 @@
 """Select proposed actions and prepare their arguments and rejection feedback."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -97,28 +96,6 @@ def action_kind(plan, command) -> str | None:
     if plan.get("skillNeeded") and plan.get("skillTool"):
         return "skill"
     return None
-
-
-def record_pagination_reminder(pagination_info, loop_state, plan, native_binding, native_turn) -> None:
-    page_state = {"hasMore": True, **{key: pagination_info[key]
-                  for key in ("cursor", "remainingPages", "nextRequest")
-                  if pagination_info.get(key) is not None}}
-    reminder_summary = "More results are available. Use nextRequest if the remaining results are relevant."
-    loop_state.append(
-        {
-            "tool": "runtime_pagination_reminder",
-            "kind": "verification",
-            "status": "reminded",
-            "outcome": {
-                "status": "ok",
-                "summary": reminder_summary,
-                **page_state,
-                "verification": {"state": "not_required", "checks": []},
-            },
-        }
-    )
-    if native_binding and not plan.get("nativeCallIds"):
-        native_turn.append_hidden("Runtime pagination notice (data): " + json.dumps(page_state, ensure_ascii=False))
 
 
 def record_incomplete_reply(

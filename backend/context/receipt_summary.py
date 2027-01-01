@@ -8,6 +8,14 @@ from credential_redaction import redact_credential_text
 from unity_read_input_schemas import PROGRESS_MUTATION_SCHEMAS
 
 
+def source_page_extent(progress):
+    """Keep source coordinates ahead of large bodies. The callable route stays in the receipt."""
+    if type(progress.get("hasMore")) is not bool:
+        return {}
+    return {key: value for key, value in progress.items()
+            if key not in {"nextRequest", "nextCursor"} and type(value) is int and value >= 0}
+
+
 def native_metadata(step, sanitize):
     result = ensure_dict(step.get("result"))
     if result.get("code") == "planner_invalid_response":

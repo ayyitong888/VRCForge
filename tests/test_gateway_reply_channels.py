@@ -22,26 +22,27 @@ POLL = "vrcforge_get_runtime_observation"
 REPORT = "已完成。\n\nGesture Manager 3.9.9 运行时采样 8 帧，衣柜恢复原装，已保存场景。\n"
 
 
-def test_pagination_only_publishes_the_accepted_final_in_live_and_saved_history(tmp_path):
-    first, last = "I have read the first page.", "I have checked the remaining results."
+def test_unread_page_does_not_replace_incomplete_reply_in_live_or_saved_history(tmp_path):
+    first = "I have read the first page. The remaining records are still unchecked."
     candidate = call("first-report", "vrcforge_runtime_action", {
         "action": "reply", "reply": first, "completion_claim": {"satisfied": False},
     })
-    gateway, _, _ = setup_gateway(tmp_path, [
+    gateway, model, _ = setup_gateway(tmp_path, [
         call("paged-read", "vrcforge_read_text_file", {"path": "notes.txt"}),
-        candidate, {"role": "assistant", "content": last},
+        candidate,
     ])
     gateway._tools["vrcforge_read_text_file"].handler = lambda _: {
         "ok": True, "text": "first page", "hasMore": True,
         "nextRequest": {"tool": "vrcforge_read_text_file", "arguments": {"path": "notes.txt", "offset": 1}},
     }
     response = run(gateway, tmp_path)
+    assert len(model.requests) == 2
     saved = gateway.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
     for turn in (response, saved):
         assert [message["text"] for message in turn["plan"]["publicMessages"]
-                if message["phase"] == "final_answer"] == [last]
+                if message["phase"] == "final_answer"] == [first]
         assert [event["payload"]["summary"] for event in turn["timeline"]
-                if event["kind"] == "assistant" and event["payload"]["phase"] == "final_answer"] == [last]
+                if event["kind"] == "assistant" and event["payload"]["phase"] == "final_answer"] == [first]
 
 
 @pytest.mark.parametrize("carrier, schema", [("preview", APPROVAL_SCHEMA), ("structuredContent", RESULT_SCHEMA)])
@@ -84,10 +85,9 @@ def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_pa
         })
 
     read_calls = []
-    gateway, _, _ = setup_gateway(tmp_path, [
+    gateway, model, _ = setup_gateway(tmp_path, [
         call("observe-start", START, scope),
         call("observe-status", POLL, poll["arguments"]), finish,
-        {"role": "assistant", "content": REPORT},
     ])
     _set_mode(gateway, "roslyn_full_auto")
 
@@ -102,14 +102,16 @@ def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_pa
     result = run(gateway, project, message="检查衣柜运行效果并回报")
     terminal = {key: result["plan"].get(key) for key in ("nextStep", "reason", "businessStatus", "completionGate")}
 
-    assert result["plan"]["reply"] == REPORT
+    assert len(model.requests) == 3
+    expected = "运行时采样已结束。" if verified else REPORT
+    assert result["plan"]["reply"] == expected
     finals = [event["payload"] for event in result["timeline"] if event["kind"] == "assistant"
               and event["payload"].get("phase") == "final_answer"]
-    assert finals[-1]["summary"] == REPORT and finals[-1]["messageId"], terminal
+    assert finals[-1]["summary"] == expected and finals[-1]["messageId"], terminal
     assert finals[-1]["authorRole"] == "model"
-    assert sum(final["summary"] == REPORT for final in finals) == 1
+    assert sum(final["summary"] == expected for final in finals) == 1
     saved = gateway.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]["plan"]
-    assert saved["reply"] == REPORT
+    assert saved["reply"] == expected
     assert saved.get("businessStatus") == result["plan"].get("businessStatus")
     read = next(step for step in result["steps"] if step.get("tool") == POLL)
     assert read["outcome"]["status"] == "truncated"
@@ -167,7 +169,7 @@ def test_dashboard_http_status_does_not_turn_business_failures_into_hard_errors(
 
 
 @pytest.mark.parametrize("verified", [True, False])
-def test_old_optional_page_only_yields_to_verified_write(tmp_path, monkeypatch, verified):
+def test_unread_page_does_not_replace_reply_after_a_write(tmp_path, monkeypatch, verified):
     import agent_task_loop
     from tests.test_native_approval_success import _setup_write, _write_replies
 
@@ -179,7 +181,6 @@ def test_old_optional_page_only_yields_to_verified_write(tmp_path, monkeypatch, 
     gateway, model, writes, _ = _setup_write(project, [
         call("paged-read", "vrcforge_read_text_file", {"path": "notes.txt"}),
         *_write_replies(project), {"role": "assistant", "content": original},
-        {"role": "assistant", "content": "Unnecessary retry."},
     ])
     gateway._tools["vrcforge_read_text_file"].handler = lambda _: {
         "ok": True, "text": "first page", "hasMore": True,
@@ -188,6 +189,6 @@ def test_old_optional_page_only_yields_to_verified_write(tmp_path, monkeypatch, 
     _set_mode(gateway, "roslyn_full_auto")
     result = run(gateway, project, message="Save the selected entry.", projectRoot=str(project))
     assert len(writes) == 1
-    assert result["plan"]["reply"] == (original if verified else "Unnecessary retry.")
-    assert len(model.requests) == (4 if verified else 5)
+    assert result["plan"]["reply"] == original
+    assert len(model.requests) == 4
     assert any(event["payload"].get("pagination", {}).get("hasMore") for event in result["timeline"])
