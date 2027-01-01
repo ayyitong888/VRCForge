@@ -266,6 +266,10 @@
       "guid": "6e93aa5042e883b8e76e1cc67fb5796f"
     },
     {
+      "path": "Assets/VRCForge/Editor/GestureManagerMenu.cs",
+      "guid": "6ed71b0d388e4cf287bb64768be53662"
+    },
+    {
       "path": "Assets/VRCForge/Editor/GestureManagerRuntimeTool.cs",
       "guid": "71cda8bbbd944bbc8f20d7d6ff343ab6"
     },

@@ -286,3 +286,38 @@ def test_gesture_manager_enter_play_mode_finalizer_preserves_exact_connection_fa
     assert result["failureLayer"] == "unity_core_gesture_manager"
     assert result["mutationStarted"] is True
     assert result["status"] == "partial"
+
+def test_menu_activation_shares_approved_arguments_and_requires_the_selected_control(monkeypatch, tmp_path):
+    from jsonschema import Draft202012Validator
+
+    gateway = composition.AGENT_GATEWAY
+    name = "vrcforge_gesture_manager_set_parameter"
+    writer = gateway._write_handlers[name]
+    schema = next(tool["inputSchema"] for tool in gateway.build_external_mcp_tools("execution", ["*"])
+                  if tool["name"] == name)
+    validate = Draft202012Validator(schema)
+    choice = {"avatarPath": "Avatar", "menuPath": ["Actions", "Tap"]}
+    args = {"projectPath": str(tmp_path), **choice}
+    direct = {"projectPath": str(tmp_path), "parameterName": "Drive", "value": 2}
+    validate.validate(args)
+    validate.validate(direct)
+    assert not validate.is_valid({**direct, **choice})
+    assert not validate.is_valid({"projectPath": str(tmp_path), "menuPath": []})
+    assert not validate.is_valid({"projectPath": str(tmp_path), "parameterName": "Drive"})
+    calls = []
+    receipt = {**choice, "managerPath": "GM", "readbackVerified": True, "committed": True,
+               "persistent": False, "controlType": "Button", "parameterName": "Drive", "controlValue": 2,
+               "beforeValue": 0, "pressedValue": 2, "releasedValue": 0, "afterValue": 0}
+
+    def invoke(_settings, tool, arguments, **_kwargs):
+        calls.append((tool, arguments))
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": dict(receipt)})
+
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *_: SimpleNamespace())
+    monkeypatch.setattr(observation, "invoke_unity_mcp", invoke)
+    result = writer.handler(args)
+    assert calls == writer.approved_execution_plan_builder(args) == [("vrc_gesture_manager_set_parameter", choice)]
+    assert result["readback"]["pressedValue"] == 2 and result["readback"]["releasedValue"] == 0
+    assert result["readbackVerified"] and result["operationStatus"] == "success"
+    receipt["menuPath"] = ["Other", "Tap"]
+    assert writer.handler(args)["readbackVerified"] is False

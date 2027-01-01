@@ -406,8 +406,8 @@ def register_writes(
     register_write_handler(
         "vrcforge_start_runtime_observation",
         "When to use: capture multiple GM states and views in one Play. Requires one active Gesture Manager binding to avatarPath. Generic Play alone does not confirm a binding. "
-        "Supply projectPath, avatarPath and stateBatch:{states:[{parameterName,value},...]} for independent settings, two samples per state with a delayed follow-up, automatic full/upper/lower at 512x768 by default, capacity splitting and parameter restoration. settleDelaySeconds sets the minimum delay from each actual write to its paired follow-up sample (default 1.1 seconds), and task duration scales with the planned state count plus frame-scheduling margin. Keep Play open until the result is collected. External clients query the returned job and subsequent pages themselves. "
-        "For cumulative switches use stateBatch with top-level parameterSteps and camera fields. Omit frameCount. Each trigger samples once, so repeat the value after at least 1.1 s for a fit check. Timed mode without stateBatch requires frameCount and leaves parameters changed. "
+        "Supply projectPath, avatarPath and stateBatch:{states:[{parameterName,value},...]} for independent settings, two samples per state with a delayed follow-up, automatic full/upper/lower at 512x768 by default, capacity splitting and parameter restoration. settleDelaySeconds sets the minimum delay from each actual write to its paired follow-up sample (default 1.1 seconds), and task duration scales with the planned state count plus frame-scheduling margin. Keep Play open until the result is collected. Use waitForResult where available, or query the returned job and its pages. "
+        "For cumulative switches use stateBatch with top-level parameterSteps and camera fields. Omit frameCount. Each trigger samples once, so repeat the value after at least 1.1 s for a fit check. Timed mode without stateBatch requires frameCount and leaves parameters changed. Compare frame avatarRoot poses for displacement. Velocity inputs alone do not prove movement, inertia or device tracking. "
         + observation_schema.REVIEW_GUIDANCE + "When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
         request_preparer=unity_observation.prepare_runtime_observation_request,
@@ -419,7 +419,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_gesture_manager_enter_play_mode",
-        "When to use: bind one active Gesture Manager to the exact avatarPath in Play Mode, entering Play Mode if needed. The result reports the connected manager and avatar after readback. Project Play callbacks may save or generate assets; this transition does not claim asset rollback. When NOT to use: do not use generic Play Mode as a substitute, do not create another manager, and do not use this to change runtime parameters. Negative example: do not call it when two active Gesture Managers are present and guess which one should control the avatar.",
+        "When to use: bind one active Gesture Manager to the exact avatarPath in Play Mode, entering Play Mode if needed. Inspect GM status first. Reuse the connected Play avatar while its build is current. A binding alone does not prove plugin build success. Recheck after edits or reload. Project Play callbacks may save or generate assets; this transition does not claim asset rollback. When NOT to use: do not use generic Play Mode as a substitute, do not create another manager, and do not use this to change runtime parameters. Negative example: do not call it when two active Gesture Managers are present and guess which one should control the avatar.",
         "low",
         unity_observation.gesture_manager_enter_play_mode_sync,
         request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
@@ -431,10 +431,11 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_gesture_manager_set_parameter",
-        "When to use: set one exact existing Gesture Manager parameter on the currently connected Play Mode avatar, then read back the applied value. When NOT to use: do not create parameters, edit Animator assets, change scene files, or call it before Gesture Manager is connected. Negative example: do not use it to add a missing VelocityZ parameter to an AnimatorController.",
+        "When to use: on the bound Play avatar, set one parameterName/value and retain it, or pass menuPath alone with exact expression control names from menuTree to operate GM's radial Toggle or press and release a Button. "
+        "Read actual values and menu edges separately. This tests GM callbacks, not pointer visibility or a VR device. Use as an independent batch step. When NOT to use: do not create parameters, edit Animator assets, change scene files, or call it before Gesture Manager is connected. Negative example: do not use it to add a missing VelocityZ parameter to an AnimatorController.",
         "low",
         unity_observation.gesture_manager_set_parameter_sync,
-        pre_write_checkpoint_required=False,
+        batch_independent=True, pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_select_scene_object",

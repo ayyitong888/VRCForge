@@ -15,7 +15,7 @@ namespace VRCForge.Editor
     /// no compile-time dependency on third-party assemblies and exposes only
     /// bounded Play Mode parameter reads/writes.
     /// </summary>
-    internal static class GestureManagerRuntimeBridge
+    internal static partial class GestureManagerRuntimeBridge
     {
         private const string ManagerTypeName = "BlackStartX.GestureManager.GestureManager";
         private const string ManagerEditorTypeName = "BlackStartX.GestureManager.Editor.GestureManagerEditor";
@@ -26,6 +26,7 @@ namespace VRCForge.Editor
         internal class BindingFacts
         {
             public bool isPlayMode;
+            public bool isPaused;
             public int sceneManagerCount;
             public int enabledManagerCount;
             public int boundManagerCount;
@@ -67,6 +68,7 @@ namespace VRCForge.Editor
             bool Matches(ManagerBinding binding) =>
                 string.Equals(NormalizePath(binding.AvatarPath), requested, StringComparison.Ordinal);
             facts.isPlayMode = EditorApplication.isPlaying;
+            facts.isPaused = EditorApplication.isPaused;
             facts.targetAvatarPath = requestedAvatarPath ?? string.Empty;
             facts.sceneManagerCount = allBindings.Count;
             facts.enabledManagerCount = allBindings.Count(binding =>
@@ -450,6 +452,8 @@ namespace VRCForge.Editor
                 managerPath = binding.ManagerPath,
                 avatarPath = binding.AvatarPath,
                 managerActive = binding.Behaviour && binding.Behaviour.isActiveAndEnabled,
+                avatarInstanceId = binding.Avatar ? binding.Avatar.GetInstanceID() : 0,
+                animatorInstanceId = (ReadMember(binding.Module, "AvatarAnimator") as Animator)?.GetInstanceID(),
                 avatarGlobalObjectId = binding.Avatar ? GlobalObjectId.GetGlobalObjectIdSlow(binding.Avatar).ToString() : string.Empty,
                 moduleConnected = binding.Module != null,
                 moduleType = binding.Module?.GetType().FullName ?? string.Empty,
@@ -1067,15 +1071,16 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_gesture_manager_set_parameter",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Set one existing Gesture Manager parameter on one connected Play Mode avatar without persisting scene or asset changes."
+        Summary = "Set a runtime parameter or activate a Gesture Manager expression control on a connected Play Mode avatar."
     )]
     public static class GestureManagerRuntimeParameterTool
     {
         public class Parameters
         {
             [VRCForgeInput("Optional exact avatar hierarchy path; required when multiple managers are connected.", IsRequired = false)] public string avatarPath { get; set; } = "";
-            [VRCForgeInput("Exact existing Gesture Manager parameter name.")] public string parameterName { get; set; } = "";
-            [VRCForgeInput("Runtime parameter value.")] public float? value { get; set; }
+            [VRCForgeInput("Exact existing Gesture Manager parameter name for direct writes.", IsRequired = false)] public string parameterName { get; set; }
+            [VRCForgeInput("Direct runtime value, retained after the call.", IsRequired = false)] public float? value { get; set; }
+            [VRCForgeInput("Exact expression control labels from root to Toggle or Button, instead of parameterName and value.", IsRequired = false)] public string[] menuPath { get; set; }
         }
 
         public static object HandleCommand(JObject @params)
@@ -1089,6 +1094,52 @@ namespace VRCForge.Editor
             }
 
             var avatarPath = @params?["avatarPath"]?.ToString() ?? string.Empty;
+            var facts = new GestureManagerRuntimeBridge.BindingFacts();
+            var managers = GestureManagerRuntimeBridge.ReadBindings(avatarPath, facts, out _)
+                .Where(item => item.Behaviour && item.Behaviour.isActiveAndEnabled && item.Module != null && item.Avatar)
+                .ToList();
+            if (managers.Count == 0)
+            {
+                return VRCForgeToolResult.FailedWithCode(
+                    "gesture_manager_not_running",
+                    string.IsNullOrEmpty(avatarPath)
+                        ? "No connected Gesture Manager runtime was found in the active Play Mode scene."
+                        : $"No connected Gesture Manager runtime was found for avatar: {avatarPath}",
+                    new
+                    {
+                        avatarPath,
+                        details = facts,
+                        managerCount = 0,
+                        mutationStarted = false,
+                        committed = false,
+                        commitState = "not_started"
+                    });
+            }
+            if (managers.Count != 1)
+            {
+                return VRCForgeToolResult.FailedWithCode(
+                    "gesture_manager_avatar_ambiguous",
+                    "Multiple connected Gesture Manager runtimes were found; provide one exact avatarPath.",
+                    new
+                    {
+                        avatarPath,
+                        details = facts,
+                        managerCount = managers.Count,
+                        candidates = managers.Select(item => item.AvatarPath).ToArray(),
+                        mutationStarted = false,
+                        committed = false,
+                        commitState = "not_started"
+                    });
+            }
+
+            var manager = managers[0];
+            if (@params?["menuPath"] != null)
+            {
+                if (@params["parameterName"] != null || @params["value"] != null)
+                    return VRCForgeToolResult.RejectedBeforeMutation("gesture_manager_input_conflict",
+                        "Use menuPath or parameterName with value, never both.", "gesture_manager", "preflight");
+                return GestureManagerRuntimeBridge.ActivateControl(manager, @params["menuPath"] as JArray);
+            }
             var parameterName = (@params?["parameterName"]?.ToString() ?? string.Empty).Trim();
             if (string.IsNullOrEmpty(parameterName))
             {
@@ -1126,43 +1177,6 @@ namespace VRCForge.Editor
                     new { mutationStarted = false, committed = false, commitState = "not_started" });
             }
 
-            var facts = new GestureManagerRuntimeBridge.BindingFacts();
-            var managers = GestureManagerRuntimeBridge.ReadBindings(avatarPath, facts, out _);
-            if (managers.Count == 0)
-            {
-                return VRCForgeToolResult.FailedWithCode(
-                    "gesture_manager_not_running",
-                    string.IsNullOrEmpty(avatarPath)
-                        ? "No connected Gesture Manager runtime was found in the active Play Mode scene."
-                        : $"No connected Gesture Manager runtime was found for avatar: {avatarPath}",
-                    new
-                    {
-                        avatarPath,
-                        details = facts,
-                        managerCount = 0,
-                        mutationStarted = false,
-                        committed = false,
-                        commitState = "not_started"
-                    });
-            }
-            if (managers.Count != 1)
-            {
-                return VRCForgeToolResult.FailedWithCode(
-                    "gesture_manager_avatar_ambiguous",
-                    "Multiple connected Gesture Manager runtimes were found; provide one exact avatarPath.",
-                    new
-                    {
-                        avatarPath,
-                        details = facts,
-                        managerCount = managers.Count,
-                        candidates = managers.Select(item => item.AvatarPath).ToArray(),
-                        mutationStarted = false,
-                        committed = false,
-                        commitState = "not_started"
-                    });
-            }
-
-            var manager = managers[0];
             if (!GestureManagerRuntimeBridge.TryReadParameter(
                     manager,
                     parameterName,

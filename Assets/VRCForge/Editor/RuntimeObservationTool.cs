@@ -568,10 +568,7 @@ namespace VRCForge.Editor
                     restoration.Add(row);
                     try
                     {
-                        if (!EditorApplication.isPlaying || !job.Avatar || !job.Manager.Behaviour ||
-                            !ReferenceEquals(PublicMember(job.Manager.Behaviour, "Module"), job.Manager.Module)
-                            || PublicMember(job.Manager.Module, "Avatar") as GameObject != job.Avatar)
-                            throw new InvalidOperationException("Original Play binding unavailable.");
+                        job.AssertBinding();
                         var value = Read(step);
                         if (value != step.Value)
                         {
@@ -841,14 +838,19 @@ namespace VRCForge.Editor
                 if (result.Count == 0 || !result.OfType<JObject>().Any(row => row.Value<int>("stateHash") != 0)) throw new InvalidOperationException("Animator state evidence is empty or contains no active state.");
                 return result;
             }
-            internal void AssertIdentity()
+            internal void AssertBinding()
             {
                 if (!EditorApplication.isPlaying || !Avatar || !Animator || !Manager.Behaviour || !Manager.Behaviour.isActiveAndEnabled
-                    || (Series != null && (Avatar.scene.path != ScenePath || ComponentCrudCore.GetHierarchyPath(Avatar.transform) != Manager.AvatarPath))
+                    || Avatar.scene.path != ScenePath || ComponentCrudCore.GetHierarchyPath(Avatar.transform) != Manager.AvatarPath
                     || !ReferenceEquals(PublicMember(Manager.Behaviour, "Module"), Manager.Module)
                     || PublicMember(Manager.Module, "Avatar") as GameObject != Avatar
-                    || PublicMember(Manager.Module, "AvatarAnimator") as Animator != Animator || CoreIdentity() != Identity)
-                    throw new InvalidOperationException("Observation target, Core, or Play Mode changed.");
+                    || PublicMember(Manager.Module, "AvatarAnimator") as Animator != Animator)
+                    throw new InvalidOperationException("Original Play binding unavailable.");
+            }
+            internal void AssertIdentity()
+            {
+                AssertBinding();
+                if (CoreIdentity() != Identity) throw new InvalidOperationException("Observation Core changed.");
                 var current = RuntimeObservation.Controllers(Animator);
                 if (!current.SequenceEqual(Controllers)) throw new InvalidOperationException("The target playable graph changed.");
             }
@@ -887,6 +889,12 @@ namespace VRCForge.Editor
                         Series != null ? Batch.TriggerTime + (index % 2) * SettleDelaySeconds : index == 0 ? 0 : Steps[index - 1].TimeSeconds,
                     ["actualElapsedSeconds"] = elapsed, ["unityFrame"] = Time.frameCount, ["parameterValue"] = value,
                     ["parameterType"] = type, ["states"] = states, ["probeElapsedMs"] = LastProbeElapsedMs };
+                var position = Avatar.transform.position;
+                var rotation = Avatar.transform.rotation;
+                frame["avatarRoot"] = new JObject {
+                    ["worldPosition"] = new JArray(position.x, position.y, position.z),
+                    ["worldRotation"] = new JArray(rotation.x, rotation.y, rotation.z, rotation.w)
+                };
                 if (bindings != null) frame["activeCurveBindings"] = bindings;
                 if (probes != null) frame["rendererProbes"] = probes;
                 Batch?.Observe(frame, index, states);
@@ -1155,8 +1163,8 @@ namespace VRCForge.Editor
                 var elapsed = Frames.OfType<JObject>().Where(frame => frame.Value<int>("sampleIndex") >= 0).Select(frame => frame.Value<double>("actualElapsedSeconds")).ToArray();
                 var gaps = elapsed.Skip(1).Select((value, index) => value - elapsed[index]).ToArray();
                 var result = new JObject { ["schema"] = "vrcforge.runtime_observation.v1", ["jobId"] = Id, ["status"] = !Done ? "pending" : complete ? "completed" : "partial",
-                    ["avatarPath"] = Manager.AvatarPath, ["managerPath"] = Manager.ManagerPath, ["avatarInstanceId"] = Avatar ? Avatar.GetInstanceID() : 0,
-                    ["animatorInstanceId"] = Animator ? Animator.GetInstanceID() : 0, ["coreIdentity"] = Identity,
+                    ["avatarPath"] = Manager.AvatarPath, ["managerPath"] = Manager.ManagerPath, ["avatarInstanceId"] = AvatarId,
+                    ["animatorInstanceId"] = AnimatorId, ["coreIdentity"] = Identity,
                     ["parameterName"] = ParameterName, ["requestedValue"] = Requested, ["beforeValue"] = JToken.FromObject(Before),
                     ["durationSeconds"] = Duration, ["width"] = Width, ["height"] = Height, ["requestedFrameCount"] = Count, ["sampledFrameCount"] = sampled,
                     ["undersampled"] = sampled < Count,

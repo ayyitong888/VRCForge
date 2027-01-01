@@ -11,6 +11,7 @@ from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
 from backend.unity import editor as unity_editor, results as unity_results, shaders as unity_shaders
 from backend.unity.blendshape_repair import SCHEMA as BLENDSHAPE_REPAIR_SCHEMA
+from backend.unity.observation_schema import gesture_manager_control_arguments
 from backend.workspace.connection import build_agent_connection_request
 from editor_state_completion import bound_editor_readback, fresh_play_mode_readback_arguments, verified_editor_receipt
 from editor_state_completion import connected_manager_receipt, interrupted_editor_readback
@@ -191,8 +192,9 @@ def runtime_observation_finalize(arguments, _baseline, result):
 
 def gesture_manager_set_parameter_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    parameter_name = str(params.get("parameter_name") or params.get("parameterName") or "").strip()
-    if not parameter_name:
+    request = gesture_manager_control_arguments(params)
+    parameter_name = request.get("parameterName")
+    if "menuPath" not in request and not parameter_name:
         return {
             "ok": False,
             "errorCode": "gesture_manager_parameter_name_required",
@@ -201,7 +203,7 @@ def gesture_manager_set_parameter_sync(params: dict[str, Any]) -> dict[str, Any]
             "committed": False,
             "commitState": "not_started",
         }
-    if "value" not in params:
+    if "menuPath" not in request and "value" not in params:
         return {
             "ok": False,
             "errorCode": "gesture_manager_parameter_value_required",
@@ -210,20 +212,21 @@ def gesture_manager_set_parameter_sync(params: dict[str, Any]) -> dict[str, Any]
             "committed": False,
             "commitState": "not_started",
         }
-    request = {
-        "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
-        "parameterName": parameter_name,
-        "value": params.get("value"),
-    }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     response = invoke_unity_mcp(settings, "vrc_gesture_manager_set_parameter", request, preserve_tool_error=True)
     payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "Gesture Manager parameter write")
     if response.exit_code != 0:
         return {**payload, "ok": False}
     payload.setdefault("ok", True)
-    if (payload.get("ok") is True and payload.get("persistent") is False and payload.get("committed") is True
-            and payload.get("parameterName") == parameter_name and payload.get("managerPath") and payload.get("avatarPath")
-            and (not request["avatarPath"] or payload["avatarPath"].strip("/") == request["avatarPath"].strip("/"))):
+    bound = (payload.get("ok") is True and payload.get("persistent") is False and payload.get("committed") is True
+             and payload.get("managerPath") and payload.get("avatarPath")
+             and (not request["avatarPath"] or payload["avatarPath"].strip("/") == request["avatarPath"].strip("/")))
+    if "menuPath" in request:
+        matches = bool(bound and payload.get("menuPath") == request["menuPath"] and payload.get("readbackVerified") is True)
+        payload.update(readbackVerified=matches, operationStatus="success" if matches else "partial",
+                       commitState="complete" if matches else "partial")
+        payload["readback"] = {key: value for key, value in payload.items() if key not in {"ok", "readback"}}
+    elif bound and payload.get("parameterName") == parameter_name:
         values = (request["value"], payload.get("requestedValue"), payload.get("afterValue"))
         if all(type(value) in (int, float) for value in values):
             try:

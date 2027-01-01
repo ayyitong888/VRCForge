@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 from animation_curve_input import expand_animation_curve_sets
+from backend.unity.observation_schema import gesture_manager_control_arguments
 from backend.unity.visibility_batch import build_set_gameobject_active_core_request, build_toggle_scene_object_core_request
 
 
@@ -269,12 +270,7 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
     """Map one dashboard write target to its exact non-preview Core invocation."""
     params = dict(arguments or {})
     if target_name == "vrcforge_gesture_manager_set_parameter":
-        request = {
-            "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
-            "parameterName": _text(params.get("parameter_name") or params.get("parameterName")),
-            "value": params.get("value"),
-        }
-        return [("vrc_gesture_manager_set_parameter", request)]
+        return [("vrc_gesture_manager_set_parameter", gesture_manager_control_arguments(params))]
     if target_name == "vrcforge_gesture_manager_enter_play_mode":
         return [("vrc_gesture_manager_enter_play_mode", {
             "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),

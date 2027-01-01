@@ -19,7 +19,7 @@ _OBSERVATION_VIEW = {
 }
 
 OBSERVATION_SCHEMA = {
-    "x-vrcforge-directory": "Bound GM Play: stateBatch:{states:[{parameterName,value}]} captures full/upper/lower HD, restores parameters. Use waitForResult if available or poll unity_get_runtime_observation.",
+    "x-vrcforge-directory": "Bound GM Play: stateBatch:{states:[{parameterName,value}]} for independent views or stateBatch:{} with parameterSteps for continuous actions. Both restore values. Wait or poll unity_get_runtime_observation.",
     "type": "object", "properties": {
         "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."},
         "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1, "description": "Exact Avatar path without leading or trailing whitespace."},
@@ -65,3 +65,16 @@ OBSERVATION_SCHEMA = {
              "if": {"required": ["stateBatch"]},
              "else": {"required": ["frameCount"], "properties": {"frameCount": {"minimum": 2, "maximum": 32}}}},
 }
+
+
+def gesture_manager_control_arguments(params):
+    """Project the same control choice for the approved plan and the Core request."""
+    request = {"avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or "")}
+    if "menuPath" in params:
+        if "parameterName" in params or "parameter_name" in params or "value" in params:
+            raise ValueError("Use menuPath or parameterName and value, never both.")
+        request["menuPath"] = params["menuPath"]
+    else:
+        request.update(parameterName=str(params.get("parameter_name") or params.get("parameterName") or "").strip(),
+                       value=params.get("value"))
+    return request

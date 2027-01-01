@@ -240,3 +240,35 @@ def test_planned_cleanup_uses_original_entry_and_waits_for_complete_evidence(tmp
         assert wire["batch"]["stopped"] == "incomplete" and wire["batch"]["notExecuted"] == ["exit"]
     else:
         assert wire["batch"]["committedStepIds"] == ["entry", "sample", "exit"]
+
+def test_direct_control_and_menu_click_are_independent_steps_in_one_running_play(tmp_path, monkeypatch):
+    from editor_state_completion import verified_editor_receipt
+
+    project = _project(tmp_path)
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    _set_mode(gateway, "roslyn_full_auto")
+    key = "vrcforge_gesture_manager_set_parameter"
+    registered = composition.AGENT_GATEWAY._write_handlers[key]
+    args = {"projectPath": str(project), "avatarPath": "Avatar"}
+    requests = [{"parameterName": "Upright", "value": 0.5}, {"menuPath": ["Actions", "Tap"]}]
+    proposal = batch(*({"id": str(i), "tool": key, "arguments": {**args, **step}}
+                       for i, step in enumerate(requests, 1)))
+    model = NativeModel([proposal, {"role": "assistant", "content": "Reviewed both controls."}])
+    calls = []
+
+    def apply(actual):
+        calls.append({k: actual[k] for k in requests[len(calls)]})
+        return verified_editor_receipt({"managerPath": "GM", "avatarPath": "Avatar", "afterValue": 0.5}, {})
+
+    gateway.approval_transactions.register_write_handler(
+        key, registered.description, registered.risk_level, apply, pre_write_checkpoint_required=False,
+        batch_independent=registered.batch_independent)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=composition.create_runtime_planner_catalog(), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=model, turn=NativeTurn(),
+    ))
+    run(gateway, project, message="Adjust the pose and press the control in this Play session.", maxAgenticTurns=2)
+    wire = batch_result(model)
+    assert calls == requests, str(wire)[-1100:]
+    assert wire["batch"]["committedStepIds"] == ["1", "2"]

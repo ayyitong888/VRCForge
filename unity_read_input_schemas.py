@@ -676,6 +676,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         },
     },
     "vrcforge_gesture_manager_status": {
+        "x-vrcforge-directory": "Check GM package, enabled managers, Play/Pause and connected avatar. Read menuTree and current parameterNames or parameterPrefix before switching.",
         "type": "object",
         "additionalProperties": False,
         "properties": {

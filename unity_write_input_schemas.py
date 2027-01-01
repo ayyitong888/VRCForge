@@ -744,8 +744,15 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_gesture_manager_set_parameter": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "parameterName", "value"],
+        "required": ["projectPath"],
+        "x-vrcforge-directory": "In bound GM Play, retain one parameterName/value or activate a menuPath Toggle/Button and read press/release. Can be a separate batch step.",
+        "oneOf": [
+            {"required": ["parameterName", "value"], "not": {"required": ["menuPath"]}},
+            {"required": ["menuPath"], "not": {"anyOf": [{"required": ["parameterName"]}, {"required": ["value"]}]}},
+        ],
         "properties": {
+            "menuPath": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1},
+                         "description": "Exact control names from the connected menuTree, one per level, ending at a Toggle or Button. Activates GM controls and returns from submenus. Omit parameterName and value."},
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this external write call."},
             "avatarPath": {"type": "string", "description": "Optional exact avatar hierarchy path; required only when multiple managers are connected."},
             "parameterName": {"type": "string", "description": "Exact existing Gesture Manager runtime parameter, for example VelocityZ or Grounded."},

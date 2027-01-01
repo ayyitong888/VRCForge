@@ -6,7 +6,6 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from backend.common import values as backend_values
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -86,23 +85,17 @@ def test_remaining_scene_plans_preserve_reported_path(tool, key):
     ("gesture_manager_set_parameter_sync", "avatarPath"),
     ("gesture_manager_enter_play_mode_sync", "avatarPath"),
 ])
-def test_select_scene_object_handler_preserves_reported_path(handler, key):
-    filename = "backend/unity/backup.py" if handler == "toggle_scene_object_sync" else "backend/unity/observation.py"
-    source = (ROOT / filename).read_text(encoding="utf-8-sig")
-    function = next(node for node in ast.parse(source).body
-                    if isinstance(node, ast.FunctionDef) and node.name == handler)
+def test_select_scene_object_handler_preserves_reported_path(handler, key, monkeypatch):
+    from backend.unity import backup, observation
+
     calls = []
-    namespace = {
-        "Any": object,
-        "load_dashboard_settings": lambda value: value,
-        "build_agent_connection_request": lambda value: value,
-        "ensure_dict_payload": backend_values.ensure_dict_payload,
-        "backend_values": backend_values,
-        "invoke_unity_mcp": lambda settings, tool, arguments, **kwargs: calls.append(arguments) or SimpleNamespace(exit_code=0, payload={"ok": True}),
-        "unity_outfits": SimpleNamespace(toggle_scene_object_direct=lambda settings, request: calls.append(request) or {"ok": True}),
-        "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args: None),
-    }
-    exec(compile(ast.Module(body=[function], type_ignores=[]), filename, "exec"), namespace)
+    owner = backup if handler == "toggle_scene_object_sync" else observation
+    monkeypatch.setattr(owner, "load_dashboard_settings", lambda value: value, raising=False)
+    monkeypatch.setattr(observation, "invoke_unity_mcp", lambda settings, tool, arguments, **kwargs:
+                        calls.append(arguments) or SimpleNamespace(exit_code=0, payload={"ok": True}))
+    monkeypatch.setattr(backup.unity_outfits, "toggle_scene_object_direct", lambda settings, request:
+                        calls.append(request) or {"ok": True})
+    monkeypatch.setattr(backup, "DASHBOARD_LOGS", SimpleNamespace(emit_log=lambda *args: None), raising=False)
     path = "Avatar/Outfit/Part "
-    namespace[handler]({key: path, "active": False, "parameterName": "VelocityX", "value": 1})
+    getattr(owner, handler)({key: path, "active": False, "parameterName": "VelocityX", "value": 1})
     assert calls[0][key] == path
