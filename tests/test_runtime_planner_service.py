@@ -3989,101 +3989,104 @@ def test_gateway_runtime_planner_binding_is_single_assignment(tmp_path: Path) ->
 
 
 def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
-    source = planner_source()
-    tree = ast.parse(source)
-    owner = next(
-        item for item in tree.body if isinstance(item, ast.ClassDef) and item.name == "RuntimePlannerService"
-    )
-    self_attributes = {
-        item.attr
-        for item in ast.walk(owner)
-        if isinstance(item, ast.Attribute)
-        and isinstance(item.value, ast.Name)
-        and item.value.id == "self"
-    }
+    from inspect import getmembers, isfunction
+    from backend.agent.tool_actions import TurnToolDispatch
+    from backend.host import composition
 
-    metadata_accesses = [
-        ast.unparse(item)
-        for item in ast.walk(tree)
-        if isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
-        and item.func.id == "getattr"
-    ]
-    assert sorted(metadata_accesses) == sorted([
-        "getattr(exc, 'code', None)",
-        "getattr(exc, 'commit_state', '')",
-        "getattr(exc, 'external_error', None)",
-        "getattr(exc, 'no_more_retry', False)",
-        "getattr(exc, 'provider_usage', None)",
-        "getattr(exc, 'provider_usage', {})",
-        "getattr(exc, 'raw_result', None)",
-        "getattr(exc, 'response', None)",
-        "getattr(exc, 'retry_headers', None)",
-        "getattr(exc, 'status_code', None)",
-        "getattr(exc, 'stream_error_code', None)",
-        "getattr(exc, 'stream_error_code', None)",
-        "getattr(exc, 'stream_error_code', None)",
-        "getattr(exc, 'stream_error_code', None)",
-        "getattr(exc, 'stream_error_code', None)",
-        "getattr(exc, 'stream_error_message', None)",
-        "getattr(exc, 'stream_error_message', None)",
-        "getattr(exc, 'stream_error_message', None)",
-        "getattr(exc, 'stream_started', None)",
-        "getattr(exc, 'stream_started', None)",
-        "getattr(exc.__cause__, 'retry_headers', None)",
-        "getattr(getattr(exc, 'response', None), 'status_code', None)",
-        "getattr(getattr(source, 'response', None), 'headers', None)",
-        "getattr(getattr(source, 'response', None), 'status_code', None)",
-        "getattr(module, attr_name, None)",
-        "getattr(native_turn, 'input_measurement', None)",
-        "getattr(native_turn, 'input_measurement', None)",
-        "getattr(native_turn, 'persist_scan_result_policy', None)",
-        "getattr(native_turn, 'provider_turn_state', None)",
-        "getattr(native_turn, 'retain_recovery', None)",
-        "getattr(native_turn, 'retain_recovery_catalog', None)",
-        "getattr(part, 'code', None)",
-        "getattr(part, 'error', None)",
-        "getattr(provider_errors.transport_error(exc), 'response_format', None)",
-        "getattr(provider_exc, 'provider_usage', None)",
-        "getattr(response, 'body', None)",
-        "getattr(response, 'is_stream_consumed', False)",
-        "getattr(self.binding, 'refresh_request', None)",
-        "getattr(self.source, 'read_tools', self.source.read)",
-        "getattr(source, 'body', None)",
-        "getattr(source, 'details', None)",
-        "getattr(source, 'headers', None)",
-        "getattr(source, 'response', None)",
-        "getattr(source, 'response', None)",
-        "getattr(source, 'response', None)",
-        "getattr(source, 'response_format', None)",
-        "getattr(source, 'response_json', None)",
-        "getattr(source, 'status_code', None)",
-        "getattr(transport, 'code', None)",
-    ])
-    assert "__getattr__" not in source
-    assert "_impl" not in source
-    assert source.count("sys.modules") == 1 and "module = sys.modules.get(module_name)" in source
-    assert "host:" not in source
-    assert "\bAny\b" not in source
-    referenced_attributes = {item.attr for item in ast.walk(tree) if isinstance(item, ast.Attribute)}
-    assert not referenced_attributes.intersection(
-        {
-            "execute_shell",
-            "execute_approved_shell",
-            "request_approval",
-            "apply_approved",
-            "desktop_action",
-            "vision_analyze",
-            "runtime_message",
-            "runtime_session",
-        }
-    )
-    assert self_attributes.intersection({"_catalog", "_desktop", "_model", "_compactor", "turn_scope"}) == {
-        "_catalog",
-        "_desktop",
-        "_model",
-        "_compactor",
-        "turn_scope",
-    }
+    gateway = composition.AGENT_GATEWAY
+    planner = gateway.turns.runtime_planner
+    assert planner is composition.RUNTIME_PLANNER
+    desktop = planner.projection.desktop
+    with pytest.raises(TypeError, match="host"):
+        RuntimePlannerService(catalog=composition.RUNTIME_CATALOG, desktop=desktop, host=gateway)
+
+    # The production binding is one-way. Only the observation adapter crosses the desktop boundary.
+    assert not hasattr(type(planner), "__getattr__")
+    for name, port in vars(planner).items():
+        assert port is not gateway and port is not gateway.turns and not isinstance(port, TurnToolDispatch), name
+        assert port is None or all(port is not owner for owner in vars(gateway.turns).values()), name
+    failure = {"status": "cancelled", "error": "cancelled by user", "result": {}}
+    assert failure["error"] in desktop.summarize_action_result(failure)
+    assert not hasattr(desktop, "request_desktop_action")
+    for operation, _ in getmembers(TurnToolDispatch, isfunction):
+        if operation.startswith("execute_"):
+            assert not hasattr(planner, operation), operation
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("revoke_writer", [False, True])
+def test_native_preview_receipt_can_only_propose_a_currently_authorized_write(
+    tmp_path: Path, monkeypatch, batch, revoke_writer,
+) -> None:
+    from unittest.mock import create_autospec, patch
+    from agent_runtime_native_turn import NativeRuntimeTurn
+    from backend.agent.contracts import DesktopPlanningObservationPort
+    from backend.agent.tool_actions import TurnToolDispatch
+    from backend.host import composition
+    from backend.tools.contracts import PlannerCatalogPort
+    from backend.unity.transaction_contract import NAME as TRANSACTION
+    from tests.test_agent_runtime_session_state import make_state
+
+    class UnavailableHost:
+        def __getattr__(self, name):
+            pytest.fail(f"Planner reached into the host for {name}")
+
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", UnavailableHost())
+    schema = {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}
+    preview = PlannerTool("preview_edit", "Preview.", "read", "registered_preview", write=False,
+                          preview_for="edit", input_schema=schema)
+    writer = PlannerTool("edit", "Edit.", "write", "registered_edit", write=True, batch_boundary="", input_schema=schema)
+    transaction = PlannerTool("edit_group", "Group.", "write", TRANSACTION, write=True)
+    tools = (preview, writer, transaction)
+    catalog = create_autospec(PlannerCatalogPort, instance=True, spec_set=True)
+    catalog.read.return_value = PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools)
+    args = {"mode": "preview", "target": "selected"}
+    step = {"id": "inspect", "tool": writer.name, "arguments": args}
+    model = NativeModel(native_call("call_batch", json.dumps({"steps": [step]}), "preview") if batch
+                        else native_tool_call(writer.name, args, "preview"))
+    desktop = create_autospec(DesktopPlanningObservationPort, instance=True, spec_set=True)
+    planner = RuntimePlannerService(catalog=catalog, desktop=desktop, model=model)
+    state, _ = make_state()
+    rows = []
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "session", "turn", "binding",
+                             "inspect", rows, None, None, None)
+
+    def plan(on_reply=None):
+        return planner.plan_agent_turn("inspect", {"projectRoot": str(tmp_path)}, {},
+                                       exposure_layer=EXPOSURE_LAYER_EXECUTION, native_turn=turn, on_model_reply=on_reply)
+
+    with patch.object(TurnToolDispatch, "execute_supervised_write", autospec=True) as execute:
+        proposal = plan()
+        assert proposal["skillNeeded"] and proposal["skillTool"] == preview.runtime_name
+        assert not proposal["writeNeeded"] and not proposal["shellNeeded"] and not rows
+        step_id = step["id"] if batch else ""
+        assert not turn.preview_plans.reference_for("preview", step_id)
+        rows.append({"tool": proposal["skillTool"], "status": "executed",
+                     "outcome": {"status": "ok"}, "result": {"ok": True, "target": "selected"}})
+        turn.settle()
+        receipt = turn.snapshot()["messages"][-1]
+        assert receipt["tool_call_id"] == "preview"
+        ref = json.loads(receipt["content"])["observations"][0]["planRef"]
+        assert ref and ref == turn.preview_plans.reference_for("preview", step_id)
+
+        # The writer stays routable even if its permission changes while the model is answering.
+        def revoke():
+            catalog.read.return_value = PlannerCatalogSnapshot(visible_tools=(preview, transaction), routable_tools=tools)
+            return True
+
+        model.message = native_call("call_batch", json.dumps({"steps": [{"planRef": ref}]}), "apply")
+        result = plan(revoke if revoke_writer else None)
+        execute.assert_not_called()
+        assert not desktop.mock_calls
+        if revoke_writer:
+            assert result["argumentValidation"]["issues"][0]["code"] == "mode"
+            assert not result["writeNeeded"] and not result["skillNeeded"] and not result["shellNeeded"]
+        else:
+            assert result["writeNeeded"] and result["writeTool"] == TRANSACTION
+            assert not result["skillNeeded"] and not result["shellNeeded"]
+            member, = result["writeParams"]["members"]
+            assert member["tool"] == writer.runtime_name
+            assert member["arguments"]["target"] == args["target"]
 
 
 def test_schema_projection_preserves_literal_data_and_named_definitions():
