@@ -1,25 +1,16 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import { build } from "esbuild";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const sourcePath = path.join(root, "src/lib/context-compaction.ts");
-const source = await readFile(sourcePath, "utf8");
-const transpiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: sourcePath,
-}).outputText;
-const policy = await import(`data:text/javascript;base64,${Buffer.from(transpiled).toString("base64")}`);
-const stateSourcePath = path.join(root, "src/lib/chat-compaction-state.ts");
-const stateSource = await readFile(stateSourcePath, "utf8");
-const stateTranspiled = ts.transpileModule(stateSource, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: stateSourcePath,
-}).outputText;
-const statePolicy = await import(`data:text/javascript;base64,${Buffer.from(stateTranspiled).toString("base64")}`);
+const { outputFiles } = await build({
+  stdin: { resolveDir: process.cwd(), contents: `
+    export * as policy from "./src/lib/context-compaction";
+    export * as statePolicy from "./src/lib/chat-compaction-state";
+    export { buildContextUsageFromRuntime } from "./src/lib/conversation-utils";
+  ` },
+  bundle: true, write: false, format: "esm",
+});
+const { policy, statePolicy, buildContextUsageFromRuntime } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
 
 test("a recovered pressure receipt leaves the transcript and session identity intact", () => {
   const { applyContextPressureReceipt, contextPressureRatio } = statePolicy;
@@ -69,23 +60,6 @@ test("a previous compaction cancellation or auto failure stops appearing after a
   const manualFailed = { ...autoFailed, trigger: "manual" };
   assert.equal(chatCompactionStatusForDisplay(manualFailed, [newer]), manualFailed);
 });
-
-const boundaryStart = source.indexOf("export function contextUsageBoundaryItemId");
-const usageStart = source.indexOf("export function latestContextWindowUsage");
-const usageEnd = source.indexOf("export function projectRuntimeCompactionItems", usageStart);
-const usageHarness = boundaryStart >= 0 && usageStart >= 0
-  ? `${source.slice(boundaryStart, usageEnd)}
-export { contextUsageBoundaryItemId, latestContextWindowUsage };
-`
-  : `function contextUsageBoundaryItemId() { throw new Error("RED: contextUsageBoundaryItemId is not implemented"); }
-function latestContextWindowUsage() { throw new Error("RED: latestContextWindowUsage is not implemented"); }
-export { contextUsageBoundaryItemId, latestContextWindowUsage };
-`;
-const usageCompiled = ts.transpileModule(usageHarness, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: "conversation-utils.ts",
-}).outputText;
-const conversationPolicy = await import(`data:text/javascript;base64,${Buffer.from(usageCompiled).toString("base64")}`);
 
 const knownWindow = (limit = 1000) => ({ limit, known: true, source: "provider" });
 const decisionAt = (tokens, options = {}) => policy.evaluateCompactionBudget({
@@ -493,10 +467,10 @@ test("current occupancy excludes retained pre-compaction usage and accepts a pos
     { id: "compact-1", type: "compact", text: "compressed", createdAt: "2026-10-14T02:24:00.000Z", contextUsageBoundaryItemId: "retained-agent", summarizedItemIds: [] },
     { id: "retained-agent", type: "agent", createdAt: "2026-10-14T02:23:59.000Z", response: { contextUsage: oldUsage } },
   ];
-  assert.equal(conversationPolicy.latestContextWindowUsage(items), undefined,
+  assert.equal(policy.latestContextWindowUsage(items), undefined,
     "a retained pre-compaction receipt must not become current occupancy");
   items.push({ id: "new-agent", type: "agent", createdAt: "2026-10-14T02:24:01.000Z", response: { contextUsage: newUsage } });
-  assert.deepEqual(conversationPolicy.latestContextWindowUsage(items), newUsage);
+  assert.deepEqual(policy.latestContextWindowUsage(items), newUsage);
 });
 
 test("explicit boundary ids work without item timestamps", () => {
@@ -506,7 +480,7 @@ test("explicit boundary ids work without item timestamps", () => {
     { id: "retained-agent", type: "agent", response: { contextUsage: { exact: true, inputTokens: 9500 } } },
     { id: "new-agent", type: "agent", response: { contextUsage: newUsage } },
   ];
-  assert.deepEqual(conversationPolicy.latestContextWindowUsage(items), newUsage);
+  assert.deepEqual(policy.latestContextWindowUsage(items), newUsage);
 });
 
 test("clock order and same-millisecond markers do not override boundary position", () => {
@@ -518,10 +492,10 @@ test("clock order and same-millisecond markers do not override boundary position
     { id: "old-marker", type: "compact", text: "old", createdAt: "2026-10-14T02:24:00.000Z", contextUsageBoundaryItemId: "old-agent", summarizedItemIds: [] },
     { id: "old-agent", type: "agent", createdAt: "2026-10-14T02:23:59.000Z", response: { contextUsage: oldUsage } },
   ];
-  assert.deepEqual(conversationPolicy.latestContextWindowUsage(items), undefined,
+  assert.deepEqual(policy.latestContextWindowUsage(items), undefined,
     "max boundary position wins even when marker clocks are reversed");
   items.push({ id: "after-new-marker", type: "agent", createdAt: "2026-10-14T02:24:00.001Z", response: { contextUsage: newUsage } });
-  assert.deepEqual(conversationPolicy.latestContextWindowUsage(items), newUsage);
+  assert.deepEqual(policy.latestContextWindowUsage(items), newUsage);
 });
 
 test("a superseded legacy marker without a boundary does not block a newer generation", () => {
@@ -532,13 +506,13 @@ test("a superseded legacy marker without a boundary does not block a newer gener
     { id: "old-agent", type: "agent", response: { contextUsage: { exact: true, inputTokens: 9000 } } },
     { id: "new-agent", type: "agent", response: { contextUsage: usage } },
   ];
-  assert.deepEqual(conversationPolicy.latestContextWindowUsage(items), usage);
+  assert.deepEqual(policy.latestContextWindowUsage(items), usage);
 });
 
 test("no agent produces an explicit empty boundary and no occupancy", () => {
   const items = [{ id: "user", type: "user", text: "no agent" }];
-  assert.equal(conversationPolicy.contextUsageBoundaryItemId(items), "");
-  assert.equal(conversationPolicy.latestContextWindowUsage([
+  assert.equal(policy.contextUsageBoundaryItemId(items), "");
+  assert.equal(policy.latestContextWindowUsage([
     { id: "compact", type: "compact", text: "empty", createdAt: "2026-10-14T02:24:00.000Z", contextUsageBoundaryItemId: "", summarizedItemIds: [] },
     ...items,
   ]), undefined);
@@ -698,11 +672,18 @@ test("compact protocol coverage survives a known generation plus an unknown rece
   assert.equal(legacyUnknown.cacheCoverage.read.complete, false);
 });
 
-test("conversation meter uses the current request and takes a host-supplied budget before legacy capacity", async () => {
-  const conversationSource = await readFile(path.join(root, "src/lib/conversation-utils.ts"), "utf8");
-  assert.ok(conversationSource.includes("numberOrNull(usage.lastInputTokens)"));
-  assert.ok(conversationSource.includes("hasRuntimeBudget ? numberOrNull(usage.contextLimit)"));
-  assert.ok(conversationSource.includes("resolveContextLimit(modelInfo, userContextWindow)"));
-  assert.ok(conversationSource.includes("ratio >= CONTEXT_AUTO_COMPACT_RATIO"));
-  assert.ok(!conversationSource.includes("const CONTEXT_AUTO_COMPACT_RATIO = 0.92"));
+test("conversation meter uses current input and host capacity before user or provider overrides", () => {
+  const render = (receipt, override) => buildContextUsageFromRuntime({
+    exact: true, inputTokens: 8400, peakInputTokens: 1900, lastInputTokens: 850, ...receipt,
+  }, "provider", "model", { modelContextWindow: 4000 }, key => key, override);
+
+  const atThreshold = render({ contextLimit: 1000 }, 2000);
+  assert.equal(atThreshold.used, 850);
+  assert.equal(atThreshold.limit, 1000);
+  assert.equal(atThreshold.ratio, 0.85);
+  assert.equal(atThreshold.warning, true);
+  assert.equal(render({ contextLimit: 1000, lastInputTokens: 849 }, 2000).warning, false);
+  assert.equal(render({ snapshotSequence: 2 }, 2000).limitKnown, false);
+  assert.equal(render({}, 2000).limit, 2000);
+  assert.equal(render({}).limit, 4000);
 });

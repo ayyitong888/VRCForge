@@ -3,17 +3,30 @@ import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import ts from "typescript";
 import postcss from "postcss";
 import tailwindcss from "tailwindcss";
 import { appSelectOption, openAppSelect } from "./fixtures/app-select.mjs";
 
-const sourceFiles = await readdir("src", { recursive: true });
-for (const file of sourceFiles.filter((name) => /\.tsx?$/.test(name))) {
-  const source = await readFile(`src/${file}`, "utf8");
-  assert.doesNotMatch(source, /<select\b|createElement\(["']select["']\)/, file);
+// Keep the repository-wide structural constraint separate from interaction tests.
+// Parse JSX and createElement calls so examples in strings/comments are harmless.
+for (const file of await readdir("src", { recursive: true })) {
+  if (!file.endsWith(".tsx") && !file.endsWith(".ts")) continue;
+  const tree = ts.createSourceFile(file, await readFile(`src/${file}`, "utf8"), ts.ScriptTarget.Latest);
+  function visit(node) {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      if (ts.isIdentifier(node.tagName)) assert.notEqual(node.tagName.text, "select", file);
+    } else if (ts.isCallExpression(node)) {
+      const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
+      const [type] = node.arguments;
+      if (ts.isIdentifier(callee) && callee.text === "createElement" && type && ts.isStringLiteralLike(type)) {
+        assert.notEqual(type.text, "select", file);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
 }
-const styles = await readFile("src/styles.css", "utf8");
-assert.match(styles, /input\[type="number"\]::-webkit-inner-spin-button,\s*input\[type="number"\]::-webkit-outer-spin-button\s*\{\s*-webkit-appearance:\s*none;\s*margin:\s*0;/);
 
 const bundle = await build({
   stdin: {
@@ -35,6 +48,7 @@ const bundle = await build({
           <label>Page choice <AppSelect value={value} onValueChange={setValue} options={options} /></label>
           <AppSelect aria-label="Locked choice" disabled value="first" options={options} onValueChange={() => {}} />
           <button onClick={() => dialog.current.showModal()}>Open modal</button>
+          <input type="number" aria-label="Quantity" defaultValue="7" style={{ width: 96, height: 28 }} />
           <dialog ref={dialog} style={{position: "fixed", inset: "auto 1rem 1rem auto", margin: 0, overflow: "visible", padding: 16}}>
             <label>Modal choice <AppSelect value={modalValue} onValueChange={setModalValue} options={options} /></label>
           </dialog>
@@ -45,7 +59,7 @@ const bundle = await build({
   },
   bundle: true, write: false, format: "iife", jsx: "automatic",
 });
-const css = await postcss([tailwindcss]).process("@tailwind base;\n@tailwind utilities;", { from: "src/styles.css" });
+const css = await postcss([tailwindcss]).process(await readFile("src/styles.css", "utf8"), { from: "src/styles.css" });
 const theme = await readFile("src/theme.css", "utf8");
 const server = createServer((request, response) => {
   if (request.url === "/fixture.js") {
@@ -105,6 +119,15 @@ try {
   await control.click();
   await page.mouse.click(550, 405);
   assert.equal(await control.getAttribute("aria-expanded"), "false");
+
+  const quantity = page.getByRole("spinbutton", { name: "Quantity" });
+  const size = await quantity.boundingBox();
+  for (const fraction of [0.25, 0.75]) {
+    await quantity.click({ position: { x: size.width - 8, y: size.height * fraction } });
+    assert.equal(await quantity.inputValue(), "7", "the native spinner must not change a value on edge clicks");
+  }
+  await quantity.press("ArrowUp");
+  assert.equal(await quantity.inputValue(), "8", "keyboard number editing remains available");
 
   await page.getByRole("button", { name: "Open modal" }).click();
   const modal = page.getByRole("dialog");

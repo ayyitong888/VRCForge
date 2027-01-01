@@ -24,7 +24,7 @@ const server = createServer(async (request, response) => {
 let browser;
 const pageErrors = [];
 try {
-  await build({ logLevel: "error", build: { outDir: scratch, minify: false } });
+  await build({ configLoader: "runner", cacheDir: resolve(scratch, "cache"), logLevel: "error", build: { outDir: scratch, minify: false } });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
@@ -34,6 +34,13 @@ try {
   page.on("console", (message) => {
     if (message.type() === "error" && /Error:|vrcforge:/.test(message.text())) pageErrors.push(message.text());
   });
+  const projects = [
+    { path: "D:/Fixture/FirstProject", name: "FirstProject", projectType: "unity", sources: ["custom"] },
+    { path: "D:/Fixture/OtherProject", name: "OtherProject", projectType: "unity", sources: ["custom"] },
+  ];
+  const tools = { status: "ok", detail: { readiness: { ready: true }, vrcForgeToolsCount: 37 } };
+  const readiness = [];
+  let scopedProject = projects[1].path;
   const messages = [];
   const writes = [];
   const probes = [];
@@ -48,9 +55,13 @@ try {
     }
     if (url.origin === origin) return route.continue();
     if (!url.pathname.startsWith("/api/")) return route.abort();
-    const health = { ok: true, version: "fixture", components: {}, projects: { projects: [] }, state: {} };
+    const health = { ok: true, version: "fixture", components: { vrcForgeUnityTools: tools }, projects: { projects }, state: {} };
     let json = { ok: true, tasks: [], actions: [], questions: [], runs: [], items: [], sources: [], settings: {}, approvals: [] };
     switch (url.pathname) {
+      case "/api/app/unity/readiness/refresh":
+        readiness.push(route.request().postDataJSON()?.projectPath);
+        json = { ok: true, projectPath: scopedProject, components: { vrcForgeUnityTools: tools } };
+        break;
       case "/api/app/bootstrap":
         json = { ok: true, app: { name: "VRCForge" }, health, apiConfig, permission: { pending: [] }, approvals: [] };
         break;
@@ -78,7 +89,13 @@ try {
   });
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   const languageGate = page.locator("[data-vrcforge-onboarding-language-gate]");
-  await languageGate.waitFor();
+  const cannotDismiss = async modal => {
+    await modal.waitFor();
+    await page.keyboard.press("Escape");
+    await page.mouse.click(2, 2);
+    assert.equal(await modal.isVisible(), true);
+  };
+  await cannotDismiss(languageGate);
   assert.equal(await languageGate.locator('[data-vrcforge-onboarding-language-option="ja-JP"]').getAttribute("aria-pressed"), "true");
   const skipLanguage = languageGate.locator("[data-vrcforge-onboarding-skip]");
   assert.equal(await skipLanguage.count(), 1, "a new user can enter the workspace without confirming a language");
@@ -89,10 +106,35 @@ try {
   // Exercise the independent explicit language-selection path on a fresh launch.
   await page.evaluate(() => localStorage.removeItem("vrcforge_onboarded"));
   await page.reload({ waitUntil: "domcontentloaded" });
-  await languageGate.locator('[data-vrcforge-onboarding-language-option="en-US"]').click();
+  const locales = ["zh-CN", "zh-TW", "ja-JP", "en-US"];
+  for (const locale of locales) {
+    const option = languageGate.locator(`[data-vrcforge-onboarding-language-option="${locale}"]`);
+    await option.click();
+    assert.equal(await option.getAttribute("aria-pressed"), "true");
+    assert.equal(await option.getAttribute("data-state"), "selected");
+    assert.equal(await languageGate.locator('[aria-pressed="true"]').count(), 1);
+    assert.equal(await option.locator("svg").count(), 1);
+    const idle = languageGate.locator('[data-state="idle"]').first();
+    assert.equal(await idle.getAttribute("aria-pressed"), "false");
+    assert.notEqual(await option.evaluate(el => getComputedStyle(el).backgroundColor), await idle.evaluate(el => getComputedStyle(el).backgroundColor));
+  }
   await languageGate.locator("[data-vrcforge-onboarding-language-continue]").click();
   const overlay = page.locator("[data-vrcforge-onboarding]");
-  await overlay.waitFor();
+  await cannotDismiss(overlay);
+  const checklist = overlay.locator("[data-vrcforge-onboarding-checklist]");
+  const steps = checklist.locator("[data-vrcforge-onboarding-checklist-item]");
+  const current = checklist.locator('[aria-current="step"]');
+  const providerStep = steps.first();
+  assert.equal(await current.getAttribute("data-position"), "current");
+  assert.equal(await providerStep.getAttribute("data-state"), "pending");
+  assert.equal(await providerStep.locator("svg circle").count(), 1);
+  assert.equal(await steps.nth(1).getAttribute("data-position"), "other");
+  assert.notEqual(await providerStep.evaluate(el => getComputedStyle(el).backgroundColor),
+    await steps.nth(1).evaluate(el => getComputedStyle(el).backgroundColor));
+  await overlay.getByRole("combobox", { name: "Language" }).click();
+  assert.deepEqual((await page.getByRole("option").evaluateAll(entries => entries.map(el => el.dataset.value))).sort(), locales.slice().sort());
+  await page.keyboard.press("Escape");
+  assert.equal(await overlay.locator("[data-vrcforge-onboarding-skip]").isVisible(), true);
   assert.equal(await page.evaluate(() => localStorage.getItem("vrcforge-locale")), "en-US");
   await overlay.getByRole("button", { name: "Set up internal AI" }).click();
   const continueChip = page.getByRole("button", { name: /Continue Onboarding/ });
@@ -171,6 +213,12 @@ try {
   }
   await actions.getByRole("button", { name: "Test connection", exact: true }).click();
   await overlay.getByText("Connection test passed", { exact: true }).waitFor();
+  assert.equal(await providerStep.getAttribute("data-state"), "done");
+  assert.equal(await providerStep.getAttribute("aria-current"), "step");
+  assert.equal(await providerStep.locator("svg path").count(), 1);
+  assert.equal(await providerStep.locator("svg circle").count(), 0);
+  assert.notEqual(await providerStep.locator("svg").evaluate(el => getComputedStyle(el).color),
+    await steps.nth(1).locator("svg").evaluate(el => getComputedStyle(el).color));
   await overlay.getByRole("button", { name: "Next", exact: true }).click();
   assert.deepEqual(probes, ["fixture-model"]);
   assert.equal(writes.length, 1);
@@ -178,7 +226,23 @@ try {
   const selectProject = overlay.getByRole("button", { name: "Select Project", exact: true });
   assert.ok(await selectProject.isVisible());
   assert.equal(await overlay.getByRole("button", { name: "Ask for setup help" }).count(), 0);
+  assert.equal(await current.getAttribute("data-state"), "pending", "a nonempty project list is not a selection");
   await selectProject.click();
+  await page.getByRole("dialog").getByRole("button", { name: /FirstProject/ }).click();
+  await overlay.waitFor();
+  assert.equal(await current.getAttribute("data-state"), "done");
+  await overlay.getByRole("button", { name: "Next", exact: true }).click();
+  await overlay.getByText(/Keep Unity open/).waitFor();
+  assert.equal(await current.getAttribute("data-state"), "pending", "readiness from another project must not satisfy this one");
+  assert.doesNotMatch(await overlay.innerText(), /\/\s*68\b/);
+  assert.equal(readiness.at(-1), projects[0].path);
+  scopedProject = projects[0].path;
+  await overlay.getByRole("button", { name: "Retry", exact: true }).click();
+  await overlay.getByText(/Connected to Unity/).waitFor();
+  assert.equal(await current.getAttribute("data-state"), "done");
+  assert.equal(await steps.count(), 3);
+  assert.equal(await steps.locator('svg circle').count(), 0);
+  assert.equal(readiness.at(-1), projects[0].path);
   assert.deepEqual(messages, []);
   assert.deepEqual(pageErrors, []);
   console.log("PASS cold onboarding, read-only Azure, Bailian save and verification, legacy language, manual MCP, project selection without chat");

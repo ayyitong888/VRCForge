@@ -70,25 +70,6 @@ def test_external_gateway_binds_trusted_caller_for_provider_independent_readines
     assert result["result"]["readyForUnityWork"] is True
 
 
-def test_onboarding_requires_exact_selected_project_and_health_readiness() -> None:
-    app_source = (ROOT / "src" / "App.tsx").read_text(encoding="utf-8")
-    overlay_source = (
-        ROOT / "src" / "components" / "onboarding" / "onboarding-overlay.tsx"
-    ).read_text(encoding="utf-8")
-
-    assert "isVrcForgeUnityToolsReady(" in app_source
-    assert "normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath)" in app_source
-    assert "useScopedUnityReadiness(endpoint, workspaceUnityProjectPath, probeWorkspaceUnity)" in app_source
-    assert "scopedUnityReadiness.components.vrcForgeUnityTools" in app_source
-    assert "onboardingSelectedProjectReady && vrcForgeToolsReady" in app_source
-    assert "projectItems.length" not in app_source[app_source.index("const onboardingSelectedProjectReady") : app_source.index("const onboardingUnityToolsReady")]
-    assert 't("onboarding.importAndSelectProject")' in overlay_source
-    assert 't("onboarding.keepUnityOpen", { count: unityToolsCount })' in overlay_source
-    assert 't("onboarding.retryConnection")' in overlay_source
-    assert 't("onboarding.toolsConnected", { count: unityToolsCount })' in overlay_source
-    assert "total: 68" not in overlay_source
-
-
 def test_all_onboarding_locales_include_inline_import_connection_guidance() -> None:
     for locale_path in sorted((ROOT / "src" / "locales").glob("*.json")):
         locale = json.loads(locale_path.read_text(encoding="utf-8"))

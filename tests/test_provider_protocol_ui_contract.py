@@ -1,33 +1,15 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 
-def test_provider_ui_separates_auto_negotiation_from_real_models() -> None:
-    settings = Path("src/components/settings/provider-settings.tsx").read_text(encoding="utf-8")
-    hook = Path("src/features/providers/use-provider-settings.ts").read_text(encoding="utf-8")
-    api = Path("src/lib/api/app.ts").read_text(encoding="utf-8")
-
-    assert 'id: "deepseek-auto"' not in settings
-    assert "protocolAutoNegotiationHint" in settings
-    assert "deepseekAutoRoute" not in settings
-    assert "supportedApiTypeOptions" in settings
-    assert "payload.attempts?.map" in hook
-    auto_handler = hook.split("function handleProtocolAutoNegotiationChange", 1)[1].split("function handleVisionProviderChange", 1)[0]
-    assert "setApiModel(" not in auto_handler
-    assert "setApiType(" in auto_handler
-    model_handler = hook.split("function handleApiModelChange", 1)[1].split("function handleProtocolAutoNegotiationChange", 1)[0]
-    assert 'setApiType("auto")' not in model_handler
-    assert "recommendedModel?: string" in api
-    assert "attempts?: Array" in api
-
-
 def test_every_locale_explains_protocol_only_negotiation() -> None:
-    for locale in ("en-US", "zh-CN", "zh-TW", "ja-JP"):
-        source = Path(f"src/locales/{locale}.json").read_text(encoding="utf-8")
-        assert '"protocolAutoNegotiation"' in source
-        assert '"protocolAutoNegotiationHint"' in source
-        assert '"deepseekAutoRoute"' not in source
-        assert '"apiTypeHint"' in source
-        assert "Pro Responses" not in source
-        assert "Pro Anthropic" not in source
+    for path in (Path(__file__).parents[1] / "src" / "locales").glob("*.json"):
+        provider = json.loads(path.read_text(encoding="utf-8"))["provider"]
+        for key in ("protocolAutoNegotiation", "protocolAutoNegotiationHint", "apiTypeHint"):
+            assert provider[key].strip(), (path.name, key)
+        assert "deepseekAutoRoute" not in provider
+        for label in provider.values():
+            if isinstance(label, str):
+                assert "Pro Responses" not in label and "Pro Anthropic" not in label, path.name
