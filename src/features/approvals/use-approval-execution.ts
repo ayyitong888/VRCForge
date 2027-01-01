@@ -127,7 +127,7 @@ export function useApprovalExecution({
     const taskSessionId = approval.taskContext?.sessionId?.trim() || "";
     const ownerChatId = chatIdForSessionId(taskSessionId);
     if (!taskSessionId || !ownerChatId) {
-      setRuntimeNotice(t("approval.ownerUnavailable"));
+      setRuntimeNotice(t("chat.linkTargetMissing"));
       return;
     }
     const target = approval.targetTool || t("approval.thisApproval");

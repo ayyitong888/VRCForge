@@ -155,89 +155,13 @@ def test_external_stdio_import_closure_survives_packaging(tmp_path: Path) -> Non
     assert responses[3]["result"]["structuredContent"]["issues"][0]["path"] == "query"
 
 
-def test_desktop_project_selection_is_confirmed_before_unity_readiness() -> None:
-    commands = (REPO_ROOT / "src-tauri" / "src" / "commands.rs").read_text(
-        encoding="utf-8"
-    )
-    api = (REPO_ROOT / "src" / "lib" / "api" / "app.ts").read_text(
-        encoding="utf-8"
-    )
-    hook = (
-        REPO_ROOT / "src" / "app" / "navigation" / "use-dashboard-project-selection.ts"
-    ).read_text(encoding="utf-8")
-
-    assert '"/api/state".to_string()' in commands
-    assert 'serde_json::json!({"projectPath": request.project_path})' in commands
-    assert '"select_unity_project"' in api
-    assert hook.index("await selectUnityProject(endpoint, projectPath)") < hook.index(
-        "await refreshUnityReadiness(endpoint)"
-    )
-    assert "state.selectedProjectPath" in hook
-    # General and empty workspaces are exercised by test_dashboard_project_selection_browser.mjs.
-    assert "confirmedProjectPath" in hook
-    assert "normalizeProjectPathKey(confirmedProjectPath)" in hook
-    assert "normalizedConfirmedProjectPath === normalizedProjectPath" in hook
-
-
-def test_desktop_restores_authoritative_project_without_guessing_first_item() -> None:
-    app = (REPO_ROOT / "src" / "App.tsx").read_text(encoding="utf-8")
-    types = (REPO_ROOT / "src" / "lib" / "api" / "types.ts").read_text(encoding="utf-8")
-
-    restored = app.index("bootstrap?.health.state?.selectedProjectPath")
-    applied = app.index("setActiveProjectPath(authoritativeSelectedProjectPath)")
-    assert restored < applied
-    assert "activeMcpProjects.length === 1" not in app
-    assert "setActiveProjectPath(projectKey(projectItems[0]))" not in app
-    assert "state?: ProjectSelectionState" in types
-
-
-def test_user_requested_temporary_chat_is_not_overwritten_by_authoritative_project() -> None:
-    app = (REPO_ROOT / "src" / "App.tsx").read_text(encoding="utf-8")
-
-    helper = app.index("function openTemporaryChat()")
-    marks_initialization_complete = app.index("projectInitRef.current = true;", helper)
-    clears_project_scope = app.index("newTemporaryChat();", marks_initialization_complete)
-    restore_guard = app.index(
-        "if (projectInitRef.current || activeProjectPath || !authoritativeSelectedProjectPath)"
-    )
-    authoritative_restore = app.index("setActiveProjectPath(authoritativeSelectedProjectPath)")
-
-    assert helper < marks_initialization_complete < clears_project_scope
-    assert restore_guard < authoritative_restore
-    assert "onNewTemporaryChat={openTemporaryChat}" in app
-
-
-def test_app_approval_actions_keep_the_pending_items_exact_project_scope() -> None:
-    hook = (
-        REPO_ROOT / "src" / "features" / "approvals" / "use-approval-execution.ts"
-    ).read_text(encoding="utf-8")
-
-    assert "const approvalScope = scopeForApproval(approval.id);" in hook
-    assert "const approvalScope = scopeForApproval(approvalId, allowFutureCategory);" in hook
-    assert hook.count("const approvalScope = scopeForApproval(approvalId);") == 1
-    assert "approveAgentApproval(endpoint, approvalId, approvalScope)" in hook
-    assert "rejectAgentApproval(endpoint, approvalId, approvalScope)" in hook
-    assert "? approval.projectRoot?.trim() || \"\"" in hook
-    assert ": activeRuntimeProjectPath.trim();" in hook
-    assert "expectedProjectRoot: projectRoot || undefined" in hook
-
-
-def test_approval_allow_split_button_keeps_allow_once_primary_and_future_scoped() -> None:
-    split_button = (
-        REPO_ROOT / "src" / "components" / "approvals" / "approval-allow-split-button.tsx"
-    ).read_text(encoding="utf-8")
-    scoped_card = (
-        REPO_ROOT / "src" / "components" / "approvals" / "scoped-pending-approval-card.tsx"
-    ).read_text(encoding="utf-8")
-    pending_strip = (
-        REPO_ROOT / "src" / "components" / "approvals" / "pending-approvals-strip.tsx"
-    ).read_text(encoding="utf-8")
-
-    assert 'onClick={() => onApprove(approvalId)}' in split_button
-    assert "onApprove(approvalId, true);" in split_button
-    assert 'aria-haspopup="menu"' in split_button
-    assert "ApprovalAllowSplitButton" in scoped_card
-    assert "ApprovalAllowSplitButton" in pending_strip
+# The browser tests for dashboard selection, sidebar navigation, approval revision
+# and the allow menu exercise the actual React owners and transport calls.
+def test_tauri_project_selection_targets_the_state_endpoint() -> None:
+    commands = (REPO_ROOT / "src-tauri" / "src" / "commands.rs").read_text(encoding="utf-8")
+    selection = commands.split("pub async fn select_unity_project(", 1)[1].split("#[tauri::command]", 1)[0]
+    assert '"/api/state".to_string()' in selection
+    assert 'serde_json::json!({"projectPath": request.project_path})' in selection
 
 
 def test_tauri_approval_command_moves_blocking_backend_request_off_the_ui_thread() -> None:

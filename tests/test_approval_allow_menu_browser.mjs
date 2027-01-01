@@ -133,6 +133,15 @@ try {
   await future.click();
   assert.deepEqual(await page.evaluate(() => window.approvals), [["fixture", true]]);
   assert.equal(await page.getByRole("menu").count(), 0);
+  await page.evaluate(() => window.setApprovalLocale("en-US"));
+  for (const surface of ["[data-fixture-chat]", sidebar]) {
+    await page.locator(surface).getByRole("button", { name: "Allow once", exact: true }).first().click();
+  }
+  await open(sidebar);
+  await page.getByRole("menuitem", { name: "Always allow this category" }).click();
+  assert.deepEqual(await page.evaluate(() => window.approvals), [
+    ["fixture", true], ["fixture"], ["fixture"], ["fixture", true],
+  ], "only the explicit menu choice can grant future approvals");
   console.log("Approval menus fit both surfaces and send the intended approval callback.");
 } finally {
   await browser.close();

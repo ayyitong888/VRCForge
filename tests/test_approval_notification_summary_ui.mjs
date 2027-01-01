@@ -234,18 +234,7 @@ for (const { approval, expected } of sensitiveCases) {
   assert.equal(presentation.notificationSummary.includes(secretMarker), false);
 }
 
-const app = await read("src/features/attention/use-approval-notifications.ts");
-assert.match(
-  app,
-  /notificationBody",\s*\{\s*summary:\s*presentation\.notificationSummary\s*\}/,
-  "the native approval notification must include the bounded user-facing action summary",
-);
-assert.doesNotMatch(
-  app,
-  /notificationBody",\s*\{[^}]*technicalDetails/,
-  "native notifications must not expose raw approval details",
-);
-
+// test_notification_actions_browser checks the title, summary and privacy at the native notification boundary.
 for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
   const messages = JSON.parse(await read(`src/locales/${locale}.json`));
   assert.match(messages.approval.notificationBody, /\{\{summary\}\}/);

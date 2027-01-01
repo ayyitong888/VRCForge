@@ -5,7 +5,6 @@ import { build } from "esbuild";
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const mocks = {
   "../../lib/notification-sound-delivery": "export async function playNotificationSoundOnce(){return true}",
-  "react-i18next": "const t=k=>k; export const useTranslation=()=>({t})",
   "@tauri-apps/api/event": `export async function listen(name,fn) {
     calls.push(["listen",name]); listeners[name]=fn; return ()=>delete listeners[name];
   }`,
@@ -27,16 +26,28 @@ const bundle = await build({
     import { useNotificationActions } from "./src/features/attention/use-notification-actions";
     import { useBackgroundGoalRuns } from "./src/features/attention/use-background-goal-runs";
 
+    import i18n from "i18next";
+    import { initReactI18next } from "react-i18next";
+    import en from "./src/locales/en-US.json";
+    await i18n.use(initReactI18next).init({ lng: "en", resources: { en: { translation: en } } });
     window.calls = [];
+    window.notifications = [];
     const registerInterval = window.setInterval.bind(window);
     window.setInterval = (callback, ms, ...args) => {
       if (ms === 30000) window.pollGoals = callback;
       return registerInterval(callback, ms, ...args);
     };
     window.listeners = {};
-    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => calls.push([cmd, args.request.approvalId]) };
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "show_approval_notification") window.notifications.push(args.request);
+      calls.push([cmd, args.request.approvalId]);
+    } };
     const chats = ["A", "B"].map(id => ({ id, sessionId:id, items:[] }));
-    const approvals = chats.map(({id}) => ({id, status:"pending"}));
+    const approvals = [
+      { id: "A", status: "pending", preview: { command: "run PRIVATE-COMMAND", cwd: "C:/PRIVATE-LOCATION" } },
+      { id: "B", status: "pending", targetTool: "vrcforge_unknown_write",
+        taskContext: { objective: "PRIVATE-GOAL" }, projectRoot: "C:/PRIVATE-PROJECT" },
+    ];
     const question = {questionId:"Q",sessionId:"B",status:"pending"};
     const fail = error => calls.push(["error", String(error)]);
     window.authority = approvals;
@@ -79,6 +90,13 @@ try {
   await page.waitForFunction(()=>calls.some(([cmd])=>cmd==="ack"));
   assert.deepEqual(await page.evaluate(()=>calls.filter(([cmd])=>cmd==="show_approval_notification").map(c=>c[1])),
     ["A","B"],"a pending approval must not depend on selecting its chat");
+  const en = createRequire(import.meta.url)("../src/locales/en-US.json").approval;
+  const notifications = await page.evaluate(() => window.notifications);
+  assert.deepEqual(notifications.map(({ title, body }) => [title, body]), [
+    [en.notificationTitle, en.notificationBody.replace("{{summary}}", en.presentation.commandNotificationSummary)],
+    [en.notificationTitle, en.notificationBody.replace("{{summary}}", en.presentation.genericNotificationSummary)],
+  ]);
+  assert.doesNotMatch(JSON.stringify(notifications), /PRIVATE-/, "the native payload must not include raw approval details");
   const queuedFrames = await page.evaluate(async () => {
     let frames = 0;
     const schedule = window.requestAnimationFrame;
@@ -116,7 +134,7 @@ try {
   await page.evaluate(()=>{window.authority=[];});
   await open("approval",{action:"open",approvalId:"A"});
   assert.deepEqual(await page.evaluate(()=>calls.slice(-6)),[
-    ["upsert","pending"],["question","B","Q"],["snapshot",2],["approval","B"],["snapshot",0],["error","approval.notificationExpired"],
+    ["upsert","pending"],["question","B","Q"],["snapshot",2],["approval","B"],["snapshot",0],["error",en.notificationExpired],
   ]);
   await page.evaluate(()=>dispose());
   assert.deepEqual(await page.evaluate(()=>Object.keys(listeners)),[]);
