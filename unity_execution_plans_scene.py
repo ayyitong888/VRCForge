@@ -292,7 +292,8 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
             ),
         })]
     if target_name == "vrcforge_set_play_mode":
-        return [("vrc_set_play_mode", {"isPlaying": params.get("is_playing", params.get("isPlaying"))})]
+        return [("vrc_set_play_mode", {"isPlaying": params.get("is_playing", params.get("isPlaying")),
+                **({"playModeTransitionId": params["playModeTransitionId"]} if "playModeTransitionId" in params else {})})]
     if target_name in {"vrcforge_add_component", "vrcforge_remove_component", "vrcforge_set_property"}:
         _, component = _component_target(params)
         selector = build_scene_object_selector(params)

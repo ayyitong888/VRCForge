@@ -872,6 +872,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this external write call."},
             "isPlaying": {"type": "boolean", "description": "True to enter Play Mode; false to exit Play Mode."},
+            "playModeTransitionId": {"type": "string", "description": "For conditional exit pass the entry result's /playModeTransitionId. Empty preserves existing Play. Omit for an explicit unconditional request."},
         },
     },
     "vrcforge_handle_unity_editor_dialog": {

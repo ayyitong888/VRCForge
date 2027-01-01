@@ -27,7 +27,7 @@ from backend.unity import (
     import_jobs as unity_import_jobs,
     job_status as unity_job_status,
     observation as unity_observation,
-    observation_schema,
+    observation_schema, observation_wait,
     optimization as unity_optimization,
     parameters as unity_parameters,
     protection as unity_protection,
@@ -407,7 +407,7 @@ def register_writes(
     register_write_handler(
         "vrcforge_start_runtime_observation",
         "When to use: capture multiple GM states and views in one Play. Requires one active Gesture Manager binding to avatarPath. Generic Play alone does not confirm a binding. "
-        "Supply projectPath, avatarPath and stateBatch:{states:[{parameterName,value},...]} for independent settings, two samples per state with a delayed follow-up, automatic full/upper/lower at 512x768 by default, capacity splitting and parameter restoration. settleDelaySeconds sets the minimum delay from each actual write to its paired follow-up sample (default 1.1 seconds), and task duration scales with the planned state count plus frame-scheduling margin. Keep Play open and query the returned job. "
+        "Supply projectPath, avatarPath and stateBatch:{states:[{parameterName,value},...]} for independent settings, two samples per state with a delayed follow-up, automatic full/upper/lower at 512x768 by default, capacity splitting and parameter restoration. settleDelaySeconds sets the minimum delay from each actual write to its paired follow-up sample (default 1.1 seconds), and task duration scales with the planned state count plus frame-scheduling margin. Keep Play open until the result is collected. External clients query the returned job and subsequent pages themselves. "
         "For cumulative switches use stateBatch with top-level parameterSteps and camera fields. Omit frameCount. Each trigger samples once, so repeat the value after at least 1.1 s for a fit check. Timed mode without stateBatch requires frameCount and leaves parameters changed. "
         + observation_schema.REVIEW_GUIDANCE + "When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
@@ -415,6 +415,7 @@ def register_writes(
         requires_approved_execution_context=True,
         approved_execution_plan_builder=lambda args: [("vrc_start_runtime_observation", unity_observation.observation_core_arguments(args))],
         verification_finalize_handler=unity_observation.runtime_observation_finalize,
+        await_observation=observation_wait.await_results, batch_independent=True,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
@@ -426,6 +427,7 @@ def register_writes(
             args, preview, required_scope="avatar",
         ),
         verification_finalize_handler=gesture_manager_enter_play_mode_finalize,
+        batch_independent=True,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
@@ -452,7 +454,7 @@ def register_writes(
     register_write_handler(
         "vrcforge_set_play_mode",
         "When to use: request one explicit Unity Play Mode state. Set isPlaying=false to exit Play Mode and "
-        "return to Edit Mode, including when Gesture Manager started the session. "
+        "return to Edit Mode. For planned cleanup pass playModeTransitionId from the Gesture Manager entry result via $from to preserve pre-existing Play or Pause. "
         "退出 Play Mode（包括 Gesture Manager 启动的会话）时，设置 isPlaying=false。 "
         "The result includes Editor state readback. Generic Play does not bind Gesture Manager to an avatar. The dedicated Gesture Manager Play Mode entry binds the exact avatarPath. Project Play callbacks may save or generate assets; "
         "the inverse transition does not undo those writes. When NOT to use: do not treat transition_scheduled as final "
@@ -460,7 +462,7 @@ def register_writes(
         "toggle Play Mode when one pending transition has not completed.",
         "low",
         unity_observation.set_play_mode_sync,
-        batch_boundary="Play Mode is a runtime control. Sample first, then exit via a separate top-level call.",
+        batch_independent=True,
         request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
             args, preview, required_scope="project",
         ),

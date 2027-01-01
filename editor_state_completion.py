@@ -5,6 +5,7 @@ from uuid import uuid4
 from collections.abc import Callable, Mapping
 from execution_target import validate_execution_target
 from operation_context import bind_operation_context, current_operation_context
+from unity_mcp_core_client import runtime_stop_requested
 
 
 def fresh_play_mode_readback_arguments(
@@ -97,6 +98,7 @@ def bound_editor_readback(arguments):
 def verified_editor_receipt(facts, initial, identity_verification=None):
     changed = initial.get("mutationStarted", True)
     return {
+        **{k: initial[k] for k in ("projectPlayCallbacksMayPersistAssets", "assetRollbackClaimed") if k in initial},
         **facts, "schema": "vrcforge.editor_state_completion.v1", "ok": True,
         "verified": True, "readbackVerified": True, "readback": dict(facts), "persistent": False,
         "mutationStarted": changed, "committed": True,
@@ -105,3 +107,35 @@ def verified_editor_receipt(facts, initial, identity_verification=None):
         "transitionScheduled": False, "verificationRequired": False,
         "identityVerification": dict(identity_verification or {"verified": False, "status": "not_bound"}),
     }
+
+
+def interrupted_editor_readback(initial, last_status):
+    if not runtime_stop_requested():
+        return None
+    return {**initial, "ok": False, "verified": False, "waitStatus": "cancelled",
+            "error": "Stopped waiting for the Editor. The requested operation may still take effect.",
+            "readback": last_status}
+
+
+def connected_manager_receipt(initial, status, avatar_path, identity_verification):
+    if status.get("ok") is False or status.get("isPlayMode") is not True or status.get("enterPlayModePending"):
+        return None
+    managers = [item for item in status.get("managers") or [] if isinstance(item, dict)
+                and item.get("moduleConnected") is True
+                and (not avatar_path or str(item.get("avatarPath") or "").strip("/") == avatar_path)
+                and (not initial.get("managerPath") or item.get("managerPath") == initial["managerPath"])]
+    if len(managers) != 1:
+        return None
+    manager = managers[0]
+    transition = initial.get("playModeTransitionId") or ""
+    if transition and (status.get("playModeTransition") or {}).get("id") != transition:
+        return None
+    return verified_editor_receipt({
+        "ok": True, "isPlayMode": True, "playModeTransitionId": transition,
+        "entryState": initial.get("entryState") or ("entered" if transition else "unconfirmed"),
+        "packageDetected": bool(status.get("packageDetected")),
+        "packageVersion": str(status.get("packageVersion") or ""),
+        "managerCount": 1, "managerPath": str(manager.get("managerPath") or ""),
+        "avatarPath": str(manager.get("avatarPath") or ""),
+        "moduleConnected": True, "moduleType": str(manager.get("moduleType") or ""),
+    }, initial, identity_verification)

@@ -39,11 +39,41 @@ def test_two_imports_explain_reload_and_independent_recovery_before_any_job(grou
     assert "reload code" in str(error) and "own job, checkpoint and recovery" in str(error)
 
 
-def test_exit_play_is_rejected_before_search_dispatch(group, monkeypatch):
+@pytest.mark.parametrize("share_group", [False, True])
+def test_exit_play_follows_search_but_does_not_share_recovery(group, monkeypatch, share_group):
+    from approved_unity_execution import current_approved_unity_execution
+    from editor_state_completion import verified_editor_receipt
+
+    gateway = group["gateway"]
+    effects = []
+    name = "vrcforge_set_play_mode"
+    registered = composition.AGENT_GATEWAY.approval_transactions.registered_write_handler(name)
+    def exit_play(args):
+        request = {"isPlaying": args["isPlaying"]}
+        current_approved_unity_execution().claim("vrc_set_play_mode", request, group["project"]).complete()
+        effects.append(args["isPlaying"])
+        return {"ok": True, "transitionScheduled": True}
+
+    group["owner"]._ports.state.write_handlers[name] = replace(
+        registered, handler=exit_play,
+        verification_finalize_handler=lambda *_: verified_editor_receipt({"isPlayMode": False}, {}),
+    )
+    gateway.register_tool("vrcforge_search_text", "Search files.", "read/debug",
+                          lambda _: effects.append("read") or {"ok": True}, write=False)
     steps = [{"tool": "search_text", "arguments": {"path": "Assets/Loop.anim", "query": "attribute", "maxCount": 12}},
-             {"tool": "unity_set_play_mode", "arguments": {"projectPath": str(group["project"]), "isPlaying": False}}]
-    error = run_boundary(group, monkeypatch, steps)
-    assert "steps[1].tool" in str(error) and "Play Mode" in str(error) and "separate" in str(error)
+             {"id": "exit", "tool": "unity_set_play_mode", "arguments": {"projectPath": str(group["project"]), "isPlaying": False}}]
+    if share_group:
+        steps[1]["atomicityGroup"] = "shared"
+        steps.append({**deepcopy(steps[1]), "id": "another"})
+    _, model = setup_group(group, monkeypatch, "roslyn_full_auto", propose=lambda rows: rows.__setitem__(slice(None), steps))
+    run(gateway, group["project"], message="Search the file then exit Play.", maxAgenticTurns=2)
+    content = batch_result(model)
+    if share_group:
+        assert "invalid_group" in str(content) and not effects
+    else:
+        assert effects == ["read", False], str(content)[:900]
+        assert content["batch"].get("committedStepIds") == ["exit"], str(content)[-1700:]
+    assert not group["checkpoint"] and not group["apply"]
 
 
 @pytest.mark.parametrize("malformed", [False, True])

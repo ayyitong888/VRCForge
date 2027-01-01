@@ -159,13 +159,15 @@ def wait_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     return retained
 
 
-def stop_build_test(project_root: str, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
+def stop_build_test(project_root: str, *, session_id: str, turn_id: str, client_turn_id: str) -> dict[str, bool]:
+    # Core acknowledges a signal to its job owner. Only a later job receipt verifies restoration.
     try:
-        return UnityMcpCoreClient(project_root, timeout_seconds=5).stop_build_test(
+        acknowledged = UnityMcpCoreClient(project_root, timeout_seconds=5).stop_build_test(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         )
     except (UnityMcpCoreError, OSError):
-        return False
+        acknowledged = False
+    return {"unityStopRequested": True, "unityStopAcknowledged": acknowledged}
 
 
 def avatar_upload_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:

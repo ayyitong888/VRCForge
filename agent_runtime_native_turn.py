@@ -269,7 +269,7 @@ class NativeRuntimeTurn:
                 observations = (
                     [{**observation, "actionId": action_id}]
                     if observation
-                    else [item for item in loop_state if action_id and item.get("actionId") == action_id]
+                    else [item for item in loop_state if action_id and action_id in (item.get("actionId"), item.get("waitForActionId"))]
                 )
                 return json.dumps({
                     "status": completion.get("status") or "completed",
@@ -277,7 +277,7 @@ class NativeRuntimeTurn:
                         observe_result(item, project_context_active=self._project_context_active,
                                        retained_tool_definitions=retained)
                         for item in observations
-                    ]),
+                    ], raw_observations=observations),
                     "actionId": action_id or "",
                 }, ensure_ascii=False)
 

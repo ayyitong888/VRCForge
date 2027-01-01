@@ -15,7 +15,36 @@ def batch_write_step_ids(group):
     return [step["id"] for step in group]
 
 
-def native_write_receipt(context, observations):
+def batch_write_failure(group, result):
+    """Summarize the owning transaction's per-step readback without forwarding private results."""
+    if not group or not isinstance(result, dict) or "arguments" not in group[0]:
+        return {}
+    if isinstance(result.get("result"), dict) and not result.get("stepResults"):
+        result = result["result"]
+    rows = {row["id"]: row for row in result.get("stepResults") or () if isinstance(row, dict) and "id" in row}
+    ids = batch_write_step_ids(group)
+    if not any(key in rows for key in ids):
+        return {}
+    summary = {}
+    for key in ids:
+        row = rows.get(key, {})
+        if row.get("recoveryVerified"):
+            field = "restoredStepIds"
+        elif row.get("dispatched") is False:
+            field = "notExecuted"
+        elif row.get("readbackVerified"):
+            field = "verifiedStepIds"
+        elif row.get("status") == "failed":
+            field = "failedStepIds"
+        else:
+            field = "unknownStepIds"
+        summary.setdefault(field, []).append(key)
+        if row.get("recoveryRequired"):
+            summary["recoveryRequired"] = True
+    return summary
+
+
+def native_write_receipt(context, observations, *, raw_observations=()):
     """Complete the same provider call on human resume and durable audit recovery."""
     group = context.get("_batchWrites")
     if not group:
@@ -24,6 +53,8 @@ def native_write_receipt(context, observations):
     earlier = context.get("_batchReadReceipts", [])
     last = observations[-1] if observations else {}
     status = (last.get("outcome") or {}).get("status") or last.get("status") or "execution_unknown"
+    if raw_observations and raw_observations[-1].get("waitStatus"):
+        status = raw_observations[-1]["waitStatus"]
     unstarted = status in {"denied", "rejected", "not_executed", "blocked"}
     resume = context.get("_batchResume") or {}
     tail = [row["id"] for row in resume.get("steps", [])[resume.get("nextIndex", 0):]]
@@ -34,10 +65,17 @@ def native_write_receipt(context, observations):
         committed.extend(ids)
     else:
         result["stopped"] = status
+        raw = raw_observations[0].get("result") if raw_observations else None
+        result.update(context.get("_batchFailure") or batch_write_failure(group, raw))
         result["notExecuted"].extend(tail)
     if committed:
         result["committedStepIds"] = committed
-    return {"batch": result, "observations": [*earlier, *({**row, "stepIds": ids} for row in observations)]}
+    rows = []
+    for index, row in enumerate(observations):
+        source = raw_observations[index] if raw_observations else row
+        label = {"waitForActionId": source["waitForActionId"]} if source.get("waitForActionId") else {"stepIds": ids}
+        rows.append({**row, **label})
+    return {"batch": result, "observations": [*earlier, *rows]}
 
 
 def authorize_steps(ports, arguments, config, *, external=False, context=None):

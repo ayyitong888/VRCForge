@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, replace
 
 from agent_tool_result_reader import select_result_field
+from backend.common.paths import matches_saved_path
 from backend.common.values import _unique_model_json_object
 from backend.context.observations import sanitize_planner_observation_text
 from backend.context.selection import model_operation, model_tool_payload
@@ -102,12 +102,13 @@ class Step:
     dependencies: dict[str, list[str]]
     group: str | None = None
     witness: dict | None = None
+    independent: bool = False
 
     @property
     def path(self):
         return f"steps[{self.index}]"
 
-    def payload(self, tools, catalog, results, write_ids=()):
+    def resolve_arguments(self, results, write_ids=()):
         def resolve(ref, field):
             name = ref["$from"]
             if name in write_ids:
@@ -116,7 +117,19 @@ class Step:
                 raise BatchError(field, "dependency_unavailable", "No verified result for this step.")
             return _field(results[name], ref["pointer"], field, for_write=self.target.write)
 
-        args = _map_fields(self.arguments, self.path + ".arguments", resolve)
+        return _map_fields(self.arguments, self.path + ".arguments", resolve)
+
+    def check_project(self, args, project_root):
+        if not isinstance(args, dict):
+            raise BatchError(self.path + ".arguments", "invalid_arguments", "Expected one argument object.")
+        if (project_root and isinstance(args.get("projectPath"), str)
+                and not matches_saved_path(args["projectPath"], project_root)):
+            raise BatchError(self.path + ".arguments.projectPath", "project_changed",
+                             "All groups must use the bound project. Submit a separate request for another project.")
+
+    def payload(self, tools, catalog, results, write_ids=(), *, project_root=None, resolved=None):
+        args = self.resolve_arguments(results, write_ids) if resolved is None else resolved
+        self.check_project(args, project_root)
         current = _target(tools, catalog, self.tool, args, self.path)
         if current != self.target:
             raise BatchError(self.path + ".tool", "scope_changed", "The selected tool or its authority changed.")
@@ -143,7 +156,7 @@ def _target(tools, catalog, name, args, path):
     target, _ = operation_target(op, args)
     if target is None:
         raise BatchError(path + ".arguments.mode", "mode", "Choose an advertised operation mode.")
-    if target.effective_effect is ToolEffect.SESSION or target.category.startswith("runtime/"):
+    if target.effective_effect is ToolEffect.SESSION:
         raise BatchError(path + ".tool", "separate_action",
                          "Session and control operations are top-level calls, not batch steps. Independent top-level calls in one response are dispatched serially.")
     if target.effective_effect is ToolEffect.WRITE and not target.write:
@@ -171,7 +184,6 @@ def parse_batch(raw, tools, catalog, *, plans=None, project_root=None):
                                      "A planRef cannot be overridden. Submit a separate full proposal.")
         _raise_invalid(validation, "")
     steps, prior = [], set()
-    writing = observing = False
     closed, group_writes = set(), set()
     for i, item in enumerate(data["steps"]):
         path = f"steps[{i}]"
@@ -199,18 +211,22 @@ def parse_batch(raw, tools, catalog, *, plans=None, project_root=None):
         group = item.get("atomicityGroup")
         if group is not None and (not group.strip() or not target.write):
             raise BatchError(path + ".atomicityGroup", "invalid_group", "Only writes take a nonempty atomicityGroup.")
+        previous = steps[-1] if steps and steps[-1].target.write else None
+        same_run = previous and target.write and previous.group == group
+        if same_run and (previous.independent or target.batch_independent and target.batch_boundary):
+            if group is not None:
+                raise BatchError(path + ".atomicityGroup", "invalid_group",
+                                 "This step requires independent execution and cannot share a recovery group.")
+            same_run = False
+        if previous and not same_run:
+            if previous.group is not None:
+                closed.add(previous.group)
+            group_writes.clear()
         if target.write:
-            if observing:
-                raise BatchError(path + ".tool", "transaction_boundary",
-                                 "A write following an observation needs a new proposal after that observation.")
-            if writing and steps[-1].group != group:
-                closed.add(steps[-1].group)
-                group_writes.clear()
-                if group in closed or group is None or steps[-1].group is None:
-                    raise BatchError(path + ".atomicityGroup", "invalid_group",
-                                     "Label every independent group explicitly and keep each group's steps contiguous.")
-            if writing and steps[-1].group == group and (
-                    (steps[-1].target.runtime_name == TRANSACTION) != (target.runtime_name == TRANSACTION)):
+            if group in closed or (previous and (group is None) != (previous.group is None)):
+                raise BatchError(path + ".atomicityGroup", "invalid_group",
+                                 "Label adjacent independent groups consistently and keep each group contiguous.")
+            if same_run and ((previous.target.runtime_name == TRANSACTION) != (target.runtime_name == TRANSACTION)):
                 raise BatchError(path + ".tool", "transaction_boundary",
                                  "Core handles and supervised handlers need independent, explicitly labelled groups.")
             if target.runtime_name != TRANSACTION:
@@ -220,24 +236,29 @@ def parse_batch(raw, tools, catalog, *, plans=None, project_root=None):
                                          "This output cannot be staged for one shared preview. "
                                          "Use an explicit independent group after its verified result.")
             group_writes.add(step_id)
-            writing = True
-        elif writing:
-            observing = True
         if witness and not target.write:
             raise BatchError(path + ".planRef", "invalid_plan", "The preview's writer is unavailable.")
-        step = Step(i, step_id, item["tool"], item["arguments"], target, dependencies, group, witness)
-        if not dependencies:
-            step.payload(tools, catalog, {})
+        independent = bool(target.write and target.batch_independent and target.batch_boundary)
+        if independent and witness:
+            raise BatchError(path + ".planRef", "invalid_plan", "This writer cannot verify a saved group preview.")
+        step = Step(i, step_id, item["tool"], item["arguments"], target, dependencies, group, witness, independent)
+        if dependencies:
+            step.check_project(step.arguments, project_root)
+        else:
+            step.payload(tools, catalog, {}, project_root=project_root)
         steps.append(step)
         prior.add(step_id)
-    writes = [step for step in steps if step.target.write]
+    # Keep the shared writer for contiguous operations or a saved preview.
+    for i, step in enumerate(steps):
+        if not step.target.batch_independent or step.independent or step.witness:
+            continue
+        if not any(other.target.write and not other.independent and other.group == step.group
+                   for other in steps[i - 1:i] + steps[i + 1:i + 2]):
+            steps[i] = replace(step, independent=True)
+    writes = [step for step in steps if step.target.write and not step.independent]
     for step in writes:
         if step.target.runtime_name != TRANSACTION and step.target.batch_boundary:
             raise BatchError(step.path + ".tool", "separate_action", step.target.batch_boundary)
-        root = step.arguments.get("projectPath")
-        if project_root and isinstance(root, str) and Path(root) != Path(project_root):
-            raise BatchError(step.path + ".arguments.projectPath", "project_changed",
-                             "All groups must use the bound project. Submit a separate request for another project.")
     if writes:
         _transaction_tool(tools, writes[0])
     return steps, data.get("progressDelta")
@@ -260,7 +281,7 @@ def is_compiled_group(batch, name, arguments):
 def write_group(steps, tools, catalog, results, project_root):
     group, write_ids = [], set()
     for step in steps:
-        payload = step.payload(tools, catalog, results, write_ids)
+        payload = step.payload(tools, catalog, results, write_ids, project_root=project_root)
         group.append({"id": step.id, "tool": step.target.runtime_name, "arguments": payload["write_params"],
                       **({"dependsOn": list(step.dependencies)} if step.dependencies else {}),
                       **({"planWitness": step.witness} if step.witness else {}),

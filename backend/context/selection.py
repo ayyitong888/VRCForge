@@ -11,6 +11,7 @@ from backend.tools import contracts as tool_contracts
 from backend.tools.modes import model_operations, operation_target
 from backend.skills.scope import tool_block_reason
 from backend.tools import schemas as planner_schemas
+from backend.unity.transaction_contract import NAME as TRANSACTION
 from internal_tool_blocks import CANONICAL_TOOL_LEAVES, MCP_SERVER_BLOCK
 from provider_runtime_adapters import shell_poll_arguments
 from responses_native_protocol import public_assistant_messages
@@ -43,8 +44,13 @@ def single_dispatcher(catalog, child_read_only, checkpoint_choice_schema):
 
 def batch_dispatcher(single, tools):
     fields = single.input_schema["properties"]
-    writers = ", ".join(tool.name for tool in tools if tool.write and not tool.batch_boundary)
+    transaction = tool_contracts.resolve_catalog_tool(tools, TRANSACTION)
+    writers = ", ".join(tool.name for tool in tools if tool.write and not tool.batch_boundary
+                        and transaction and transaction.write and transaction.runtime_name == TRANSACTION)
     availability = f"Supervised writers eligible for group preflight: {writers}. " if writers else ""
+    independent = ", ".join(tool.name for tool in tools if tool.write and tool.batch_independent)
+    if independent:
+        availability += f"Independent writers: {independent}. Each keeps its own approval and recovery. "
     key = {"type": "string", "minLength": 1}
     step = {"type": "object", "additionalProperties": False,
             "properties": {"id": key, "atomicityGroup": key, "planRef": key,
@@ -55,12 +61,13 @@ def batch_dispatcher(single, tools):
         "call_batch",
         "When to use: two or more decided operations. Independent read-only operations may overlap. "
         "Use visible names and flat steps {id,tool,arguments} or {id,planRef} from a verified preview without overrides. "
-        "One contiguous group of supervised writes by default. For independent commits label each run with atomicityGroup. "
-        f"{availability}Each group needs current authority and a common checkpoint. "
+        "Reads may follow or separate writes. Adjacent group-capable writes share a checkpoint by default. "
+        "For separate commits label adjacent runs with different atomicityGroup values. "
+        f"{availability}A named group must be contiguous and share recovery. "
         "Keep explicit vrcforge_execute_transaction steps together (32 Core operations), separate from other writers. "
-        'Use {"$from":"earlier-id","pointer":"/field"} for an exact result. Optional trailing reads observe committed work. '
+        'Use {"$from":"earlier-id","pointer":"/field"} for a verified public value, never for a new decision. '
         "When NOT to use: one action, a new decision, unsafely reversible high-level composite writes or nested dispatch. "
-        "Negative example: run session controls, Play and package imports in separate top-level calls.",
+        "Negative example: submit session controls or writers without batch support as separate top-level calls.",
         "runtime/dispatch", effect=ToolEffect.SESSION,
         input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
                       "properties": {"steps": {"type": "array", "minItems": 1, "items": step},

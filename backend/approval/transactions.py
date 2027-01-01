@@ -1509,6 +1509,8 @@ class AgentApprovalTransactionService:
         batch_verify: Callable | None = None,
         batch_rebind: Callable | None = None,
         batch_boundary: str = "",
+        batch_independent: bool = False,
+        await_observation: Callable | None = None,
     ) -> None:
         bounded_verification_profile = str(verification_profile or "").strip()[:80]
         if bounded_verification_profile and verification_finalize_handler is None:
@@ -1540,6 +1542,8 @@ class AgentApprovalTransactionService:
             batch_verify=batch_verify,
             batch_rebind=batch_rebind,
             batch_boundary=batch_boundary,
+            batch_independent=batch_independent,
+            await_observation=await_observation,
         )
         with self._ports.state.shared_state_lock:
             self._ports.state.write_handlers[name] = registered
@@ -2026,6 +2030,10 @@ class AgentApprovalTransactionService:
         normalized_task_context = approval_task_context(task_context, tool=target_tool, arguments=arguments)
         if steps and "_batchWrites" in (task_context or {}):
             bind_group(normalized_task_context, task_context, arguments, preview, steps)
+        elif internal_runtime and write_handler.batch_independent and normalized_task_context and (task_context or {}).get("_batchWrites"):
+            for key in ("_batchWrites", "_batchReadReceipts", "_batchResume"):
+                if key in task_context:
+                    normalized_task_context[key] = copy.deepcopy(task_context[key])
         if internal_runtime and (task_context or {}).get("currentWriteRequest") and not normalized_task_context:
             raise _write_rejection(target_tool, "Current request ownership could not be established.", status_code=409)
         owned_rollback, matching_recovery = (
@@ -2876,7 +2884,9 @@ class AgentApprovalTransactionService:
                     checkpoint_user_skip = False
                     task_context.pop("checkpointUserPolicy", None)
                     approval["taskContext"] = task_context
-            if task_context.get("_batchWrites") and (checkpoint_user_skip or not current_config.auto_checkpoints_enabled):
+            protected_batch = task_context.get("_batchWrites") and not (
+                write_handler.batch_independent and write_handler.pre_write_checkpoint_required is False)
+            if protected_batch and (checkpoint_user_skip or not current_config.auto_checkpoints_enabled):
                 raise _write_rejection(target_tool, "The group cannot run without its checkpoint.", 409)
             if checkpoint_user_skip:
                 task_context["checkpointSkipApplied"] = True
@@ -2994,7 +3004,7 @@ class AgentApprovalTransactionService:
                         ensure_dict(approval.get("approvedUnityExecutionPlan")),
                         verification_baseline,
                         ensure_dict(approval.get("taskContext")),
-                        checkpoint_required=requires_checkpoint or bool(task_context.get("_batchWrites")),
+                        checkpoint_required=requires_checkpoint or bool(protected_batch),
                         recovery=recovery,
                         approval=approval,
                         plan_start_index=plan_start_index,
@@ -3201,7 +3211,7 @@ class AgentApprovalTransactionService:
                         "binding": native_snapshot.get("binding") or ensure_dict(native_context.get("_nativeConversationRef")).get("binding"),
                         "turnId": native_context.get("turnId"),
                         "callId": native_context["_nativeCallId"],
-                        "content": native_write_receipt(native_context, [observation]),
+                        "content": native_write_receipt(native_context, [observation], raw_observations=[{"result": result}]),
                     }
                 memory_evidence = self._ports.validated_memory_evidence_for_applied_write(
                     approval,
