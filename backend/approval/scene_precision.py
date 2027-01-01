@@ -417,7 +417,7 @@ def map_scene_precision_restore_result(
         if (reverted_count > 0 and skipped_count > 0)
         else "restored" if raw_status in {"", "rolled_back"} else raw_status
     )
-    return {
+    payload = {
         "ok": True,
         "restored": not is_partial,
         "checkpointId": checkpoint_id,
@@ -440,6 +440,17 @@ def map_scene_precision_restore_result(
         "note": save_notice,
         "unitySceneRollback": dict(rollback_result),
     }
+    # A consumed snapshot alone does not prove that the intended fields were restored.
+    if (raw_status == "rolled_back" and checkpoint_id and rollback_result.get("checkpointId") == checkpoint_id
+            and checkpoint.get("sessionToken") and checkpoint.get("sceneMutationJournalIds")
+            and rollback_result.get("sceneSaved") is False and not rollback_result.get("snapshotLost")
+            and not skipped_edits and reverted_count == len(reverted_items)
+            and scene_restore_verified(checkpoint, payload)):
+        payload.update(verified=True, inMemoryReadback=True, readbackVerified=True,
+                       readback={"checkpointId": checkpoint_id, "persisted": False,
+                                 "journalEntryIds": rollback_result["journalEntryIds"],
+                                 "revertedCount": reverted_count, "skippedCount": 0})
+    return payload
 
 
 def bind_scene_journal(checkpoint, result, receipt, extra_sources=()):

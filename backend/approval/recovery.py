@@ -2391,6 +2391,7 @@ class AgentCheckpointRecoveryService:
             and self._checkpoint_restore_handler is not None
             and (payload.get("ok") or restore_prepare.get("ok"))
         )
+        asset_changes = {}
         if should_reload_unity:
             reload_context = {
                 **restore_prepare,
@@ -2416,6 +2417,10 @@ class AgentCheckpointRecoveryService:
                 reload_context["restoreAssetPaths"] = import_paths
             elif import_paths is not None:
                 payload["importRestoreObservation"] = {"verified": False, "assetCount": 0}
+            elif not baseline_required and shell_plan is None:
+                asset_changes = restore_readback.archive_baseline(checkpoint, payload)
+                if asset_changes:
+                    reload_context["restoreAssetPaths"] = sorted({name.removesuffix(".meta") for name in asset_changes})
             try:
                 with tool_interval("reloadAndReadback"):
                     reload_result = ensure_dict(
@@ -2461,7 +2466,8 @@ class AgentCheckpointRecoveryService:
             elif payload.get("ok") and not payload.get("partialRestore"):
                 payload["status"] = "restored"
                 if import_paths:
-                    restore_readback.observe_import_restore(project_root, checkpoint, import_paths, payload)
+                    restore_readback.observe_restored_assets(project_root, checkpoint["fileChanges"], import_paths,
+                                                             payload, "importRestoreObservation")
                 if baseline_required and exact_asset_readback:
                     # This commits the restore operation, not the write being undone.
                     # Both file restoration and exact Core baseline readback passed.
@@ -2482,6 +2488,9 @@ class AgentCheckpointRecoveryService:
         if payload.get("ok") and not scene_precision_restore and archive_scene_preview(checkpoint):
             merge_scene_restore(checkpoint, payload, self._restore_scene_precision_checkpoint)
         if payload.get("ok") and not payload.get("partialRestore"):
+            if asset_changes and ("sceneRestore" not in payload or payload["sceneRestore"].get("readbackVerified")):
+                restore_readback.observe_restored_assets(project_root, asset_changes, reload_context["restoreAssetPaths"],
+                                                         payload, "assetRestoreObservation")
             payload["rollbackCoverageAudit"] = self._build_checkpoint_rollback_coverage_audit(
                 checkpoint,
                 phase="restore",

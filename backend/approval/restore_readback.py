@@ -95,14 +95,40 @@ def import_asset_paths(checkpoint, payload):
                    if name.startswith(("Assets/", "Packages/"))})
 
 
-def observe_import_restore(project, checkpoint, paths, payload):
+def archive_baseline(checkpoint, payload):
+    """Only an exact original manifest can verify what Unity reloaded."""
+    from zipfile import BadZipFile
+    from backend.approval.snapshot_store import SnapshotArchive
+    from backend.unity.footprint import is_asset_footprint
+
+    if (checkpoint.get("strategy") != "archive" or checkpoint.get("transactionOperation")
+            or not payload.get("restored") or payload.get("conflicts") or payload.get("afterStateSkippedFiles")
+            or checkpoint.get("restoreMode") == "history"):
+        return {}
+    if is_asset_footprint(checkpoint) and payload.get("restoredArchive"):
+        try:
+            with SnapshotArchive(payload["restoredArchive"]) as archive:
+                changes = {name: {"before": archive.digest(name)} for name in checkpoint.get("archiveFiles", ())}
+        except (OSError, ValueError, BadZipFile):
+            return {}
+        if any(not item["before"] for item in changes.values()):
+            return {}
+        changes.update({name: {"before": None} for name in checkpoint.get("archiveAbsentFiles", ())})
+        return changes
+    if checkpoint.get("restoreMode") == "operation":
+        changes = ensure_dict(checkpoint.get("fileChanges"))
+        if all(name.startswith("Assets/") for name in changes):
+            return changes
+    return {}
+
+
+def observe_restored_assets(project, changes, paths, payload, observation_key):
     """Attest only the original operation footprint, after Unity has reloaded it."""
     from backend.unity.import_readback import import_meta_guid
     from backend.approval.operation_undo import unverified_original_files
 
     reload = payload["unityReload"]
     identities = ensure_dict(reload.get("assetIdentities"))
-    changes = checkpoint["fileChanges"]
     unverified = unverified_original_files(project, changes)
     for path in paths:
         item = ensure_dict(identities.get(path))
@@ -122,10 +148,13 @@ def observe_import_restore(project, checkpoint, paths, payload):
               or item.get("guid") != "" or item.get("mainAssetType") != ""):
             unverified.add(path)
     observation = {"fileCount": len(changes), "assetCount": len(paths), "unverifiedPaths": sorted(unverified)}
-    payload["importRestoreObservation"] = observation
+    payload[observation_key] = observation
     if not unverified and reload.get("coreReady") is True and reload.get("mainThreadReadVerified") is True:
         observation["verified"] = True
         attest_restore(payload, observation)
+    else:
+        # Closing the incident cannot substitute for this operation's missing readback.
+        payload["operationStatus"] = "pending"
 
 
 def attest_restore(payload, readback):
