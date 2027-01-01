@@ -6,7 +6,7 @@ from itertools import takewhile
 
 from backend.agent.batch_arguments import BatchError, is_compiled_group, parse_batch, write_group
 from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
-from backend.approval.transaction_steps import batch_write_step_ids
+from backend.approval.transaction_steps import batch_write_failure, batch_write_step_ids
 from backend.common.paths import matches_saved_path
 from backend.common.values import ensure_dict
 from backend.context.selection import model_operation
@@ -32,12 +32,16 @@ class CallBatch:
         self.stop_reason = ""
         self.stop_kind = ""
         self.failed_step_ids = []
+        self.write_failure = {}
         self.group = []
         self.sources = {}
         self.prefetch = []
         self.started = set()
         self.labels = {}
         self.blocked_inputs = []
+        self.blocked_steps = {}
+        self.incomplete = []
+        self.source_id = None
 
     @classmethod
     def resume_from(cls, resume, result, tools, catalog, project_root, plans=None):
@@ -80,17 +84,28 @@ class CallBatch:
             batch_input["progressDelta"] = resume["progressDelta"]
         raw = json.dumps(batch_input, ensure_ascii=False)
         parsed = cls(str(resume.get("callId") or ""), raw, tools, catalog, project_root=project_root)
-        parsed.steps = [replace(step, witness=witnesses[index]) if witnesses[index] else step
-                        for index, step in enumerate(parsed.steps)]
+        for index, step in enumerate(parsed.steps):
+            if witnesses[index]:
+                if step.target.batch_boundary:
+                    raise BatchError(step.path + ".planRef", "invalid_plan", "Saved group preview no longer supported.")
+                parsed.steps[index] = replace(step, witness=witnesses[index], independent=False)
+            elif index < next_index and "independent" in saved_steps[index]:
+                # Read completed outputs using their original writer's result format.
+                parsed.steps[index] = replace(step, independent=saved_steps[index]["independent"])
         parsed.index = next_index
         parsed.sources = dict(resume.get("sources") or {})
         parsed.committed = list(resume.get("committedStepIds") or ())
+        parsed.incomplete = list(resume.get("incompleteStepIds") or ())
         parsed._accept_group(completed_ids, result)
         return parsed
 
     def _accept_group(self, ids, result):
         self.committed.extend(ids)
         raw = ensure_dict(result)
+        if self.steps[self.index - 1].independent:
+            if any(ids[0] in step.dependencies for step in self.steps[self.index:]):
+                self.sources[ids[0]] = raw
+            return
         if isinstance(raw.get("result"), dict):
             raw = raw["result"]
         outputs = ensure_dict(raw.get("outputs"))
@@ -116,6 +131,7 @@ class CallBatch:
                 "arguments": step.arguments,
                 "group": step.group,
                 "write": step.target.write,
+                "independent": step.independent,
                 "witness": step.witness if step.index >= next_index else None,
             } for step in self.steps],
             "currentGroupStepIds": group_ids,
@@ -123,6 +139,7 @@ class CallBatch:
             "progressDelta": self.delta,
             "sources": self.sources,
             "committedStepIds": self.committed,
+            "incompleteStepIds": self.incomplete,
         }
 
     @classmethod
@@ -170,15 +187,20 @@ class CallBatch:
         if self.delta and not any(t.runtime_name == "vrcforge_progress_update" for t in tools):
             raise BatchError("progressDelta", "scope_changed", "Progress updates are not authorized.")
         self.group = []
-        if step.target.write:
-            group = list(takewhile(lambda s: s.target.write and s.group == step.group, self.steps[self.index:]))
+        if step.independent:
+            payload = step.payload(tools, catalog, self.sources, project_root=project_root)
+            self.group = [{"id": step.id, "tool": step.target.runtime_name}]
+        elif step.target.write:
+            group = list(takewhile(lambda s: s.target.write and not s.independent
+                                   and s.group == step.group, self.steps[self.index:]))
             payload, self.group = write_group(group, tools, catalog, self.sources, project_root)
         else:
-            payload = step.payload(tools, catalog, self.sources)
+            payload = step.payload(tools, catalog, self.sources, project_root=project_root,
+                                   resolved=self.resolved_arguments.get(step.id))
             self.resolved_arguments[step.id] = payload["skill_params"]
             if self.active_id not in self.started:
                 self._plan_reads(tools, catalog, classify)
-        if self.delta and self.index + (len(self.group) or 1) == len(self.steps):
+        if self.delta and not self.incomplete and not self.blocked_steps and self.index + (len(self.group) or 1) == len(self.steps):
             payload["progressDelta"] = self.delta
         return payload
 
@@ -207,6 +229,28 @@ class CallBatch:
                 self.prefetch.append((current, self.child_id(step), *proposal))
             scope = current
 
+    def _skip_missing_inputs(self):
+        """A missing field bars its consumers, not the other reads in this run."""
+        while self.index < len(self.steps):
+            step = self.steps[self.index]
+            if step.target.write:
+                if self.blocked_steps:
+                    self.stop_reason = "dependency_unavailable"
+                return
+            if not step.dependencies:
+                return
+            try:
+                self.resolved_arguments[step.id] = step.resolve_arguments(self.sources)
+            except BatchError as exc:
+                field = exc.issues[0]["path"]
+                source = next(name for name, paths in step.dependencies.items() if field in paths)
+                self.source_id = self.source_id or source
+                self.blocked_inputs.append(field)
+                self.blocked_steps[step.id] = {"source": source, **exc.issues[0]}
+                self.index += 1
+            else:
+                return
+
     def advance(self, observations, terminal):
         """Advance only from a completed, verified child. Never replay a failed write."""
         if not self.ready:
@@ -215,14 +259,24 @@ class CallBatch:
                 self.stop_reason = self.stop_reason or "no_result"
                 return False
             step = self.steps[self.index]
-            row = rows[-1]
+            row = rows[0] if self.group else rows[-1]
             outcome = ensure_dict(row.get("outcome"))
             result = row.get("result")
             status = outcome.get("status") or row.get("status")
+            if wait_status := rows[-1].get("waitStatus"):
+                status = wait_status
             self.labels[self.offset] = self.active_label
+            for offset, item in enumerate(rows[1:], start=self.offset + 1):
+                if item.get("waitForActionId"):
+                    self.labels[offset] = {"waitForActionId": item["waitForActionId"]}
             self.offset = len(observations)
             self.started.discard(self.active_id)
-            if row.get("argumentValidation") or status in {"not_executed", "blocked", "denied", "rejected"}:
+            success = status in {"ok", "done", "completed", "success"} or (
+                not step.target.write and status in {"empty", "truncated"})
+            success = success and ensure_dict(result).get("ok") is not False
+            if not success:
+                self.write_failure = batch_write_failure(self.group, result)
+            if not self.write_failure and (row.get("argumentValidation") or status in {"not_executed", "blocked", "denied", "rejected"}):
                 self.stop_reason = self.stop_reason or "not_executed"
                 self.stop_kind = "write" if step.target.write else "observation" if self.committed else "step"
                 self.failed_step_ids = batch_write_step_ids(self.group) if self.group else [step.id]
@@ -230,16 +284,22 @@ class CallBatch:
             was_write_group = bool(self.group)
             current_group_ids = batch_write_step_ids(self.group) if self.group else [step.id]
             self.index += len(self.group) or 1
-            if status not in {"ok", "done", "completed", "success"} or ensure_dict(result).get("ok") is False:
+            partial_read = not step.target.write and status == "truncated"
+            if not success:
                 self.stop_reason = self.stop_reason or str(status or "unverified")
                 self.stop_kind = "write" if was_write_group else "observation" if self.committed else "step"
-                self.failed_step_ids = current_group_ids
+                self.failed_step_ids = [] if self.write_failure else current_group_ids
                 self.blocked_inputs = [field for later in self.steps[self.index:]
                                        for field in later.dependencies.get(step.id, ())]
             elif self.group:
                 self._accept_group(current_group_ids, result)
-            elif any(step.id in s.dependencies for s in self.steps[self.index:]):
-                self.sources[step.id] = result
+            else:
+                if partial_read:
+                    self.incomplete.append(step.id)
+                if any(step.id in s.dependencies for s in self.steps[self.index:]):
+                    self.sources[step.id] = result
+            if not self.stop_reason and terminal is None:
+                self._skip_missing_inputs()
         if terminal is not None:
             self.stop_reason = self.stop_reason or str(terminal.get("nextStep") or "stopped")
         self.ready = not self.stop_reason and self.index < len(self.steps)
@@ -249,7 +309,7 @@ class CallBatch:
         for offset, label in self.labels.items():
             if offset < len(observations):
                 observations[offset].update(label)
-        skipped = []
+        skipped = [*self.blocked_steps, *self.write_failure.get("notExecuted", ())]
         for step in self.steps[self.index:]:
             identity = self.child_id(step)
             if identity in self.started:
@@ -259,10 +319,16 @@ class CallBatch:
                 observations.extend({**row, "stepId": step.id} for row in rows)
             else:
                 skipped.append(step.id)
-        result = {"count": len(self.steps), "notExecuted": skipped}
+        result = {**self.write_failure, "count": len(self.steps), "notExecuted": skipped}
+        if self.write_failure:
+            result["failureKind"] = "write"
+        if self.incomplete:
+            result["incompleteStepIds"] = self.incomplete
+        if self.blocked_steps:
+            result["blockedSteps"] = self.blocked_steps
         if self.blocked_inputs:
             result["blockedInputs"] = self.blocked_inputs
-            result["sourceReceipt"] = {"executionId": self.call_id, "stepId": self.steps[self.index - 1].id}
+            result["sourceReceipt"] = {"executionId": self.call_id, "stepId": self.source_id or self.steps[self.index - 1].id}
         if self.committed:
             result["committedStepIds"] = self.committed
             if self.stop_kind == "observation":

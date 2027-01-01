@@ -157,6 +157,7 @@ def planner_write_tool(
         capabilities=tuple(projection.capabilities),
         description=str(shared_descriptor["description"]),
         category="supervised-write",
+        batch_independent=handler.batch_independent,
         batch_boundary=(handler.batch_boundary or ("" if handler.batch_member and handler.batch_verify
                          else "No bounded preview, readback and durable recovery contract. Use a separate top-level call.")),
         write=True,

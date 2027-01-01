@@ -35,7 +35,7 @@ from backend.agent.compaction import TurnWindow, retain_handoff_job_receipt
 from backend.agent.read_batch import TurnResultPages, prepare_read_batch, result_context
 from backend.agent.turn_input import workspace_roots
 from backend.agent.turn_progress import TurnProgress, record_vision_step, start_turn, timed_preparation, timeline_publisher
-from backend.approval.transaction_steps import batch_write_step_ids
+from backend.approval.transaction_steps import batch_write_failure, batch_write_step_ids
 from backend.diagnostics.dispatch_timing import dispatch_clock, tool_interval
 from backend.context import assembly as context_assembly
 
@@ -147,6 +147,10 @@ class _TurnObservations:
     def resume_write(self, task_continuation, continuation_context, continuation_completion, started, progress):
         approved_execution = ensure_dict(ensure_dict(task_continuation).get("execution"))
         approved_result = approved_execution.get("result")
+        if continuation_completion.get("status") != "completed" and continuation_context.get("_batchWrites"):
+            # Unknown outcomes have no diagnosis row. Carry only the transaction's public step facts.
+            if failure := batch_write_failure(continuation_context["_batchWrites"], approved_result):
+                continuation_context["_batchFailure"] = failure
         resumed_write_id = ""
         if (continuation_completion.get("status") == "completed"
                 and continuation_context.get("kind") == "write"

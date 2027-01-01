@@ -103,7 +103,7 @@ def test_batch_rejects_an_unregistered_writer_before_scheduling_reads():
     assert error.value.issues[0] == {"path": "steps[0].tool", "code": "separate_action"}
 
 
-def test_batch_accepts_observation_after_write_but_no_later_implicit_write():
+def test_read_ends_a_write_run_but_cannot_split_one_explicit_group():
     from backend.agent.batch_arguments import BatchError, parse_batch
 
     from backend.unity.transaction_contract import NAME, SCHEMA
@@ -122,9 +122,71 @@ def test_batch_accepts_observation_after_write_but_no_later_implicit_write():
     assert [step.target.write for step in steps] == [True, False]
     data = json.loads(raw)
     data["steps"].append({**data["steps"][0], "id": "other"})
-    with pytest.raises(BatchError, match="following an observation") as error:
+    resumed, _ = parse_batch(json.dumps(data), tools, catalog)
+    assert [step.target.write for step in resumed] == [True, False, True]
+    for index in (0, 2):
+        data["steps"][index]["atomicityGroup"] = "same"
+    with pytest.raises(BatchError) as error:
         parse_batch(json.dumps(data), tools, catalog)
-    assert error.value.issues[0]["code"] == "transaction_boundary"
+    assert error.value.issues[0] == {"path": "steps[2].atomicityGroup", "code": "invalid_group"}
+
+
+def test_an_observation_reader_needs_no_write_or_parallel_authority():
+    from backend.agent.batch_arguments import parse_batch
+    reader = replace(READ, category="runtime/observation")
+    catalog = replace(LIVE, visible_tools=(reader,))
+    _, tools = project(catalog)
+    parsed, _ = parse_batch(json.dumps({"steps": [
+        {"tool": "inspect", "arguments": {"key": "a"}},
+        {"tool": "inspect", "arguments": {"key": "b"}},
+    ]}), tools, catalog)
+    assert [step.target for step in parsed] == [reader, reader]
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_live_writer_owns_independent_and_shared_execution_separately(shared):
+    from backend.agent.batch_arguments import BatchError, parse_batch
+    from backend.unity.transaction_contract import NAME, SCHEMA
+
+    writer = replace(WRITE, batch_independent=True, batch_boundary="" if shared else "Separate recovery.")
+    catalog = replace(LIVE, visible_tools=(READ, PREVIEW, writer))
+    request, tools = project(catalog)
+    text = next(row["function"]["description"] for row in request["tools"] if row["function"]["name"] == "call_batch")
+    assert "Independent writers: edit" in text and "group preflight: edit" not in text
+    first = {"id": "a", "tool": WRITE.name, "arguments": {"mode": "apply"}}
+    second = {**first, "id": "b"}
+    independent = json.dumps({"steps": [{**first, "atomicityGroup": "x"}, {**second, "atomicityGroup": "y"}]})
+    steps, _ = parse_batch(independent, tools, catalog)
+    assert all(step.independent for step in steps)
+    implicit = json.dumps({"steps": [first, second]})
+    same = json.dumps({"steps": [{**first, "atomicityGroup": "x"}, {**second, "atomicityGroup": "x"}]})
+    if shared:
+        with pytest.raises(BatchError, match="transaction_unavailable"):
+            parse_batch(same, tools, catalog)
+        transaction = PlannerTool("public_transaction", "Apply.", "write", NAME, write=True, input_schema=SCHEMA)
+        catalog = replace(catalog, visible_tools=(*catalog.visible_tools, transaction))
+        _, tools = project(catalog)
+        assert not any(step.independent for step in parse_batch(same, tools, catalog)[0])
+    else:
+        with pytest.raises(BatchError, match="invalid_group"):
+            parse_batch(same, tools, catalog)
+    assert all(step.independent != shared for step in parse_batch(implicit, tools, catalog)[0])
+
+
+def test_project_binding_applies_before_dispatch_and_after_resolving_fields(tmp_path):
+    from backend.agent.batch_arguments import BatchError, parse_batch
+
+    reader = replace(READ, input_schema={"type": "object"})
+    catalog = replace(LIVE, visible_tools=(reader,))
+    _, tools = project(catalog)
+    args = {"key": {"$from": "a", "pointer": "/name"}, "projectPath": str(tmp_path / "other")}
+    raw = {"steps": [{"id": "a", "tool": READ.name, "arguments": {}}, {"tool": READ.name, "arguments": args}]}
+    with pytest.raises(BatchError, match="project_changed"):
+        parse_batch(json.dumps(raw), tools, catalog, project_root=tmp_path)
+    args["projectPath"] = {"$from": "a", "pointer": "/path"}
+    step = parse_batch(json.dumps(raw), tools, catalog, project_root=tmp_path)[0][-1]
+    with pytest.raises(BatchError, match="project_changed"):
+        step.payload(tools, catalog, {"a": {"name": "k", "path": str(tmp_path / "other")}}, project_root=tmp_path)
 
 
 def test_batch_reports_session_control_as_a_separate_top_level_action():

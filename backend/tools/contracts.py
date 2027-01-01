@@ -217,6 +217,8 @@ class AgentWriteHandler:
     batch_verify: Callable | None = None
     batch_rebind: Callable | None = None
     batch_boundary: str = ""
+    batch_independent: bool = False
+    await_observation: Callable | None = None
 
 
 EXPOSURE_LAYER_PLANNING = "planning"
@@ -258,6 +260,7 @@ class PlannerTool:
     preview_for: str = ""
     mode_targets: tuple[PlannerTool, ...] = ()
     batch_boundary: str = "No registered shared recovery contract. Use a separate top-level call."
+    batch_independent: bool = False
 
     def __post_init__(self) -> None:
         effect = declared_tool_effect(self.effect, self.write)

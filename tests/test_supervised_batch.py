@@ -135,6 +135,36 @@ def test_three_registered_additions_share_one_preimage_and_independent_readbacks
     assert [r["readback"]["gameObjectPath"] for r in result["result"]["readback"]["members"]] == expected
 
 
+@pytest.mark.parametrize("mode", ["roslyn_full_auto", "approval"])
+def test_parent_receipt_distinguishes_applied_attempted_and_unstarted(supervised, monkeypatch, mode):
+    state = supervised
+    state["failAt"] = 2
+    steps = [{"id": row["id"], "tool": row["tool"], "arguments": deepcopy(row["arguments"])}
+             for row in state["source"]]
+    steps.append({"id": "after", "tool": "vrcforge_read_text_file", "arguments": {"path": "after"}})
+    state["source"] = []
+    gateway, model = setup_group(state, monkeypatch, mode, propose=lambda rows: rows.__setitem__(slice(None), steps))
+    first = run(gateway, state["project"], message="Add these three parts, then inspect the result.")
+    if mode == "approval":
+        key = first["approval_id"]
+        pending = gateway._approvals[key]
+        state["owner"].approve(key)
+        result = state["owner"].apply_approved({"approval_id": key})
+        gateway.continuations.resume_runtime_task_after_approval(pending, result)
+        import json
+        from tests.test_native_runtime_continuations import _binding
+        snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(state["project"]))
+        content, = [row["content"] for row in snapshot["messages"] if row.get("tool_call_id") == "group"]
+        receipt = json.loads(content)["batch"]
+    else:
+        receipt = batch_result(model)["batch"]
+    assert list(state["created"]) == ["Root/part0"]
+    assert receipt["verifiedStepIds"] == ["part0"]
+    assert receipt["failedStepIds"] == ["part1"]
+    assert receipt["notExecuted"] == ["part2", "after"]
+    assert receipt["recoveryRequired"] and not receipt.get("committedStepIds")
+
+
 def test_failed_last_member_freezes_one_common_ledger_and_never_replays(supervised):
     state = supervised
     state["failAt"] = 3

@@ -149,6 +149,37 @@ def test_manual_batch_resume_runs_post_write_observation_once(group, monkeypatch
     assert receipt["batch"] == {"count": 4, "notExecuted": [], "committedStepIds": ["x", "y"]}
 
 
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+def test_write_read_write_uses_ordered_separate_protection_and_never_replays(group, monkeypatch, mode):
+    def interleave(steps):
+        steps.insert(2, {"id": "inspect", "tool": "vrcforge_read_text_file",
+                         "arguments": {"path": {"$from": "source", "pointer": "/path"}}})
+
+    gateway, model = setup_group(group, monkeypatch, mode, propose=interleave)
+    reads = []
+
+    def inspect(args):
+        reads.append((args["path"], len(group["apply"])))
+        return {"path": "Assets/x.mat"}
+
+    gateway._tools["vrcforge_read_text_file"].handler = inspect
+    run(gateway, group["project"], message="Create the two materials with an inspection between them.")
+    if mode == "approval":
+        for expected in range(2):
+            pending, = [item for item in gateway._approvals.values() if item["status"] == "pending"]
+            assert len(group["apply"]) == expected
+            group["owner"].approve(pending["id"])
+            applied = group["owner"].apply_approved({"approval_id": pending["id"]})
+            gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    assert reads == [("manifest", 0), ("Assets/x.mat", 1)]
+    assert len(group["apply"]) == len(group["checkpoint"]) == 2
+    receipt = batch_result(model)
+    assert [item.get("stepId") or item["stepIds"] for item in receipt["observations"]] == [
+        "source", ["x"], "inspect", ["y"]]
+    assert receipt["batch"]["committedStepIds"] == ["x", "y"]
+    assert receipt["batch"]["notExecuted"] == []
+
+
 def test_steer_cancels_remaining_batch_with_committed_receipt():
     from types import SimpleNamespace
     from backend.agent.batch_resume import cancel_approved_batch_resume

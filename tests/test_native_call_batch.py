@@ -65,20 +65,42 @@ def test_preflight_rejects_bad_step_without_dispatch_and_names_the_field(tmp_pat
     ({"items": ["A"], "truncated": True}, "/items/0"),
     ({"token": "private-value"}, "/token"),
 ])
-def test_reference_failure_stops_at_the_consumer_and_never_forwards_hidden_values(tmp_path, result, pointer):
+def test_reference_failure_skips_the_consumer_and_never_forwards_hidden_values(tmp_path, result, pointer):
     gateway, model, seen = setup_gateway(tmp_path, [
-        batch(read("start", "a"), read({"$from": "a", "pointer": pointer}, "b"), read("unreached", "c")), finish,
+        batch(read("start", "a"), read({"$from": "a", "pointer": pointer}, "b"),
+              read({"$from": "b", "pointer": "/output"}, "c"), read("independent", "d")), finish,
     ])
     gateway._tools["vrcforge_read_text_file"].handler = lambda p: seen.append(p["path"]) or result
     run(gateway, tmp_path, maxAgenticTurns=2)
-    assert seen == ["start"]
+    assert seen == ["start", "independent"]
     receipt = batch_result(model)
     assert "steps[1].arguments.path" in json.dumps(receipt)
-    assert "c" in receipt["batch"]["notExecuted"]
+    assert receipt["batch"]["notExecuted"] == ["b", "c"]
+    assert "private-value" not in json.dumps(receipt)
+    assert [row["stepId"] for row in receipt["observations"]] == ["a", "d"]
     if result.get("truncated"):
-        assert receipt["batch"]["notExecuted"] == ["b", "c"]
-        assert receipt["batch"]["blockedInputs"] == ["steps[1].arguments.path"]
+        assert receipt["batch"]["blockedInputs"] == ["steps[1].arguments.path", "steps[2].arguments.path"]
         assert receipt["batch"]["sourceReceipt"] == {"executionId": "group", "stepId": "a"}
+
+
+def test_short_first_page_does_not_discard_independent_reads_or_finish_todo(tmp_path):
+    from tests.test_native_operation_projection import DELTA, create_todo
+    gateway, model, seen = setup_gateway(tmp_path, [
+        batch(read("directory"), read("objects"), read("packages"), progressDelta=DELTA), finish])
+    todo = create_todo(gateway, tmp_path)
+
+    def inspect(args):
+        seen.append(args["path"])
+        return {"ok": True, "items": ["first"], "truncated": args["path"] == "directory"}
+
+    gateway._tools["vrcforge_read_text_file"].handler = inspect
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert seen == ["directory", "objects", "packages"]
+    assert todo() == "pending"
+    receipt = batch_result(model)
+    assert receipt["batch"]["notExecuted"] == []
+    assert receipt["batch"]["incompleteStepIds"] == ["1"]
+    assert [r["stepId"] for r in receipt["observations"]] == ["1", "2", "3"]
 
 
 def test_independent_batch_reads_overlap_and_return_in_input_order(tmp_path):
