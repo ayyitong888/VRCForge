@@ -72,6 +72,18 @@ def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> di
     return result
 
 
+def unverified_original_files(project, changes):
+    """Compare just the owned files after Unity has had a chance to write them again."""
+    unverified = set()
+    for name, change in changes.items():
+        try:
+            if shell_current_file(project, name)[1] != change["before"]:
+                unverified.add(name)
+        except (OSError, ValueError, KeyError):
+            unverified.add(name)
+    return unverified
+
+
 def _file_parents(files):
     return {parent.as_posix() for name in files for parent in Path(name).parents if len(parent.parts) > 1}
 

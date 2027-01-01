@@ -285,6 +285,7 @@ def test_one_package_scans_every_dependency_asset(tmp_path: Path) -> None:
     ])
     result = _prepare(project, _package_fixture(project, [package], kind="unitypackage_import_sequence"))
     assert result["ok"] is True, result
+    assert result["assetIdentityReadbackRequired"] is True
     assert result["assetFootprint"]["archiveFiles"] == []
     assert result["assetFootprint"]["archiveAbsentFiles"] == [
         "Assets/Outfits.meta",
