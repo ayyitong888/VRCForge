@@ -305,6 +305,25 @@ def test_copy_verifier_includes_created_folder_meta_in_parent_commit_receipt(tmp
         verify_asset_copies(member, result)
 
 
+def test_single_preview_matches_one_prepared_plan_without_discarding_its_other_fields(tmp_path):
+    from backend.approval.group_plan import _check_preview
+    from backend.tools.contracts import AgentGatewayError
+
+    task = {"sessionId": "s", "turnId": "t", "projectRoot": str(tmp_path)}
+    plan = {"clipPath": "Assets/New.anim", "objectGlobalObjectIds": ["first"]}
+    witness = {"sessionId": "s", "inputVersion": "t", "projectRoot": str(tmp_path),
+               "writerRuntime": "writer", "arguments": {},
+               "preview": {"ok": True, "preview": True, "plan": plan}}
+    row = {"id": "edit", "planWitness": witness, "tool": "writer"}
+    prepared = {"ok": True, "preview": True, "plans": [deepcopy(plan)]}
+    member = {"request": {"projectPath": str(tmp_path)}, "preview": prepared}
+    _check_preview(row, member, task)
+    for changed in ({"plans": [plan, plan]}, {"plans": [{**plan, "objectGlobalObjectIds": ["other"]}]},
+                    {"version": 2}, {"plan": plan}):
+        with pytest.raises(AgentGatewayError, match="planRef"):
+            _check_preview(row, {**member, "preview": {**prepared, **changed}}, task)
+
+
 def test_wardrobe_reports_exact_clip_paths_and_refuses_unstaged_shared_effects():
     path = "Assets/VRCForgeGenerated/Avatar/FX.controller"
     first = {"writes": [path], "directories": []}

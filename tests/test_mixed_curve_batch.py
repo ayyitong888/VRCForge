@@ -130,7 +130,8 @@ def test_persistence_proof_is_part_of_the_commit(supervised, monkeypatch, fault)
     assert active["transactionOperation"]["failure"]
 
 
-def preview_then_group(state, monkeypatch, preview_args, save, *, fault=None, preview_call_id="preview"):
+def preview_then_group(state, monkeypatch, preview_args, save, *, fault=None, preview_call_id="preview",
+                       project_root=None):
     state["source"] = []
     gateway, model = setup_group(state, monkeypatch, "auto")
 
@@ -151,7 +152,7 @@ def preview_then_group(state, monkeypatch, preview_args, save, *, fault=None, pr
 
     model.replies = iter([call(preview_call_id, "unity_write_animation_curve", {"mode": "preview", **preview_args}),
                           apply, finish])
-    run(gateway, state["project"], message="Write selected curves and explicitly save only this scene.",
+    run(gateway, project_root or state["project"], message="Write selected curves and explicitly save only this scene.",
         maxAgenticTurns=3)
     return batch_result(model)
 
@@ -176,12 +177,14 @@ def test_saved_curve_plan_native_round_trip(supervised, monkeypatch, fault):
         assert len(supervised["review"]) <= 1
 
 
-def test_saved_curve_plan_accepts_equivalent_project_spelling(supervised, monkeypatch):
+@pytest.mark.parametrize("alias_binding", [False, True])
+def test_saved_curve_plan_accepts_equivalent_project_spelling(supervised, monkeypatch, alias_binding):
     root = supervised["project"]
     args, save = curve_request(root), scene_request(root)
     curve_editor(supervised, monkeypatch, args, save)
     alias = root.as_posix().replace(root.drive, root.drive.swapcase(), 1) + "/"
-    content = preview_then_group(supervised, monkeypatch, {**args, "projectPath": alias}, save)
+    content = preview_then_group(supervised, monkeypatch, args if alias_binding else {**args, "projectPath": alias},
+                                 save, project_root=alias if alias_binding else root)
     assert content["batch"].get("committedStepIds") == ["edit", "save"], content
     assert [name for name, _ in supervised["calls"]] == ["vrc_write_animation_curve", "vrc_scene_save"]
 

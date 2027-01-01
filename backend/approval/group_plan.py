@@ -1,6 +1,5 @@
 """Prepare the registered writers under one authorization, without child approvals."""
 from copy import deepcopy
-from pathlib import Path
 
 from backend.agent.turn_identity import preview_input_version
 from backend.approval.transaction_steps import authorize_steps, check_current_group
@@ -12,22 +11,31 @@ from backend.unity.batch_scope import build_scope
 from backend.unity.transaction_contract import NAME
 
 
+def _preview_content(preview):
+    """Compare the complete envelope, treating one Core plan as a one-item sequence."""
+    if isinstance(preview.get("plan"), dict) and "plans" not in preview:
+        preview = dict(preview)
+        preview["plans"] = [preview.pop("plan")]
+    return preview
+
+
 def _check_preview(row, member, task):
     witness = row.get("planWitness")
     if not witness:
         return
     original = dict(witness["arguments"])
     root = task["projectRoot"]
-    if "projectPath" in original and not matches_saved_path(original["projectPath"], root):
+    request = dict(member["request"])
+    if (not matches_saved_path(original.pop("projectPath", root), root)
+            or not matches_saved_path(request.pop("projectPath", None), root)):
         raise _write_rejection(row["tool"], f"{row['id']}.planRef: project changed. Preview again.", 409)
-    original["projectPath"] = str(Path(root))
     preview = witness["preview"]
     if isinstance(preview.get("preview"), dict):
         preview = preview["preview"]
     if (witness["sessionId"] != task["sessionId"] or not matches_saved_path(witness["projectRoot"], root)
             or witness["inputVersion"] != preview_input_version(task.get("clientTurnId"), task.get("turnId"))
-            or witness["writerRuntime"] != row["tool"] or original != member["request"]
-            or preview != member.get("referencePreview", member["preview"])):
+            or witness["writerRuntime"] != row["tool"] or original != request
+            or _preview_content(preview) != _preview_content(member["preview"])):
         raise _write_rejection(row["tool"], f"{row['id']}.planRef: request, object or preview changed. Preview again.", 409)
 
 
