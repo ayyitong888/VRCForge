@@ -1,3 +1,13 @@
+"""Native lifecycle and packaged latency probe contracts only.
+
+The browser replays exercise the actual entry and components. Startup paint, lazy
+assets and locale requests run in test_startup_splash_browser. Refresh ownership,
+Skills and the editor menu run in test_bootstrap_silent_refresh_browser. Project
+restoration and workbench scope run in test_sidebar_project_navigation_ui and
+test_project_type_contract. Runtime scope and graceful quit are exercised by
+test_runtime_snapshot_browser and test_tray_and_quit_browser.
+"""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,170 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _read(relative_path: str) -> str:
     return (ROOT / relative_path).read_text(encoding="utf-8")
-
-
-def test_startup_restores_project_without_activating_historical_chat() -> None:
-    source = _read("src/features/chat/history/use-chat-storage.ts")
-    start = source.index("restoredChatRequestKeyRef.current = restoreRequestKey;")
-    end = source.index("const reloadChatStorageState", start)
-    restore_effect = source[start:end]
-
-    assert "fetchLoadedChatSnapshot(restoreProjectPaths, isCurrentRestore)" in restore_effect
-    assert "reconcileFetchedChatStorage" in restore_effect
-    assert "setActiveChatId" not in restore_effect
-    assert "expandProjectGroup" not in restore_effect
-
-
-def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_surface() -> None:
-    source = _read("src/features/runtime/runtime-sidebar.tsx")
-    workbench = _read("src/components/runtime/project-workbench-sections.tsx")
-    app = _read("src/App.tsx")
-
-    for required in (
-        'data-vrcforge-environment-status',
-        'data-vrcforge-project-workbench',
-    ):
-        assert required in source
-
-    for required in (
-        'title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}',
-        'data-vrcforge-project-sub-agents',
-        'title={workspaceSectionTitle}',
-        'attachmentCount > 0 ? (',
-        'title={t("workspace.sources")}',
-        'data-vrcforge-status="project"',
-        'data-vrcforge-status="core"',
-        'data-vrcforge-status="mcp-core"',
-        'data-vrcforge-status="mcp-bridge"',
-        'data-vrcforge-status="unity"',
-        'data-vrcforge-status="tools"',
-        "selectedProjectComponent",
-        "mcpPackageComponent",
-        "unityBridgeComponent",
-        "unityInstanceComponent",
-        "unityToolsComponent",
-        "data-vrcforge-project-workbench-activity",
-    ):
-        assert required in workbench
-
-    # The shared pending inbox owns approvals in both sidebar modes.
-    # test_right_rail_style_b_browser.mjs covers showing and opening them.
-    assert "<RuntimePendingItems items={pendingItems}" in source
-
-    for deliberately_still_excluded_from_the_lazy_rail in (
-        "RuntimeRunRow",
-        "RuntimeReviewEvidenceRow",
-        "RuntimeFileReferenceRow",
-        "RuntimeDiffFileRow",
-        "RuntimeScheduleRow",
-        't("workspace.runLedger")',
-        't("workspace.desktopActions")',
-        't("workspace.reviewEvidence")',
-        't("workspace.filesSeen")',
-        "providerComponent",
-        "providerCompactLabel",
-        "fetch(",
-        "useRuntimeWorkspace",
-    ):
-        assert deliberately_still_excluded_from_the_lazy_rail not in source
-
-    assert "authoritativeSelectedProjectPath" in app
-    assert "sidebarProjectPath = unboundWorkspace ? authoritativeSelectedProjectPath : workspaceProjectPath" in app
-    assert "const workspaceProjectLabel = sidebarProjectPath" in app
-    assert 'const AsyncRightRuntimeSidebar = lazy' in app
-    assert 'const projectChatWorkspace = activeView === "chat" && Boolean(activeChat?.projectPath)' in app
-    assert "RuntimeActivityPanel" not in app
-    assert "activityPanel={" not in app
-    assert "runtimeRuns={runtimeRuns}" in app
-    assert "projectWorkspace={projectChatWorkspace}" in app
-    assert "subAgentPanel={activeView === \"chat\" ? subAgentActivityPanel : undefined}" in app
-    assert "tasks={activeSubAgentTasks}" in app
-    assert "userAttachmentSources={userAttachmentSources}" in app
-    assert 'const backendStatus = backendComponent?.status || "unknown"' in source
-    assert 'runtimeConnected ? t("workspace.online") : t("workspace.notLoaded")' in source
-
-
-def test_project_without_a_session_does_not_load_or_poll_historical_runtime_activity() -> None:
-    source = _read("src/features/runtime/use-runtime-snapshot.ts")
-    app = _read("src/App.tsx")
-
-    assert source.count("!sessionId.trim()") >= 2
-    assert "rightSidebarCollapsed" not in source
-    assert "if (!sessionId.trim())" in source
-    no_session = source.index("if (!sessionId.trim())", source.index("async function refreshRuntimeRuns"))
-    fetch_snapshot = source.index("let snapshot = await fetchDesktopRuntimeSnapshot(target, params)", no_session)
-    assert no_session < fetch_snapshot
-    assert "applyApprovals(null)" not in source[no_session:fetch_snapshot]
-    assert "setAgentApprovals(null);\n  }, [activeRuntimeProjectPath]" not in app
-    assert "bootstrap.approvalsState?.ok !== false" in app
-    assert "? bootstrap.approvals ?? []" in app
-    assert "clearScopedRuntimeProjection();" in source
-    clear_definition = source.index("function clearScopedRuntimeProjection(keepActiveQuestions = false)")
-    scope_layout = source.index("useLayoutEffect(() =>", clear_definition)
-    clear_body = source[clear_definition:scope_layout]
-    for setter in (
-        "setRuntimeRuns([])",
-        "setAgentGoals([])",
-        "setAgentProgress([])",
-        "setAgentQuestions((items) => keepActiveQuestions ? items.filter(isActiveAgentQuestion) : [])",
-        "setAgentMemory([])",
-    ):
-        assert setter in clear_body
-    assert "setActiveDesktopActions([])" not in clear_body
-    synchronous_clear = source.index("clearScopedRuntimeProjection(keepActiveQuestions);", scope_layout)
-    session_guard = source.index("if (!runtimeConnected || !sessionId.trim())", synchronous_clear)
-    assert synchronous_clear < session_guard
-
-
-def test_active_desktop_safety_state_survives_scope_changes_without_loading_history() -> None:
-    source = _read("src/features/runtime/use-runtime-snapshot.ts")
-
-    clear_definition = source.index("function clearScopedRuntimeProjection(keepActiveQuestions = false)")
-    scope_layout = source.index("useLayoutEffect(() =>", clear_definition)
-    clear_body = source[clear_definition:scope_layout]
-    assert "setActiveDesktopActions([])" not in clear_body
-
-    scope_end = source.index("useEffect(() =>", scope_layout)
-    scope_body = source[scope_layout:scope_end]
-    assert "if (!runtimeConnected)" in scope_body
-    assert "setActiveDesktopActions([])" in scope_body
-    assert "if (!sessionId.trim())" in scope_body
-    assert "refreshActiveDesktopActionState()" in scope_body
-
-    active_refresh = source.index("async function refreshActiveDesktopActionState")
-    runtime_refresh = source.index("async function refreshRuntimeRuns", active_refresh)
-    active_body = source[active_refresh:runtime_refresh]
-    assert "fetchActiveAgentDesktopActions(target)" in active_body
-    assert "fetchDesktopRuntimeSnapshot" not in active_body
-
-    no_session = source.index("if (!sessionId.trim())", runtime_refresh)
-    snapshot_fetch = source.index("let snapshot = await fetchDesktopRuntimeSnapshot(target, params)", no_session)
-    no_session_body = source[no_session:snapshot_fetch]
-    assert "await refreshActiveDesktopActionState(showError, target)" in no_session_body
-    assert "setActiveDesktopActions([])" not in no_session_body
-
-
-def test_runtime_ledger_leaves_chat_while_capture_and_subagent_paths_remain() -> None:
-    app = _read("src/App.tsx")
-    chat = _read("src/components/chat/chat-history.tsx")
-    activity = _read("src/components/runtime/runtime-activity-panel.tsx")
-    sidebar = _read("src/features/runtime/runtime-sidebar.tsx")
-
-    assert "<RuntimeActivityPanel" not in app
-    assert "<SubAgentPanel" in app
-    assert "subAgentPanel={" in app
-    assert "{activityPanel}" not in chat
-    # Central chat sub-agent summary was intentionally removed; project workbench
-    # and the right runtime rail remain the owner for this surface.
-    assert "{subAgentPanel}" not in chat
-    assert "{activityPanel}" not in sidebar
-    assert "runtimeRuns={runtimeRuns}" in app
-    assert "matchPathToSkillRuntimeOperation(item.response, runtimeRuns)" in chat
-    assert "onSaveOperationAsSkill" in chat
-    assert "subAgentPanel={activeView === \"chat\" ? subAgentActivityPanel : undefined}" in app
-    assert "{subAgentPanel}" in _read("src/components/runtime/project-workbench-sections.tsx")
-    assert "data-vrcforge-runtime-activity-panel" in activity
-    assert "RuntimeRunRow" in activity
 
 
 def test_main_window_close_hides_to_tray_while_explicit_quit_stops_backend() -> None:
@@ -225,14 +71,7 @@ def test_main_window_close_hides_to_tray_while_explicit_quit_stops_backend() -> 
     assert "if !begin_managed_backend_shutdown(&state)" in lifecycle
     assert "prepare_app_quit," in source
     assert "confirm_app_quit," in source
-    app_source = _read("src/App.tsx")
-    tray = _read("src/app/shell/use-tray-and-quit.ts")
-    assert 'subscribe("vrcforge-app-quit-requested"' in tray
-    assert "flushChatsBeforeQuit(latest.current.flush," in tray
-    assert "flush: persistChatsNow," in app_source.split("useTrayAndQuit({", 1)[1].split("\n  });", 1)[0]
-    assert 'reportChatSaveError(new Error(t("chat.sessionSaveFailed")))' in app_source
     assert "window.hide()" in source[source.index("fn confirm_app_quit"):source.index("fn shutdown_and_exit_app")]
-    assert 'invoke("confirm_app_quit")' in tray
     quit_commands = source[prepare_start:lifecycle_end]
     assert "Duration::from_millis" not in quit_commands
     assert "thread::sleep" not in quit_commands
@@ -261,63 +100,8 @@ def test_main_window_restore_clears_native_minimized_state_before_showing() -> N
     assert "window.set_focus()" not in show
 
 
-def test_startup_loads_the_app_while_showing_a_real_noninteractive_shell() -> None:
-    index_source = _read("index.html")
-    main_source = _read("src/main.tsx")
-    app_source = _read("src/App.tsx")
+def test_packaged_latency_probe_retains_startup_budgets() -> None:
     probe_source = _read("scripts/diagnose_packaged_latency.mjs")
-
-    assert 'const appModule = import("./App")' in main_source
-    assert "__vrcforgeStartupShellPaintedPromise" in index_source
-    assert "await window.__vrcforgeStartupShellPaintedPromise" in main_source
-    assert 'import.meta.glob("./styles.css", { eager: false })' in main_source
-    assert 'import "./styles.css"' not in main_source
-    assert 'appStyles["./styles.css"]()' in main_source
-    assert "data-vrcforge-startup-shell" in index_source
-    assert 'aria-hidden="true"' in index_source
-    assert '<main data-vrcforge-startup-shell aria-label="VRCForge" hidden>' in index_source
-    assert index_source.index("</main>") < index_source.index('<div id="root">')
-    assert '<canvas class="startup-sketch"' in index_source
-    assert 'src="/vrcforge-startup-sketch.js"' in index_source
-    assert "startup-materials" not in index_source
-    assert "startup-swatch" not in index_source
-    assert "<svg" not in index_source
-    assert "startup-petals" not in index_source
-    assert '<p class="startup-progress" role="status" hidden>' in index_source
-    panel = index_source[index_source.index('<section class="startup-failure"') : index_source.index("</section>")]
-    assert 'role="alertdialog"' in panel
-    assert 'tabindex="-1" hidden>' in panel
-    assert '<button type="button"></button>' in panel
-    assert index_source.count("<button") == 1
-    assert "<input" not in index_source
-    assert "prefers-reduced-motion: reduce" in index_source
-    assert "--startup-duration: 3550ms" in index_source
-    assert index_source.index("window.requestAnimationFrame") < index_source.index('src="/src/main.tsx"')
-    assert "startupShellPaintedMs" in index_source
-    assert 'src="/src/main.tsx"' in index_source
-    shell_ready = main_source.index("await window.__vrcforgeStartupShellPaintedPromise")
-    assert shell_ready < main_source.index('const appModule = import("./App")')
-    assert shell_ready < main_source.index('import.meta.glob("./styles.css"')
-    assert "startupShellPaintedMs" not in main_source
-    assert "flushSync" not in main_source
-    assert main_source.index("await Promise.all") < main_source.index("const root = createRoot")
-    assert "const AsyncAppSidebar = lazy" in app_source
-    assert "const AsyncRightRuntimeSidebar = lazy" in app_source
-    assert 'import { SubAgentSidebar }' in app_source  # The entry already has its clickable thread snapshot.
-    assert 'import { AppSidebar }' not in app_source
-    assert 'import { RightRuntimeSidebar }' not in app_source
-    assert 'import { SubAgentWorkspaceSurface }' not in app_source
-    assert "sidebarsRequestedMs" in app_source
-    assert "leftSidebarMountedMs" in app_source
-    assert "rightSidebarMountedMs" in app_source
-    assert "sidebarsMountedMs" in app_source
-    assert "shellCommittedMs" in app_source
-    assert "shellPaintedMs" in app_source
-    assert "centerUsableMs" in app_source
-    assert "sidebarsHydratedMs" in app_source
-    assert 'dataset.vrcforgeShell = "ready"' in app_source
-    assert 'dataset.vrcforgeCenter = "ready"' in app_source
-    assert 'dataset.vrcforgeSidebars = "ready"' in app_source
     assert "window.__vrcforgeStartupMetrics || {}" in probe_source
     assert "performance.timeOrigin" in probe_source
     assert 'performance.getEntriesByType("paint")' in probe_source
@@ -329,90 +113,10 @@ def test_startup_loads_the_app_while_showing_a_real_noninteractive_shell() -> No
     assert "process.exitCode = 1" in probe_source
 
 
-def test_startup_shell_paints_before_loading_app_and_global_styles() -> None:
-    index_source = _read("index.html")
-    main_source = _read("src/main.tsx")
-
-    assert index_source.index("window.__vrcforgeStartupShellPaintedPromise = new Promise") < index_source.index(
-        'src="/src/main.tsx"'
-    )
-    shell_ready = main_source.index("await window.__vrcforgeStartupShellPaintedPromise")
-    for dynamic_import in (
-        'const reactModule = import("react")',
-        'const reactDomModule = import("react-dom/client")',
-        'const i18nModule = import("./i18n")',
-        'const appModule = import("./App")',
-    ):
-        assert shell_ready < main_source.index(dynamic_import)
-    assert shell_ready < main_source.index('import.meta.glob("./styles.css", { eager: false })')
-    assert 'import "./styles.css"' not in main_source
-    assert 'import React from "react"' not in main_source
-    assert 'import ReactDOM from "react-dom/client"' not in main_source
-    assert 'import { initializeI18n } from "./i18n"' not in main_source
-    assert "await module.initializeI18n();" in main_source
-    app_dependencies = main_source[main_source.index("const [{ default: React }") : main_source.index("metrics.appDependenciesReadyMs")]
-    assert "i18nModule," in app_dependencies
-    assert 'appStyles["./styles.css"](),' in app_dependencies
-    assert "appModule," in app_dependencies
-    assert main_source.index("await Promise.all") < main_source.index("const root = createRoot")
-    assert "React.createElement(React.StrictMode, null, React.createElement(RootErrorBoundary, null, React.createElement(App)))" in main_source
-
-
-def test_app_bootstrap_defers_heavy_catalog_and_hydrates_skills_asynchronously() -> None:
-    app = _read("src/App.tsx")
-    api = _read("src/lib/api/app.ts")
-    skills = _read("src/features/skills/use-skills-workspace-controller.tsx")
+def test_native_bootstrap_forwards_deferred_catalog_request() -> None:
     commands = _read("src-tauri/src/commands.rs")
-
-    connection = _read("src/features/connection/use-runtime-connection.ts")
-    assert "useRuntimeConnection({" in app
-    assert "backgroundRuntimeReady," in app
-    assert "bootstrap?.agentManifest?.skills ?? []" in app
-    assert "await refreshWithRetry(target, options);" in connection
-    assert "scheduleProjectRefresh(target);" not in connection
-    assert "setBackgroundRuntimeReady(true);" in connection
-    assert "setBackgroundRuntimeReady(false);" in connection
-    # The startup and silent refresh replays check actual request flags, order and coalescing.
-    assert "if (!runtimeConnected || !isSkillsActive)" in skills
-    assert "deferAgentCatalog: Boolean(options.deferAgentCatalog)" in api
-    assert 'url.searchParams.set("deferAgentCatalog", "true")' in api
     assert "defer_agent_catalog: Option<bool>" in commands
     assert 'query.push("deferAgentCatalog=true")' in commands
-    assert "useEffect(() =>" in skills
-    assert "SKILL_REGISTRY_BACKGROUND_REFRESH_MS = 30_000" in skills
-    assert "const refreshRegistry = () =>" in skills
-    assert "void fetchSkills(endpoint)" in skills
-    assert "setSkillRegistry(payload)" in skills
-    assert "window.setInterval(refreshRegistry, SKILL_REGISTRY_BACKGROUND_REFRESH_MS)" in skills
-    assert "new LatestForegroundRequestGate()" in skills
-    assert "skillRegistryRequestGateRef.current.beginBackground()" in skills
-    assert skills.count("skillRegistryRequestGateRef.current.beginForeground()") == 2
-    assert skills.count("skillRegistryRequestGateRef.current.beginAuthoritative()") == 5
-    assert skills.count("skillRegistryRequestGateRef.current.commitAuthoritative(registryToken)") == 5
-    assert "skillRegistryRequestGateRef.current.isCurrent" in skills
-    assert "skillRegistryRequestGateRef.current.endForeground" in skills
-    assert "bootstrap.approvalsState?.ok !== false" in app
-    project_refresh = connection[
-        connection.index("async function refreshProjectList") : connection.index("async function refreshWithRetry")
-    ]
-    assert "projectRefreshInFlightRef.current" in project_refresh
-    assert "!options.allowDuringStartup" in project_refresh
-
-
-def test_deferred_bootstrap_rearms_full_health_without_a_completed_health_loop() -> None:
-    """The production effect re-arms only when bootstrap health is deferred."""
-    app = _read("src/App.tsx")
-    effect_start = app.index("useEffect(() => {\n    if (!runtimeConnected || bootstrap?.health.deferredDiagnostics !== true) {")
-    effect_end = app.index("  useTrayAndQuit({", effect_start + 1)
-    health_effect = app[effect_start:effect_end]
-    assert "void refreshFullHealth(endpoint);" in health_effect
-    assert "bootstrap?.health.deferredDiagnostics !== true" in health_effect
-    assert "}, [runtimeConnected, endpoint, activeProjectPath, bootstrap?.health.deferredDiagnostics]);" in health_effect
-
-    types = _read("src/lib/api/types.ts")
-    health_type_start = types.index("export type AppBootstrap = {")
-    health_type_end = types.index("export type AppHealth", health_type_start)
-    assert "deferredDiagnostics?: boolean;" in types[health_type_start:health_type_end]
 
 
 def test_native_setup_starts_the_owned_backend_before_webview_hydration() -> None:
@@ -514,26 +218,3 @@ def test_startup_latency_probe_is_manifest_bound_profile_isolated_and_providerle
     startup_report_write = source.index('await writeFile(outPath, `${JSON.stringify(output, null, 2)}\\n`, "utf8")', startup_branch)
     cold_marker_write = source.index("await writeColdStartupPairMarker(releaseBinding)", startup_branch)
     assert startup_report_write < cold_marker_write < input_path
-
-
-def test_i18n_fallback_and_selected_locale_load_in_parallel() -> None:
-    source = _read("src/i18n.ts")
-
-    assert "const fallbackPromise = loadLocaleMessages(DEFAULT_LOCALE);" in source
-    assert "const initialPromise = initialLocale === DEFAULT_LOCALE" in source
-    assert "Promise.all([fallbackPromise, initialPromise])" in source
-
-
-def test_desktop_shell_uses_an_app_native_text_edit_context_menu() -> None:
-    app = _read("src/App.tsx")
-    menu = _read("src/components/common/text-edit-context-menu.tsx")
-
-    assert 'window.addEventListener("contextmenu", handler)' not in app
-    assert "<TextEditContextMenu onQuoteSelection={addSelectionToComposer} />" in app
-    assert 'window.addEventListener("contextmenu", openMenu)' in menu
-    assert "HTMLInputElement" in menu
-    assert "HTMLTextAreaElement" in menu
-    assert 't("contextMenu.cut")' in menu
-    assert 't("contextMenu.copy")' in menu
-    assert 't("contextMenu.paste")' in menu
-    assert 't("contextMenu.selectAll")' in menu

@@ -1,137 +1,122 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import ts from "typescript";
+import { build } from "esbuild";
+import { chromium } from "playwright";
 
-// Execute the actual hook's save/reconcile and enqueue functions with local ports.
-// No renderer, provider, backend, or live chat storage is involved.
-const source = fs.readFileSync("src/features/chat/history/use-chat-storage.ts", "utf8");
-const saveErrorHelperStart = source.indexOf("function chatSaveErrorMessage(");
-assert.notEqual(saveErrorHelperStart, -1, "chat save errors need an explicit transient classification");
-const saveErrorHelperEnd = source.indexOf("\nfunction projectDurableChatFingerprint", saveErrorHelperStart);
-const saveErrorHelper = ts.transpileModule(
-  source.slice(saveErrorHelperStart, saveErrorHelperEnd),
-  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
-).outputText;
-class HelperApiError extends Error { constructor(status, message, detail) { super(message); this.status = status; this.detail = detail; } }
-const chatSaveErrorMessage = new Function("ApiError", `${saveErrorHelper}\nreturn chatSaveErrorMessage;`)(HelperApiError);
-const translate = key => key;
-const failureCopy = (cause) => chatSaveErrorMessage(cause, "chat.saveUnavailable", translate);
-assert.equal(failureCopy(new HelperApiError(413, "Chat payload exceeds the 16 MiB save limit.")), "chat.saveTooLarge");
-assert.equal(failureCopy(new HelperApiError(500, "Internal Server Error")), "chat.saveUnavailable");
-assert.equal(failureCopy(new HelperApiError(409, "HTTP 409", { code: "chat_snapshot_conflict" })), "chat.sessionSaveConflict");
-assert.equal(failureCopy(new HelperApiError(409, "HTTP 409", { detail: { code: "chat_store_recovery_required" } })), "chat.sessionSaveBlocked");
-assert.equal(failureCopy(new Error("Local bridge temporarily unavailable.")), "chat.saveUnavailable");
-// Reproduce a passive effect from an earlier render arriving between deltas.
-// Execute the real chats-only effects, if any, against that earlier snapshot.
-const chatsOnlyEffects = [];
-const hookAst = ts.createSourceFile("hook.ts", source, ts.ScriptTarget.Latest, true);
-function collectEffects(node) {
-  if (ts.isCallExpression(node) && node.expression.getText(hookAst) === "useEffect") {
-    const [callback, dependencies] = node.arguments;
-    if (dependencies && ts.isArrayLiteralExpression(dependencies)
-      && dependencies.elements.length === 1 && dependencies.elements[0].getText(hookAst) === "chats") {
-      chatsOnlyEffects.push(callback.getText(hookAst));
+const bundle = await build({
+  stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+    import React, { useLayoutEffect } from "react";
+    import { createRoot } from "react-dom/client";
+    import { flushSync } from "react-dom";
+    import i18n from "i18next";
+    import { initReactI18next } from "react-i18next";
+    import { useChatSessions } from "./src/hooks/use-chat-sessions";
+    i18n.use(initReactI18next).init({lng: "en", resources: { en: { translation: {} } }});
+    const noop = () => {};
+    function View() {
+      const sessions = useChatSessions({
+        endpoint: location.origin, activeView: "chat", runtimeConnected: true, projectPrefsReady: true,
+        projectPaths: [], customProjectPaths: [], activeProjectPath: "", activeProjectType: "general",
+        initialChatState: { chats: [], activeChatId: "" }, setActiveProjectPath: noop, setActiveView: noop,
+        expandProjectGroup: noop, setError: error => { if (error) throw Error(error); },
+      });
+      window.sessions = sessions;
+      const chat = sessions.activeChat;
+      // A second mutation between commit and passive effects must survive the earlier render.
+      useLayoutEffect(() => {
+        if (chat?.items[0]?.text !== "first") return;
+        sessions.updateChat(chat.id, current => ({ ...current,
+          items: current.items.map(item => ({ ...item, text: item.text + "second" })),
+        }));
+      }, [chat]);
+      window.write = async () => {
+        let id;
+        flushSync(() => { id = sessions.ensureActiveChat(); });
+        flushSync(() => sessions.updateChat(id, current => ({
+          ...current, title: "Unsaved", sessionId: "session",
+          items: [{ id: "input", type: "user", text: "first" }],
+        })));
+        try {
+          await sessions.persistChatsNow(id);
+          return { id, status: 200 };
+        } catch (cause) {
+          return { id, status: cause.status };
+        }
+      };
+      return <>
+        <output>{chat?.items[0]?.text}</output>
+        {sessions.chatStorageError && <div role="alert">{sessions.chatStorageError.message}</div>}
+        <button onClick={() => sessions.retryChatStorage()}>Retry</button>
+      </>;
     }
-  }
-  ts.forEachChild(node, collectEffects);
-}
-collectEffects(hookAst);
-const mutatorSource = source.slice(
-  source.indexOf("  function updateChatIfRevision("),
-  source.indexOf("\n  function appendToChat(", source.indexOf("  function updateChatIfRevision(")),
-);
-const mutatorJs = ts.transpileModule(mutatorSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const mutatorPorts = {
-  chatBaselineFingerprintsRef: { current: {} }, chatOrdersRef: { current: {} }, readDisplayedPage: () => null,
-  materializeLiveTurns: chat => chat,
-  chatsRef: { current: [{ id: "stream-chat", items: [{ id: "stream", type: "streaming", clientTurnId: "turn-1", text: "" }] }] },
-  applyRevisionedChatUpdate: (chat, _revision, updater) => ({ applied: true, chat: updater(chat) }),
-  stripSupersededStreamingItems: items => items,
-  cacheChatContextUsageFast: chat => chat,
-  markChatsDirty: () => { mutatorPorts.dirty += 1; },
-  setChats: chats => { mutatorPorts.savedSnapshot = chats; },
-  dirty: 0,
-  savedSnapshot: null,
-};
-const updateChatIfRevision = new Function(
-  ...Object.keys(mutatorPorts),
-  `${mutatorJs}\nreturn updateChatIfRevision;`,
-)(...Object.values(mutatorPorts));
-updateChatIfRevision("stream-chat", undefined, current => ({
-  ...current,
-  items: [{ ...current.items[0], text: `${current.items[0].text}first` }],
-}));
-const earlierRender = mutatorPorts.savedSnapshot;
-updateChatIfRevision("stream-chat", undefined, current => ({
-  ...current,
-  items: [{ ...current.items[0], text: `${current.items[0].text}second` }],
-}));
-for (const effect of chatsOnlyEffects) {
-  new Function("chatsRef", "chats", `(${effect})();`)(mutatorPorts.chatsRef, earlierRender);
-}
-assert.equal(mutatorPorts.chatsRef.current[0].items[0].text, "firstsecond", "rapid deltas must retain both mutations in the ref");
-assert.equal(mutatorPorts.savedSnapshot[0].items[0].text, "firstsecond", "the persisted snapshot must read the mutation-owned ref");
-assert.equal(mutatorPorts.dirty, 2);
-const functions = [
-  source.slice(source.indexOf("function isStableChatSaveRejection("), source.indexOf("type ChatStorageParams")),
-  source.slice(source.indexOf("  function unchangedChatSaveFailure("), source.indexOf("  async function reconcileFetchedChatStorage(")),
-  source.slice(source.indexOf("  async function saveWithOneReconcileRetryWithinStorageOperation("), source.indexOf("\n  useEffect(() => {", source.indexOf("  async function saveWithOneReconcileRetryWithinStorageOperation("))),
-  source.slice(source.indexOf("  function enqueueChatSave("), source.indexOf("\n  function touchChat(", source.indexOf("  function enqueueChatSave("))),
-].join("\n");
-const js = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-class ApiError extends Error { constructor(status) { super(`HTTP ${status}`); this.status = status; } }
+    createRoot(document.querySelector("main")).render(<View/>);
+  ` }, bundle: true, write: false, platform: "browser",
+});
 
-function fixture(status, failures = 1) {
-  const calls = { save: 0, fetch: 0, reconcile: 0 };
-  const chatsRef = { current: [{ id: "unsaved-new-chat", items: [{ id: "user", type: "user", text: "Keep this" }] }] };
-  const dirtyOwnersRef = { current: new Map([["unsaved-new-chat", 1]]) };
-  const chatSaveFailuresRef = { current: new Map() };
-  const pendingChatSaveRef = { current: null };
-  const chatsSaveVersionRef = { current: 1 };
-  const error = new ApiError(status);
-  const ports = {
-    dirtyOwnersRef, chatSaveFailuresRef, pendingChatSaveRef,
-    ApiError, chatsSaveVersionRef, endpoint: "fixture",
-    chatPersistenceBlockedRef: { current: false },
-    chatBaselineFingerprintsRef: { current: {} },
-    getChatById: id => chatsRef.current.find(chat => chat.id === id),
-    prepareChatOwnerSave: async (chatId, saveVersion) => {
-      pendingChatSaveRef.current = { chatId, saveVersion, endpoint: "fixture" };
-    },
-    settlePendingChatSave: async () => {
-      const { chatId } = pendingChatSaveRef.current;
-      pendingChatSaveRef.current = null;
-      if (++calls.save <= failures) throw error;
-      dirtyOwnersRef.current.delete(chatId);
-      chatSaveFailuresRef.current.delete(chatId);
-    },
-    recordChatSaveFailure: (chatId, version, cause) => chatSaveFailuresRef.current.set(chatId, { endpoint: "fixture", version, cause }),
-    refreshChatStorageError: () => {},
-    collectChatStorageProjectPaths: () => [],
-    enqueueChatStorageOperation: fn => fn(),
-    fetchLoadedChatSnapshot: async () => { calls.fetch++; return {}; },
-    reconcileFetchedChatStorage: async () => { calls.reconcile++; return { status: "ready" }; },
-  };
-  const { save, retry } = new Function(...Object.keys(ports), js + `
-    return { save: persistChatsNow, retry: () => saveWithOneReconcileRetryWithinStorageOperation([...dirtyOwnersRef.current.keys()], true, true) };
-  `)(...Object.values(ports));
-  return { save, retry, calls, chatsRef, dirtyOwnersRef, error };
+const browser = await chromium.launch({ channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge", headless: true });
+try {
+  async function exercise(rejection, expected, { times = 1, code } = {}) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const posts = [], reads = [];
+    await page.route("**/*", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (request.isNavigationRequest()) return route.fulfill({ contentType: "text/html", body: "<main></main>" });
+      if (request.method() === "GET") {
+        reads.push(url.search);
+        return route.fulfill({ json: { ok: true, entries: [], pendingChatIds: [], chats: [], sources: [], recoveries: [] } });
+      }
+      const body = request.postDataJSON();
+      posts.push(body);
+      if (posts.length <= times) {
+        if (rejection === 0) return route.abort("connectionfailed");
+        return route.fulfill({ status: rejection, json: { detail: code ? { detail: { code } } : "save failed" } });
+      }
+      return route.fulfill({ json: { ok: true, chatDigests: { [body.chatId]: "a".repeat(64) },
+        chatMetadataShapes: { [body.chatId]: Object.fromEntries(Object.keys(body.chat).map(key => [key, true])) } } });
+    });
+    await page.goto("https://chat-save.invalid/");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.waitForFunction(() => window.sessions?.chatStorageReady);
+    reads.length = 0;
+    const { id, status } = await page.evaluate(() => window.write());
+    assert.equal(status, expected ? rejection : 200);
+    const saves = new Set(posts.map(post => post.chatSaveId));
+    assert.equal(saves.size, rejection === 409 ? 2 : 1, "only a conflict permits a second logical save");
+    if (!rejection) {
+      // Transport loss replays the same operation once without reloading the chat.
+      assert.equal(posts.length, 2);
+      assert.deepEqual(posts[1], posts[0]);
+    } else {
+      assert.equal(posts.length, saves.size);
+    }
+    assert.equal(reads.length, rejection === 409 ? 1 : 0, "only conflict reconciliation rereads storage");
+    assert.equal(await page.locator("output").textContent(), "firstsecond");
+    assert.equal(await page.evaluate(id => window.sessions.getChatById(id).items[0].text, id), "firstsecond");
+    if (expected) {
+      const alert = page.getByRole("alert");
+      assert.equal(await alert.innerText(), expected);
+      const previous = posts.length;
+      await page.getByRole("button", { name: "Retry" }).click();
+      await alert.waitFor({ state: "hidden" });
+      assert.equal(posts.length, previous + 1);
+      if (!rejection) assert.deepEqual(posts.at(-1), posts[0], "an unknown outcome must replay the same save");
+    }
+    for (const post of posts) {
+      assert.equal(post.chatId, id);
+      assert.equal(post.chat.items[0].text, "firstsecond");
+    }
+    console.log("save outcome", rejection, code || "", status, posts.length, "writes");
+    await page.close();
+  }
+
+  await exercise(422, "chat.saveUnavailable");
+  await exercise(413, "chat.saveTooLarge");
+  await exercise(500, "chat.saveUnavailable");
+  await exercise(0, "chat.saveUnavailable", { times: 2 });
+  await exercise(409, null);
+  await exercise(409, "chat.sessionSaveConflict", { times: 2, code: "chat_snapshot_conflict" });
+  await exercise(409, "chat.sessionSaveBlocked", { times: 2, code: "chat_store_recovery_required" });
+} finally {
+  await browser.close();
 }
-for (const status of [422, 413, 500, 0]) {
-  const f = fixture(status);
-  await assert.rejects(f.save(), error => error === f.error);
-  assert.deepEqual(f.calls, { save: 1, fetch: 0, reconcile: 0 }, "non-conflict errors must not setChats via reconcile and restart debounce");
-  assert.equal(f.dirtyOwnersRef.current.size, 1);
-  assert.equal(f.chatsRef.current[0].id, "unsaved-new-chat");
-  await f.retry(); // Only the explicit retry bypasses a stable rejection.
-  assert.equal(f.calls.save, 2);
-  assert.equal(f.dirtyOwnersRef.current.size, 0);
-}
-const conflict = fixture(409);
-await conflict.save();
-assert.deepEqual(conflict.calls, { save: 2, fetch: 1, reconcile: 1 });
-const repeated = fixture(409, 2);
-await assert.rejects(repeated.save());
-assert.deepEqual(repeated.calls, { save: 2, fetch: 1, reconcile: 1 });
-assert.equal(repeated.dirtyOwnersRef.current.size, 1);
-console.log("chat save retry: ok");
