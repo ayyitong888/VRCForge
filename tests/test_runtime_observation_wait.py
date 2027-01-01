@@ -18,6 +18,17 @@ START = "vrcforge_start_runtime_observation"
 READ = "vrcforge_get_runtime_observation"
 
 
+def test_returned_job_does_not_hold_its_tool_call_open_after_poll_timeout():
+    from backend.agent.responses import is_waiting
+
+    row = {"kind": "write", "status": "partial", "outcome": {"status": "pending"},
+           "result": {"ok": False, "status": "timeout", "jobId": "a" * 32}}
+    assert not is_waiting(row)
+    assert is_waiting({**row, "ownsInteraction": True})
+    assert is_waiting({**row, "status": "awaiting_approval", "approvalId": "review"})
+    assert is_waiting({**row, "result": {"status": "timeout"}})
+
+
 def target(project, job, page=0):
     return {"tool": READ, "arguments": {"projectPath": str(project), "avatarPath": "Avatar", "jobId": job,
         **({"detailPage": page, "stateDetail": "inline"} if page else {})}}

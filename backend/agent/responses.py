@@ -313,7 +313,7 @@ _WAITING_STATUSES = {
 
 
 def is_waiting(item: Mapping[str, Any]) -> bool:
-    from agent_tool_result_contract import pending_execution_receipt, runtime_observation_receipt
+    from agent_tool_result_contract import job_receipt, pending_execution_receipt, runtime_observation_receipt
     status = str(item.get("status") or "")
     outcome = item.get("outcome")
     outcome_status = (
@@ -338,6 +338,10 @@ def is_waiting(item: Mapping[str, Any]) -> bool:
         # before it can inspect or poll the existing operation.
         return False
     if outcome_status == "pending":
+        # A returned partial job has no outstanding interaction, even when its poll timed out.
+        # Keep its receipt on this call so the model can inspect it without replaying the write.
+        if status not in _WAITING_STATUSES and status != "awaiting_approval" and job_receipt(item):
+            return False
         result = item.get("result")
         if isinstance(result, Mapping) and result.get("ok") is True and (
             str(result.get("status") or "").casefold() == "completed"
