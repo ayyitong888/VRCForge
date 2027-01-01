@@ -35,7 +35,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_send_message": ("chatId:string", "message:string"),
     "vrcforge_followup_task": ("chatId:string", "message:string"),
     "vrcforge_list_internal_tool_blocks": ("block?:string",),
-    "vrcforge_load_internal_tool_block": ("block?:string", "tools:array"),
+    "vrcforge_load_internal_tool_block": ("block?:string", "tools:array", "query?:string", "queries?:array", "source?:string", "cursor?:integer", "allTools?:boolean"),
     "vrcforge_unload_internal_tool_block": ("block:string",),
     "vrcforge_exit_skill": ("name:string", "reason:string"),
     "vrcforge_list_directory": ("path:string", "projectPath?:string", "maxDepth?:integer", "maxCount?:integer"),
@@ -262,6 +262,7 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
         return deepcopy(MEMORY_TOOL_SCHEMAS[name])
     if name == "vrcforge_load_internal_tool_block":
         return {
+            "not": {"required": ["queries"], "anyOf": [{"required": ["query"]}, {"required": ["cursor"]}]},
             "type": "object", "required": ["tools"], "additionalProperties": False,
             **({"if": {"properties": {"tools": {"maxItems": 0}}},
                 "then": {"properties": {"block": {"enum": list(tool_block_ids)}}}} if tool_block_ids is not None else {}),
@@ -271,6 +272,9 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
                 "source": {"type": "string", "minLength": 1,
                            "description": "Optional search scope: native or mcp:<exact server id>. Omit to search all sources."},
                 "cursor": {"type": "integer", "minimum": 0, "description": "Continue the same search using nextCursor."},
+                "queries": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": r"\S"},
+                            "description": "Independent tasks in order with tools:[]. Omit block, query and cursor. "
+                                           "Each entry in results has its own matches and nextCall when more candidates exist."},
                 "query": {"type": "string", "minLength": 1,
                           "description": 'Search with short English task keywords, e.g. {"query":"change Animator state speed","tools":[]}; omit block. Effective search limit: 160 characters. Longer queries use the leading whole keywords within that limit and return queryTruncated=true. Returns full leaf paths, exact names and same-leaf preview/write bundles for edits, or read tools for inspection.'},
                 "tools": {

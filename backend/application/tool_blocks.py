@@ -70,15 +70,20 @@ class InternalToolBlocks:
         all_tools = params.get("allTools", False)
         if not isinstance(requested_tools, list) or not isinstance(all_tools, bool) or (all_tools and requested_tools):
             return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools is required: use [] to browse, or exact names to load. To explicitly request ALL tools in one leaf, use tools:[] and allTools:true. allTools must be boolean and cannot be combined with non-empty tools.", "mutationStarted": False}
-        if any(key in params for key in ("query", "source", "cursor")):
-            query = params.get("query")
-            if not isinstance(query, str) or not query.strip() or branch or requested_tools or all_tools:
-                return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Use a non-empty query with tools:[] and omit block/allTools. Search uses the first whole keywords within 160 characters and reports truncation.", "mutationStarted": False}
+        if any(key in params for key in ("query", "queries", "source", "cursor")):
+            query = params.get("queries", params.get("query"))
+            if "queries" in params:
+                valid = (isinstance(query, list) and query and "query" not in params and "cursor" not in params
+                         and all(isinstance(term, str) and term.strip() for term in query))
+            else:
+                valid = isinstance(query, str) and query.strip()
+            if not valid or branch or requested_tools or all_tools:
+                return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Use a non-empty query or queries array with tools:[] and omit block/allTools. Use cursor only with one query. Each search uses the first whole keywords within 160 characters and reports truncation.", "mutationStarted": False}
             from tool_discovery_search import search_tool_leaves
             catalog = self._catalog(params)
             visible = [t for t in catalog.visible_tools if not t.requires_user_activation or catalog.computer_use_model_invocable]
             return search_tool_leaves(
-                query.strip(),
+                query,
                 visible,
                 {},
                 source=params.get("source", ""), cursor=params.get("cursor", 0),

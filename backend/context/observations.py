@@ -833,8 +833,10 @@ def tool_diagnostic_receipt(result: object) -> dict:
 
 def search_receipt(result):
     search = deepcopy(result)
-    if search.get("ok") is True and isinstance(search.get("matches"), list):
-        rows = [m for m in search["matches"] if isinstance(m, dict) and isinstance(m.get("requiredTools"), list)]
+    if search.get("ok") is True:
+        rows = [m for page in values.ensure_list(search.get("results", [search]))
+                for m in values.ensure_list(ensure_dict(page).get("matches"))
+                if isinstance(m, dict) and isinstance(m.get("requiredTools"), list)]
         for row in rows:
             row.pop("sameLeafToolNames", None)
             if not row["requiredTools"]:
