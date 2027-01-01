@@ -284,6 +284,26 @@ def reload_unity_checkpoint_sync(
         CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
     )
     settings.unity_mcp_retries = 1
+
+    def with_asset_identities(reload: dict[str, Any]) -> dict[str, Any]:
+        paths = ensure_dict(restore_prepare).get("restoreAssetPaths")
+        if not paths or not reload.get("coreReady") or not reload.get("mainThreadReadVerified"):
+            return reload
+        # Refresh can replace the Core. Read from the ready editor, never from the pre-reload session.
+        try:
+            observed = invoke_unity_mcp(
+                settings, "vrc_prepare_checkpoint",
+                {"projectPath": str(project_root), "checkpointFiles": paths, "readAssetIdentitiesOnly": True},
+                execution_context={"lane": "app_safety_control"}, preserve_tool_error=True,
+            )
+            receipt = normalize_unity_checkpoint_result(observed, project_root)
+            if receipt.get("ok") and isinstance(receipt.get("assetIdentities"), dict):
+                return {**reload, "assetIdentities": receipt["assetIdentities"]}
+            reason = receipt.get("error") or "Unity did not return asset identities."
+        except (UnityMcpError, UnityMcpCoreError, OSError) as exc:
+            reason = str(exc)
+        return {**reload, "assetIdentityReadError": reason}
+
     try:
         prepared_scenes_raw = ensure_dict(restore_prepare).get("scenes")
         prepared_scenes = normalize_string_list(
@@ -317,7 +337,7 @@ def reload_unity_checkpoint_sync(
         if previous_connection is not None and _checkpoint_reload_connection_closed(exc):
             readiness = _wait_for_reloaded_unity_core(project_root, previous_connection)
             if readiness.get("ok") is True:
-                return readiness
+                return with_asset_identities(readiness)
             if _checkpoint_restore_editor_is_definitely_closed(project_root):
                 return disk_only_result()
             return readiness
@@ -347,7 +367,7 @@ def reload_unity_checkpoint_sync(
             "ok": False,
             "checkpointRecoveryRequired": True,
         }
-    return {**normalized, **readiness}
+    return with_asset_identities({**normalized, **readiness})
 
 
 def rollback_unity_scene_precision_sync(

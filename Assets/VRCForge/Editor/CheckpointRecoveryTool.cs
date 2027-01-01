@@ -79,6 +79,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact existing assets resolved by the approved write preview.", IsRequired = false)] public string[] checkpointAssetPaths { get; set; }
             [VRCForgeInput("Exact disk files in the production checkpoint; absent means full project.", IsRequired = false)] public string[] checkpointFiles { get; set; }
             [VRCForgeInput("Capture a complete read-only before/after witness for a failed restore; requires a non-empty exact checkpoint file scope.", IsRequired = false)] public bool recoveryEvidenceOnly { get; set; }
+            [VRCForgeInput("Read only the current database identities and main objects at exact checkpoint paths after reload.", IsRequired = false)] public bool readAssetIdentitiesOnly { get; set; }
             [VRCForgeInput("Capture only exact clean material assets without saving scenes or assets.", IsRequired = false)] public bool materialBaselineOnly { get; set; }
             [VRCForgeInput("Internal alternate phase that persists open scenes for an approved checkpointed write.", IsRequired = false)] public bool persistOpenScenes { get; set; }
             [VRCForgeInput("Model_task filename stem for the approved open-scene persistence phase.", IsRequired = false)] public string sceneNameStem { get; set; }
@@ -121,6 +122,21 @@ namespace VRCForge.Editor
                 if (@params?["recoveryEvidenceOnly"]?.Value<bool>() == true)
                 {
                     return HandleRecoveryEvidenceOnly(@params);
+                }
+                if (@params?["readAssetIdentitiesOnly"]?.Value<bool>() == true)
+                {
+                    EnsureEditorReady();
+                    var paths = ExactFileScope(@params["checkpointFiles"])
+                        ?? throw new InvalidOperationException("An exact asset scope is required for identity readback.");
+                    var assetIdentities = paths.ToDictionary(path => path, path =>
+                    {
+                        // The default lookup retains deleted GUIDs for the rest of the editor session.
+                        var guid = AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets);
+                        var asset = AssetDatabase.LoadMainAssetAtPath(path);
+                        return new { guid, mainAssetType = asset ? asset.GetType().FullName : "" };
+                    }, StringComparer.Ordinal);
+                    return VRCForgeToolResult.Completed("Read current asset identities after reload.",
+                        new { ok = true, assetIdentities, mutationStarted = false, saved = false });
                 }
                 if (@params?["materialBaselineOnly"] != null
                     && @params["materialBaselineOnly"].Type != JTokenType.Boolean)

@@ -129,3 +129,63 @@ def test_legacy_git_requires_explicit_history_and_never_cleans_or_stages(tmp_pat
     assert asset.read_bytes() == b"first"
     assert new.read_bytes() == b"untracked"
     assert _git(project, "show", ":Assets/asset") == "staged"
+
+
+@pytest.mark.parametrize("fault", ["", "missing", "stale_guid", "stale_object", "wrong_restored_guid", "drift", "conflict"])
+def test_import_undo_compares_exact_pre_write_disk_and_reloaded_assets(tmp_path, fault):
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    project, gateway = _unity_project(tmp_path)
+    service = gateway.checkpoint_recovery
+    asset = project / "Assets/Original.asset"
+    meta = project / "Assets/Original.asset.meta"
+    added = project / "Assets/Added.png"
+    settings = project / "ProjectSettings/Plugin.json"
+    asset.write_bytes(b"original")
+    meta.write_text("guid: " + "a" * 32)
+    settings.write_bytes(b"before")
+    gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {
+        "ok": True, "assetIdentityReadbackRequired": True,
+    }
+    checkpoint = _begin(gateway, project)
+    asset.write_bytes(b"imported")
+    meta.write_text("guid: " + "b" * 32)
+    added.write_bytes(b"created")
+    settings.write_bytes(b"after")
+    gateway.approval_transactions._finish_operation_checkpoint(checkpoint, {"ok": True})
+    if fault == "conflict":
+        added.write_bytes(b"user")
+
+    requested = []
+    def reload(root, context):
+        requested.extend(context.get("restoreAssetPaths", []))
+        if fault == "drift":
+            settings.write_bytes(b"plugin")
+        observed = {
+            "Assets/Original.asset": {"guid": ("b" if fault == "wrong_restored_guid" else "a") * 32,
+                                       "mainAssetType": "ScriptableObject"},
+            "Assets/Added.png": {"guid": "c" * 32 if fault == "stale_guid" else "",
+                                 "mainAssetType": "Texture2D" if fault == "stale_object" else ""},
+        }
+        if fault == "missing":
+            del observed["Assets/Added.png"]
+        return {"ok": True, "coreReady": True, "mainThreadReadVerified": True, "assetIdentities": observed}
+
+    service.checkpoint_restore_prepare_handler = lambda *_args, **_kwargs: {"ok": True}
+    service.checkpoint_restore_handler = reload
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert result["ok"] and asset.read_bytes() == b"original", result
+    outcome = normalize_agent_tool_result(result, tool_name="vrcforge_restore_checkpoint", write=True)
+    if fault == "conflict":
+        assert result["partialRestore"] and added.read_bytes() == b"user"
+        assert outcome["status"] != "done"
+        return
+    assert sorted(requested) == ["Assets/Added.png", "Assets/Original.asset"]
+    if fault:
+        assert outcome["status"] == "pending"
+        assert not result.get("persistedReadback")
+        assert result["importRestoreObservation"]["unverifiedPaths"]
+    else:
+        assert outcome["status"] == "done"
+        assert result["readback"]["fileCount"] == 4
+        assert result["readback"]["assetCount"] == 2

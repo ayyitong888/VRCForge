@@ -82,3 +82,53 @@ def import_not_started(recovery, status, job_id, audit_path):
         return {"status": "unknown", "needsUserAttention": True, "readback": status,
                 "reason": f"Cannot establish non-execution of the approved import: {exc}"}
     return {"status": "not_executed", "readback": status}
+
+
+def import_asset_paths(checkpoint, payload):
+    prepared = ensure_dict(checkpoint.get("unityPrepare"))
+    if not (prepared.get("assetIdentityReadbackRequired") or prepared.get("codeBearingPaths")):
+        return None
+    if (checkpoint.get("restoreMode") != "operation" or not payload.get("restored")
+            or payload.get("conflicts") or payload.get("afterStateSkippedFiles")):
+        return []
+    return sorted({name.removesuffix(".meta") for name in ensure_dict(checkpoint.get("fileChanges"))
+                   if name.startswith(("Assets/", "Packages/"))})
+
+
+def observe_import_restore(project, checkpoint, paths, payload):
+    """Attest only the original operation footprint, after Unity has reloaded it."""
+    from backend.unity.import_readback import import_meta_guid
+    from backend.approval.operation_undo import unverified_original_files
+
+    reload = payload["unityReload"]
+    identities = ensure_dict(reload.get("assetIdentities"))
+    changes = checkpoint["fileChanges"]
+    unverified = unverified_original_files(project, changes)
+    for path in paths:
+        item = ensure_dict(identities.get(path))
+        meta = path + ".meta"
+        if ensure_dict(changes.get(meta)).get("before") is not None:
+            # The exact metadata bytes were compared with the archived baseline above.
+            if meta in unverified:
+                continue
+            try:
+                with (project / meta).open("rb") as source:
+                    guid = import_meta_guid(source.read(32768))
+            except OSError:
+                guid = ""
+            if not guid or item.get("guid") != guid or not item.get("mainAssetType"):
+                unverified.add(path)
+        elif (ensure_dict(changes.get(path)).get("before") is not None
+              or item.get("guid") != "" or item.get("mainAssetType") != ""):
+            unverified.add(path)
+    observation = {"fileCount": len(changes), "assetCount": len(paths), "unverifiedPaths": sorted(unverified)}
+    payload["importRestoreObservation"] = observation
+    if not unverified and reload.get("coreReady") is True and reload.get("mainThreadReadVerified") is True:
+        observation["verified"] = True
+        attest_restore(payload, observation)
+
+
+def attest_restore(payload, readback):
+    payload.update(schema="vrcforge.checkpoint_restore.v1", verified=True, persistedReadback=True,
+                   committed=True, commitState="committed", checkpointRecoveryRequired=False,
+                   readback={"persisted": True, "checkpointId": payload["checkpointId"], **readback})

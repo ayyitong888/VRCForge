@@ -221,15 +221,21 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 target = project_root / name
                 if target.resolve() != target or target.exists():
                     raise ValueError(f"Embedded package import would overwrite a file or traverse a link: {name}")
+        def inspect(files):
+            evidence = prepare(project_root, checkpoint_files=files) if prepare else {"ok": True}
+            if evidence.get("ok") is True:
+                return {**evidence, "assetIdentityReadbackRequired": True}
+            return evidence
+
         if large_import:
-            inspected = prepare(project_root, checkpoint_files=None) if prepare else {"ok": True}
+            inspected = inspect(None)
             if inspected.get("ok") is not True:
                 return inspected
             return {**inspected, "ok": True, "checkpointScope": "full_project",
                     "estimatedCheckpointFileCount": len(destinations),
                     "archiveScopeReason": "large_import_full_project"}
         if imports_embedded_package:
-            inspected = prepare(project_root, checkpoint_files=sorted(destinations)) if prepare else {"ok": True}
+            inspected = inspect(sorted(destinations))
             if inspected.get("ok") is not True:
                 return inspected
             return {**inspected, "ok": True, "archiveScopeReason": "embedded_package_additions", "assetFootprint": {
@@ -252,7 +258,7 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 raise ValueError(
                     "The sealed import plan predates code-bearing full-project scope classification; re-plan and approve it again."
                 )
-            inspected = prepare(project_root, checkpoint_files=None) if prepare else {"ok": True}
+            inspected = inspect(None)
             if inspected.get("ok") is not True:
                 return inspected
             return {
@@ -271,7 +277,7 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 absent.append(name)
             else:
                 raise ValueError("The import footprint contains a non-file destination.")
-        inspected = prepare(project_root, checkpoint_files=sorted(destinations)) if prepare else {"ok": True}
+        inspected = inspect(sorted(destinations))
         if inspected.get("ok") is not True:
             return inspected
         return {**inspected, "ok": True, "assetFootprint": {

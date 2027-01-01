@@ -2393,6 +2393,11 @@ class AgentCheckpointRecoveryService:
                 or checkpoint.get("targetTool") == "vrcforge_manage_expression_menu")
             if baseline_required and isinstance(checkpoint_prepare.get("assetBaseline"), list):
                 reload_context["assetBaseline"] = checkpoint_prepare["assetBaseline"]
+            import_paths = restore_readback.import_asset_paths(checkpoint, payload)
+            if import_paths:
+                reload_context["restoreAssetPaths"] = import_paths
+            elif import_paths is not None:
+                payload["importRestoreObservation"] = {"verified": False, "assetCount": 0}
             try:
                 with tool_interval("reloadAndReadback"):
                     reload_result = ensure_dict(
@@ -2437,20 +2442,16 @@ class AgentCheckpointRecoveryService:
                 )
             elif payload.get("ok") and not payload.get("partialRestore"):
                 payload["status"] = "restored"
+                if import_paths:
+                    restore_readback.observe_import_restore(project_root, checkpoint, import_paths, payload)
                 if baseline_required and exact_asset_readback:
                     # This commits the restore operation, not the write being undone.
                     # Both file restoration and exact Core baseline readback passed.
-                    payload.update({
-                        "schema": "vrcforge.checkpoint_restore.v1",
-                        "verified": True, "persistedReadback": True,
-                        "mutationStarted": True, "mutationApplied": True,
-                        "committed": True, "commitState": "committed",
-                        "checkpointRecoveryRequired": False,
-                        "readback": {"persisted": True,
-                            "checkpointId": str(checkpoint.get("id") or ""),
-                            "assetReadback": actual_readback,
-                            "restoredFiles": ensure_string_list(payload.get("restoredFiles")),
-                            "deletedFiles": ensure_string_list(payload.get("deletedFiles"))},
+                    payload.update(mutationStarted=True, mutationApplied=True)
+                    restore_readback.attest_restore(payload, {
+                        "assetReadback": actual_readback,
+                        "restoredFiles": ensure_string_list(payload.get("restoredFiles")),
+                        "deletedFiles": ensure_string_list(payload.get("deletedFiles")),
                     })
             elif not reload_result.get("ok"):
                 payload["status"] = "restore_failed_unity_reopen_failed"
