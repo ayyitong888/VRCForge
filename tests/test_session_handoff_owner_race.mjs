@@ -1,76 +1,84 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import ts from "typescript";
+import { build } from "esbuild";
+import { chromium } from "playwright";
 
-const sourceText = await readFile(new URL("../src/hooks/use-session-handoff.ts", import.meta.url), "utf8");
-const source = ts.createSourceFile("use-session-handoff.ts", sourceText, ts.ScriptTarget.Latest, true);
-const hookDeclaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "useSessionHandoff");
-assert(hookDeclaration, "the session handoff owner must expose one useSessionHandoff entry");
-const hookText = hookDeclaration.getText(source).replace("export ", "");
-const compiled = ts.transpileModule(hookText, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-let resolveAction;
-const apiCalls = [];
-const updates = [];
-const releasedIds = [];
-const savedChats = [];
-const navigationAttempts = [];
-const original = { id: "card-1", handoffId: "handoff-AB", type: "handoff_card", status: "pending_review" };
-const chats = [
-  { id: "chat-B", projectPath: "C:/p", title: "B", items: [] },
-  { id: "chat-D", projectPath: "c:/p", title: "D", items: [] },
-  { id: "chat-X", projectPath: "C:/other", title: "X", items: [] },
-];
-const owner = {
-  activeChatId: "chat-B",
-  displayChat: { id: "chat-B", projectPath: "C:/p", items: [original] },
-  closeSend: () => assert.fail("a late receipt must not close another chat’s form"),
-  getChatById: (id) => chats.find((chat) => chat.id === id),
-  loadChatOwner: async (chatId) => ({ id: chatId }),
-  readReleasedChatItems: async (_chatId, ids) => { releasedIds.push(...ids); return [original]; },
-  projectItems: [{ path: "C:/p", name: "Project" }],
-  persistChatsNow: async (chatId) => { savedChats.push(chatId); },
-  openCreatedConversation: async (chatId, navigationOnly, mayNavigate) => {
-    navigationAttempts.push({ chatId, navigationOnly, mayNavigate: mayNavigate() });
-  },
-  reportChatSaveError: (error) => { throw error; },
-  sidebarChats: chats,
-  titleFallback: "Session",
-  updateChat: (chatId, update) => updates.push({ chatId, update }),
-};
-const useState = (value) => [value, () => {}];
-const sourceChatRef = { current: "" };
-const useRef = (value) => { sourceChatRef.current = value; return sourceChatRef; };
-const useCallback = (callback) => callback;
-const useMemo = (callback) => callback();
-const actOnSessionHandoff = (endpoint, id, action) => {
-  apiCalls.push({ endpoint, id, action });
-  return new Promise((resolve) => { resolveAction = resolve; });
-};
-const replyToSessionHandoff = () => {};
-const invoke = new Function(
-  "useCallback", "useMemo", "useRef", "useState", "actOnSessionHandoff", "replyToSessionHandoff", "normalizeProjectPathKey", "shortPath",
-  `${compiled}; return useSessionHandoff;`,
-);
-const useSessionHandoff = invoke(useCallback, useMemo, useRef, useState, actOnSessionHandoff, replyToSessionHandoff, (value) => value.toLowerCase().replaceAll("\\\\", "/"), (value) => value);
-const handoff = useSessionHandoff("http://fixture", owner);
-assert.deepEqual(handoff.targetChats.map(({ id }) => id), ["chat-D"], "targets stay within the source project and exclude the source chat");
-assert.deepEqual(handoff.targetProjects, [{ path: "C:/p", title: "Project" }]);
-await handoff.beforeSend("chat-B");
-assert.deepEqual(savedChats, ["chat-B"], "new-chat handoff saves its source before sending");
-const pending = handoff.accept("handoff-AB");
-owner.activeChatId = "chat-C";
-useSessionHandoff("http://fixture", owner);
-handoff.onCreated("created-chat", "chat-B");
-resolveAction({ ok: true });
-await pending;
-assert.deepEqual(apiCalls, [{ endpoint: "http://fixture", id: "handoff-AB", action: "accept" }]);
-assert.equal(updates.length, 1);
-assert.equal(updates[0].chatId, "chat-B", "a late receipt updates the chat that owned the card when clicked");
-assert.deepEqual(releasedIds, ["card-1"], "released-card restoration looks up the item's ID, not the handoff ID");
-assert.deepEqual(navigationAttempts, [{ chatId: "created-chat", navigationOnly: false, mayNavigate: false }],
-  "a handoff opened from B cannot navigate away from C after its receipt arrives");
-assert.deepEqual(updates[0].update({ items: [] }).items, [{ ...original, status: "materialized" }]);
-assert.deepEqual(updates[0].update({ items: [original, { id: "unrelated", type: "user" }] }).items, [
-  { ...original, status: "materialized" }, { id: "unrelated", type: "user" },
-]);
-console.log("PASS: delayed handoff receipt updates only its original card and target choices stay scoped.");
+const bundle = await build({
+  stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+    import React, { useState } from "react";
+    import { createRoot } from "react-dom/client";
+    import { useSessionHandoff } from "./src/hooks/use-session-handoff";
+    const card = { id: "card-1", handoffId: "handoff-AB", type: "handoff_card", status: "pending_review" };
+    const chats = [
+      { id: "chat-B", projectPath: "C:/p", title: "B", items: [card] },
+      { id: "chat-D", projectPath: "c:/p", title: "D", items: [] },
+      { id: "chat-X", projectPath: "C:/other", title: "X", items: [] },
+    ];
+    const log = window.receipts = { updates: [], saved: [], released: [], navigation: [], closed: false };
+    function View() {
+      const [id, select] = useState("chat-B");
+      const getChatById = id => chats.find(chat => chat.id === id);
+      const handoff = useSessionHandoff(location.origin, {
+        activeChatId: id, displayChat: getChatById(id), getChatById, sidebarChats: chats,
+        projectItems: [{ path: "C:/p", name: "Project" }], titleFallback: "Session",
+        closeSend: () => { log.closed = true; },
+        persistChatsNow: async id => { log.saved.push(id); },
+        loadChatOwner: async id => getChatById(id),
+        readReleasedChatItems: async (id, ids) => { log.released.push([id, ids]); return [card]; },
+        openCreatedConversation: async (id, only, mayNavigate) => log.navigation.push([id, only, mayNavigate()]),
+        reportChatSaveError: error => { throw error; },
+        updateChat: (id, update) => log.updates.push({
+          id, restored: update({ items: [] }).items,
+          retained: update({ items: [card, { id: "other", type: "user" }] }).items,
+        }),
+      });
+      return <>
+        <output>{JSON.stringify([handoff.targetChats, handoff.targetProjects])}</output>
+        <button onClick={async () => {
+          await handoff.beforeSend(id);
+          await handoff.accept(card.handoffId);
+          handoff.onCreated("created-chat", id);
+        }}>Accept</button>
+        <button onClick={() => select("chat-D")}>Switch to D</button>
+        <strong>{id}</strong>
+      </>;
+    }
+    createRoot(document.getElementById("root")).render(<View/>);
+  ` }, bundle: true, write: false, format: "iife", platform: "browser",
+});
+const browser = await chromium.launch({ channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge", headless: true });
+try {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const receipt = Promise.withResolvers();
+  const calls = [];
+  await page.route("**/*", async route => {
+    const request = route.request();
+    if (request.isNavigationRequest()) return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+    calls.push([request.method(), new URL(request.url()).pathname]);
+    await receipt.promise;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("https://handoff.invalid/");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  assert.deepEqual(JSON.parse(await page.locator("output").textContent()), [
+    [{ id: "chat-D", title: "D" }], [{ path: "C:/p", title: "Project" }],
+  ]);
+  const accepted = page.waitForRequest("**/handoff-AB/accept");
+  await page.getByRole("button", { name: "Accept" }).click();
+  await accepted;
+  assert.deepEqual(await page.evaluate(() => window.receipts.saved), ["chat-B"]);
+  await page.getByRole("button", { name: "Switch to D" }).click();
+  await page.getByText("chat-D", { exact: true }).waitFor();
+  receipt.resolve();
+  await page.waitForFunction(() => window.receipts.navigation.length > 0);
+  const materialized = { id: "card-1", handoffId: "handoff-AB", type: "handoff_card", status: "materialized" };
+  assert.deepEqual(calls, [["POST", "/api/app/session-handoff/handoff-AB/accept"]]);
+  assert.deepEqual(await page.evaluate(() => window.receipts), {
+    saved: ["chat-B"], released: [["chat-B", ["card-1"]]], closed: false,
+    navigation: [["created-chat", false, false]],
+    updates: [{ id: "chat-B", restored: [materialized], retained: [materialized, { id: "other", type: "user" }] }],
+  });
+  console.log("PASS: delayed handoff receipts update the original card without navigating the current chat.");
+} finally {
+  await browser.close();
+}

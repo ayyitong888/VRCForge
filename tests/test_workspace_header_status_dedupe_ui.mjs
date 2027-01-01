@@ -1,25 +1,26 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { en, openWorkspace } from "./test_sidebar_project_navigation_ui.mjs";
 
-const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const app = read("src/App.tsx");
-const header = read("src/components/workspace/workspace-header.tsx");
-const composer = read("src/components/chat/composer.tsx");
-const rightRail = read("src/features/runtime/runtime-sidebar.tsx");
-
-for (const duplicate of [
-  "permissionFullAuto",
-  "permissionAuto",
-  "permissionBadgeTone",
-  "runtimeConnected",
-  "pendingApprovals",
-  "StatusChip",
-]) {
-  assert.doesNotMatch(header, new RegExp(duplicate));
+const fixture = await createStartupBrowserFixture();
+try {
+  const { page, errors } = await openWorkspace(fixture.openStartup, {
+    approvals: [{ id: "pending-review", status: "pending", tool: "fixture_tool" }],
+    beforeNavigate: page => page.addInitScript(() => localStorage.setItem("vrcforge_developer_options_enabled", "true")),
+  });
+  const header = page.locator("header").first();
+  const composer = page.locator("[data-chat-composer-dock]");
+  const rail = page.locator("[data-vrcforge-environment-status]");
+  await composer.getByRole("button", { name: en.executionMode.approval, exact: true }).waitFor();
+  await rail.getByText(en.workspace.pendingConfirmation, { exact: true }).waitFor();
+  await rail.locator('[data-vrcforge-status="core"]').getByText(en.workspace.online, { exact: true }).waitFor();
+  assert.equal(await header.isVisible(), true);
+  for (const label of [en.executionMode.approval, en.workspace.pendingConfirmation, en.workspace.online]) {
+    assert.equal(await header.getByText(label, { exact: true }).count(), 0);
+    assert.equal(await page.getByText(label, { exact: true }).count(), 1, label + " belongs to a single surface");
+  }
+  assert.deepEqual(errors, []);
+  console.log("PASS: permissions stay in the composer and connection/approval status in the right rail.");
+} finally {
+  await fixture.close();
 }
-assert.doesNotMatch(app, /<WorkspaceHeader[\s\S]*?permissionFullAuto=/);
-assert.match(composer, /currentModeVisual/);
-assert.match(rightRail, /runtimeConnected/);
-assert.match(rightRail, /pendingApprovals/);
-
-console.log("workspace header status dedupe UI contract: ok");
