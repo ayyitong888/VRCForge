@@ -1,29 +1,8 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { deliveryPage, loadChatModules } from "./fixtures/chat-delivery.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const temp = path.join(root, "tests/.tmp-question-ui");
-await fs.rm(temp, { recursive: true, force: true });
-await fs.mkdir(temp, { recursive: true });
-const hookOutput = path.join(temp, "runtime-continuation.mjs");
-await build({ entryPoints: [path.join(root, "src/hooks/use-runtime-turn-continuation.ts")], outfile: hookOutput, bundle: true, format: "esm", platform: "node", external: ["react"] });
-const continuation = await import(`${pathToFileURL(hookOutput).href}?logic=question-continuation`);
-const appSource = await fs.readFile(path.join(root, "src/App.tsx"), "utf8");
-const inputDockSource = await fs.readFile(path.join(root, "src/components/chat/chat-input-dock.tsx"), "utf8");
-assert.match(appSource, /foreground: selectedForeground, activeChat,[\s\S]*?pendingParentWork: pendingParentWorkSessionIds\.has\(activeChat\?\.sessionId \|\| ""\)/);
-assert.match(inputDockSource, /queueAllowed: \(Boolean\(foreground\) \|\| pendingParentWork\) && !foreground\?\.stopRequested/, "question continuations allow the same durable Enter queue as foreground turns");
+const continuation = await loadChatModules('export * from "./src/hooks/use-runtime-turn-continuation";');
 const { applyQuestionContinuationDelta, projectAgentQuestionContinuation, projectQuestionContinuationActivity, questionContinuationCancelTarget, questionContinuationDisplay, questionContinuationStatus, responseFromRuntimeTurnEvent, runtimeContinuationDeliveryState } = continuation;
-const workspaceSource = await fs.readFile(path.join(root, "src/components/chat/chat-history.tsx"), "utf8");
-const cardSource = await fs.readFile(path.join(root, "src/components/chat/conversation-card.tsx"), "utf8");
-assert.match(workspaceSource, /const questionPreparing = questionRuntime/);
-assert.match(workspaceSource, /shouldSuppressStreamingHeartbeat\(turnPendingQuestionId\)/);
-assert.doesNotMatch(cardSource, /<StreamingPhaseStatus item=\{item\}/, "live phase status is not left underneath the empty continuation card");
-assert.match(cardSource, /data-chat-current-activity/);
-assert.match(cardSource, /role="status"/);
-
 assert.equal(questionContinuationDisplay({ status: "answered", runtimeContinuation: { status: "queued", clientTurnId: "run-live" } }), "active");
 assert.deepEqual(
   questionContinuationCancelTarget({ sessionId: "session", runtimeContinuation: { turnId: "turn", clientTurnId: "client" } }),
@@ -129,85 +108,87 @@ for (const [runStatus, nextStep, expected] of [
   assert.equal(actual.runtimeContinuation?.status, expected, `wrong projection for ${runStatus}`);
 }
 
-const mockTranslation = path.join(temp, "react-i18next.mjs");
-const mockI18n = path.join(temp, "i18n.mjs");
-const entry = path.join(temp, "entry.mjs");
-const output = path.join(temp, "rendered.mjs");
-await fs.writeFile(mockTranslation, 'export function useTranslation(){return {t:(key,fallback)=>typeof fallback === "string" ? fallback : key};}\n');
-await fs.writeFile(mockI18n, 'export const SUPPORTED_LOCALES=[]; export default { t: (key) => key };\n');
-await fs.writeFile(path.join(temp, "chat-markdown.mjs"), 'export const ChatMarkdown=({text})=>text;\n');
-await fs.writeFile(path.join(temp, "composer.mjs"), 'export const AttachmentStrip=()=>null;\n');
-await fs.writeFile(path.join(temp, "conversation-timeline.mjs"), 'export const RunRow=()=>null; export const SharedTurnContinuationAnchor=()=>null; export const TimelineApprovalRuns=()=>null; export const SharedTurnProcessHeader=()=>null; export const ToolDiagnosticsContext=({children})=>children; export const buildAgentTimelineRows=()=>[]; export const buildDurableTimelineRows=()=>[]; export const displayPlanner=()=>""; export const formatPayload=()=>""; export const formatRuntimeModelLine=()=>"";\n');
-await fs.writeFile(path.join(temp, "badge.mjs"), 'export const Badge=()=>null;\n');
-await fs.writeFile(path.join(temp, "button.mjs"), 'export const Button=()=>null;\n');
-await fs.writeFile(path.join(temp, "data-line.mjs"), 'export const DataLine=()=>null;\n');
-await fs.writeFile(path.join(temp, "output-block.mjs"), 'export const OutputBlock=()=>null;\n');
-await fs.writeFile(entry, `
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { AgentQuestionCard } from ${JSON.stringify(path.join(root, "src/components/chat/agent-question-card.tsx"))};
-import { ConversationCard, StreamingPhaseStatus } from ${JSON.stringify(path.join(root, "src/components/chat/conversation-card.tsx"))};
-import { projectAgentQuestionContinuation } from ${JSON.stringify(path.join(root, "src/hooks/use-runtime-turn-continuation.ts"))};
-const base = { questionId: "q-1", status: "answered", question: "Approve repair?", options: [] };
-const active = renderToStaticMarkup(React.createElement(AgentQuestionCard, {
-  questions: [{ ...base, runtimeContinuation: { questionId: "q-1", status: "queued", sessionId: "s", clientTurnId: "c" } }],
-  onAnswerQuestion: async () => {},
-  onStopContinuation: () => {},
-}));
-if (active.includes("Continuing this task") || active.includes(">Stop<")) throw new Error("answered question card must leave the dock even while continuation runs");
-const terminal = renderToStaticMarkup(React.createElement(AgentQuestionCard, {
-  questions: [{ ...base, runtimeContinuation: { questionId: "q-1", status: "failed", error: "planner failed" } }],
-  onAnswerQuestion: async () => {},
-}));
-if (terminal.includes("planner failed") || terminal.includes("Approve repair?")) throw new Error("settled continuation must leave the question card");
-console.log(JSON.stringify({ activeCardHidden: true, settledCardHidden: true }));
-for (const [runStatus, nextStep] of [["cancel_requested", ""]]) {
-  const question = projectAgentQuestionContinuation({ ...base, sessionId: "s", runtimeContinuationStatus: "delivered" },
-    [{ sessionId: "s", turnId: "t", clientTurnId: "c:question:q-1", status: runStatus, nextStep }]);
-  const html = renderToStaticMarkup(React.createElement(AgentQuestionCard, { questions: [question], onAnswerQuestion: () => {}, onStopContinuation: () => {} }));
-  if (html.includes("Approve repair?") || html.includes(">Stop<")) throw new Error("settled continuation must leave the question card: " + runStatus);
-}
-const blocked = projectAgentQuestionContinuation({ ...base, sessionId: "s", runtimeContinuationStatus: "delivered" },
-  [{ sessionId: "s", turnId: "t", clientTurnId: "c:question:q-1", status: "blocked", nextStep: "pending_approval" }]);
-const blockedHtml = renderToStaticMarkup(React.createElement(AgentQuestionCard, { questions: [blocked], onAnswerQuestion: () => {} }));
-if (blockedHtml.includes("Approve repair?")) throw new Error("blocked settled continuation must leave the question card");
-const liveActivity = React.createElement(StreamingPhaseStatus, { item: {
-  id: "question-continuation:run-live:question:q-live", type: "streaming", clientTurnId: "run-live:question:q-live", text: "", phase: "waiting_for_model", createdAt: "2026-10-19T02:52:15.249Z",
-}, nowMs: Date.parse("2026-10-19T02:52:16Z"), showElapsed: false });
-const answerCard = renderToStaticMarkup(React.createElement(ConversationCard, { attachmentPayloads: { "e2c4bf98685a8d0674e42fe055e6768d7da848691d4fa7c9dbd5b0703d9dfaf4": { payloadHash: "e2c4bf98685a8d0674e42fe055e6768d7da848691d4fa7c9dbd5b0703d9dfaf4", payloadKind: "data_url", dataUrl: "data:image/png;base64,AA==" } }, item: {
-  id: "question-answer-q-live", type: "question_answer", questionId: "q-live", header: "Inspect preview", text: "The left shoe still needs review.",
-  attachments: [{ id: "image-ref", name: "review.png", type: "image/png", payloadHash: "e2c4bf98685a8d0674e42fe055e6768d7da848691d4fa7c9dbd5b0703d9dfaf4" }],
-} }));
-if (!answerCard.includes('data-question-answer="q-live"') || !answerCard.includes("The left shoe still needs review.") || !answerCard.includes("data:image/png;base64,AA==")) {
-  throw new Error("ask answer must be visible as a question-linked item, separate from ordinary user turns: " + answerCard);
-}
-const emptyContinuationCard = renderToStaticMarkup(React.createElement(ConversationCard, { item: {
-  id: "question-continuation:run-live:question:q-live", type: "streaming", clientTurnId: "run-live:question:q-live", text: "", createdAt: "2026-10-19T02:52:15.249Z", providerLabel: "Old provider", model: "old-model",
-} }));
-if (emptyContinuationCard) throw new Error("an empty continuation must not leave an old-time/model placeholder below the top progress area");
-const conversationWithActivity = renderToStaticMarkup(React.createElement(React.Fragment, null,
-  liveActivity,
-  React.createElement(ConversationCard, { item: {
-    id: "question-continuation:run-live:question:q-live", type: "streaming", clientTurnId: "run-live:question:q-live", text: "", createdAt: "2026-10-19T02:52:15.249Z", providerLabel: "Old provider", model: "old-model",
-  } }),
-));
-const activeIndicators = conversationWithActivity.match(/data-chat-current-activity/g) || [];
-if (activeIndicators.length !== 1 || !conversationWithActivity.includes('role="status"')) throw new Error("active continuation renders once in the status area and never duplicates beneath the empty card");
-`);
-try {
-  await build({
-    entryPoints: [entry], outfile: output, bundle: true, format: "esm", platform: "node",
-    external: ["react", "react-dom/server", "lucide-react"],
-    plugins: [{ name: "question-ui-mocks", setup(plugin) {
-      plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: mockTranslation }));
-      plugin.onResolve({ filter: /\/i18n$/ }, () => ({ path: mockI18n }));
-      plugin.onResolve({ filter: /\/chat-markdown$/ }, () => ({ path: path.join(temp, "chat-markdown.mjs") }));
-      plugin.onResolve({ filter: /\/composer$/ }, () => ({ path: path.join(temp, "composer.mjs") }));
-      plugin.onResolve({ filter: /\/conversation-timeline$/ }, () => ({ path: path.join(temp, "conversation-timeline.mjs") }));
-      plugin.onResolve({ filter: /\/components\/ui\/(badge|button|data-line|output-block)$/ }, (args) => ({ path: path.join(temp, `${path.basename(args.path)}.mjs`) }));
-    } }],
+
+await deliveryPage(`
+  import { initializeI18n } from "./src/i18n";
+  import { ChatPresentation } from "./src/components/chat/chat-presentation";
+  import { ChatInputDock, deliveryControls } from "./src/components/chat/chat-input-dock";
+  import { ConversationCard, StreamingPhaseStatus } from "./src/components/chat/conversation-card";
+  import { createQuestionAnswerActions } from "./src/features/chat/turns/answer-question";
+  import { questionContinuationCancelTarget } from "./src/hooks/use-runtime-turn-continuation";
+  await initializeI18n();
+  let question = { questionId:"q", sessionId:"owner-session", status:"pending", kind:"decision",
+    question:"Which outfit?", options:[{id:"original", label:"Original clothing"}] };
+  const saved = window.saved = [];
+  const actions = createQuestionAnswerActions({
+    endpoint: location.origin, getQuestion: () => question,
+    loadOwner: async () => ({id:"owner",sessionId:"owner-session"}),
+    inFlight:new Set(), activateChat() {}, updateQuestion: q => question = q,
+    persistAnswer: (id, item) => saved.push(item), refreshContinuations: () => window.show("queued"),
+    reportFailure: e => e.message, unavailableMessage: () => "unavailable",
   });
-  await import(`${pathToFileURL(output).href}?case=question-continuation`);
-} finally {
-  await fs.rm(temp, { recursive: true, force: true });
-}
+  const stream = { id: "question-continuation:turn:question:q", type: "streaming", text: "",
+    clientTurnId: "turn:question:q", phase: "waiting_for_model", model:"stale-model" };
+  import { persistAttachmentReference } from "./src/lib/attachment-payloads";
+  const attachmentPayloads = {};
+  const image = persistAttachmentReference({ id:"image", name:"review.png", type:"image/png", dataUrl:"data:image/png;base64,AA==" }, attachmentPayloads);
+  window.commands = [];
+  window.show = (status, input = "") => {
+    const active = status === "queued" || status === "running" || status === "cancelling";
+    const current = status === "pending" ? question : { ...question, runtimeContinuation: {
+      ...question.runtimeContinuation, status, ...(status !== "queued" && {clientTurnId:stream.clientTurnId, turnId:"run"}),
+    }};
+    const controls = deliveryControls({
+      sending:false, pendingParentWork:active, activeChat:{sessionId:"owner-session", items:[]},
+      submitMessage: (_, mode) => window.commands.push(mode), stopInteractiveActivity: () => window.commands.push("wrong"),
+    });
+    render(<ChatPresentation conversation={saved.slice()} sessionHandoffSourceChatId="" runtimeRuns={[]}
+      runtimeSessionId="owner-session" agentQuestions={[current]} editingItemId=""
+      reviewQuestionReveal={{questionId:"q"}} onAnswerQuestion={actions.answerFromCard} onDismissQuestion={() => {}}>
+      {({dock}) => <>
+        <div id="empty"><ConversationCard item={stream} /></div>
+        {dock.activeQuestionContinuation && <StreamingPhaseStatus item={stream} />}
+        {saved.map(item => <ConversationCard key={item.id} item={{...item, attachments:[image]}} attachmentPayloads={attachmentPayloads}/>)}
+        <ChatInputDock {...controls} input={input} setInput={()=>{}} view={dock} scopedPendingApprovals={[]} approvalActions={{}}
+          onStopQuestionContinuation={q => window.commands.push(questionContinuationCancelTarget(q))} />
+      </>}
+    </ChatPresentation>);
+  };
+  window.show("pending");
+`, async page => {
+  const requests = [];
+  await page.route("**/api/app/agent/questions/q/answer", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ json: {ok:true, question:{questionId:"q",status:"answered",sessionId:"owner-session"},
+      runtimeContinuation:{status:"queued",sessionId:"owner-session"}} });
+  });
+  const option = page.getByRole("button", { name: "Original clothing" });
+  await option.click();
+  const answer = page.locator('[data-question-answer="q"]');
+  await answer.waitFor();
+  assert.deepEqual(requests, [{ answer:"Original clothing", answerAction:"option", selectedOptionId:"original", sessionId:"owner-session" }]);
+  assert.equal(await answer.locator("[data-question-answer-text]").innerText(), "Original clothing");
+  assert.equal(await answer.locator("img").getAttribute("src"), "data:image/png;base64,AA==");
+  assert.equal(await page.locator("#empty").innerHTML(), "");
+  assert.equal(await option.count(), 0);
+  const stop = page.locator("[data-composer-stop]");
+  assert.equal(await stop.count(), 0, "no cancellation without a concrete continuation target");
+  await page.evaluate(() => window.show("running", "extra input"));
+  assert.equal(await page.locator("[data-chat-current-activity]").count(), 1);
+  assert.equal(await page.getByRole("status").count(), 1);
+  assert.equal(await page.locator("[data-composer-queue]").count(), 1);
+  await page.locator("textarea").press("Enter");
+  await page.evaluate(() => window.show("running"));
+  await stop.click();
+  assert.deepEqual(await page.evaluate(() => window.commands),
+    ["queue", {sessionId:"owner-session", clientTurnId:"turn:question:q", turnId:"run"}]);
+  await page.evaluate(() => window.show("cancelling"));
+  assert.equal(await stop.isDisabled(), true);
+  for (const status of ["blocked", "cancelled", "failed", "completed"]) {
+    await page.evaluate(value => window.show(value), status);
+    assert.equal(await option.count(), 0);
+    assert.equal(await stop.count(), 0);
+    assert.equal(await answer.count(), 1);
+  }
+});
+console.log("question continuation projection, card answer and stop controls: ok");

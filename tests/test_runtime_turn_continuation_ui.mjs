@@ -1,29 +1,9 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { deliveryPage, loadChatModules } from "./fixtures/chat-delivery.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
-
-const hook = read("src/hooks/use-runtime-turn-continuation.ts");
-const app = read("src/App.tsx");
-const types = read("src/lib/api/types.ts");
-
-assert.match(hook, /RUNTIME_CONTINUATION_SOURCES\.has\(event\.continuationSource \|\| ""\)/);
-assert.match(hook, /sub_agent_finished/);
-assert.match(hook, /chat\.sessionId === event\.sessionId/);
-assert.doesNotMatch(hook, /activeChatId|activeChat/);
-assert.match(hook, /const continuationId = event\.clientTurnId\?\.trim\(\) \|\| event\.turnId/);
-const bundled = await build({
-  entryPoints: [path.join(root, "src/hooks/use-runtime-turn-continuation.ts")],
-  write: false, bundle: true, platform: "node", format: "cjs", external: ["react"],
-});
-const module = { exports: {} };
-new Function("require", "module", "exports", bundled.outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
-const { runtimeContinuationDeliveryState } = module.exports;
+const { runtimeContinuationDeliveryState } = await loadChatModules(
+  'export { runtimeContinuationDeliveryState } from "./src/hooks/use-runtime-turn-continuation";',
+);
 const event = { sessionId: "session", clientTurnId: " client ", turnId: "backend-turn", continuationSource: "foreground_completed" };
 const stored = (response) => [{ type: "agent", response }];
 assert.equal(runtimeContinuationDeliveryState(event, stored({ sessionId: "session", clientTurnId: "client" })), "stored");
@@ -47,16 +27,35 @@ const child = { ...event, clientTurnId: "child", turnId: "child-turn", continuat
   parentClientTurnId: "client", parentTurnId: "backend-turn" };
 assert.equal(runtimeContinuationDeliveryState(child, stored(stopped)), "stale");
 assert.equal(runtimeContinuationDeliveryState({ ...child, parentTurnId: "retry-turn" }, stored(stopped)), "append");
-assert.match(hook, /appendToChatRef\.current\(ownerChat\.id/);
-assert.match(hook, /completedAt\?: string;/);
-assert.match(hook, /const completedAt = event\.completedAt;/);
-assert.doesNotMatch(hook, /createdAt: lastTimestamp \|\||completedAt \|\| new Date\(\)\.toISOString\(\)/, "missing server terminal time is not replaced with a local timestamp");
-// The desktop receipt replay checks the generated reply ID and live delivery order.
-assert.match(app, /fetchRuntimeContinuations\(endpoint, controller\.signal\)/);
-assert.match(app, /for \(const continuation of continuations\)/);
-assert.match(app, /deliverRuntimeTurnContinuation\(continuation\)/);
-assert.doesNotMatch(app, /helloPayload.*runtimeContinuations/s);
-assert.match(types, /continuationSource\?: string;/);
-assert.match(types, /runtimeContinuations\?: Array<Record<string, unknown>>;/);
 
+await deliveryPage(`
+  import { useRuntimeTurnContinuationDelivery } from "./src/hooks/use-runtime-turn-continuation";
+  import { fetchRuntimeContinuations } from "./src/lib/api/app";
+  const chats = [{id:"visible", sessionId:"other", items:[]}, {id:"owner", sessionId:"session", items:[]}];
+  const received = [];
+  function Harness() {
+    window.deliver = useRuntimeTurnContinuationDelivery({
+      endpoint: location.origin, chats, appendToChat: (chatId, item) => received.push({chatId, item}),
+    });
+    return null;
+  }
+  render(<Harness/>);
+  window.recover = async () => {
+    const records = await fetchRuntimeContinuations(location.origin, new AbortController().signal);
+    return { accepted: records.map(record => window.deliver(record)), received };
+  };
+`, async page => {
+  const receipt = { ...event, schema: "vrcforge.runtime_turn_event.v1", status: "completed", plan: { nextStep: "done" } };
+  const completedAt = "2026-12-07T10:04:00Z";
+  const records = [receipt, receipt, { ...receipt, clientTurnId: "", turnId: "server-id",
+    continuationSource: "sub_agent_finished", completedAt },
+    { ...receipt, sessionId: "unknown" }, { ...receipt, continuationSource: "other" }];
+  await page.route("**/api/app/runtime/continuations", route => route.fulfill({ json: records }));
+  const { accepted, received } = await page.evaluate(() => window.recover());
+  assert.deepEqual(accepted, [true, true, true, false, false]);
+  assert.deepEqual(received.map(({chatId, item}) => [chatId, item.id, item.completedAt]), [
+    ["owner", "runtime-reply-client", undefined], ["owner", "runtime-reply-server-id", completedAt],
+  ]);
+  assert.equal((await page.evaluate(() => window.recover())).received.length, 2);
+});
 console.log("runtime turn continuation UI contract passed");
