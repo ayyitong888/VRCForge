@@ -164,6 +164,7 @@ class AgentTool:
     capabilities: tuple[str, ...] = ()
     preview_for: str = ""
     after_poll: Callable[[str, dict[str, Any], Any], None] | None = field(default=None, repr=False, compare=False)
+    batch_independent: bool = False
 
     def invoke(self, arguments: dict[str, Any]) -> Any:
         result = self.handler(arguments)

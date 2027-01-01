@@ -1028,7 +1028,7 @@ class AgentApprovalTransactionService:
         "_settled_recovery_notices",
         "_settled_recovery_notices_lock",
         "_project_write_locks",
-        "_waiting_writes", "_scan_yields", "_external_call_stop",
+        "_waiting_writes", "_scan_yields", "_external_call_stop", "_wrapper_task",
         "_receipt_registry",
         "write_jobs",
     )
@@ -1055,6 +1055,7 @@ class AgentApprovalTransactionService:
         self._settled_recovery_notices_lock = threading.Lock()
         self._project_write_locks: dict[str, threading.Lock] = {}
         self._waiting_writes: list[dict[str, Any]] = []
+        self._wrapper_task = ContextVar("supervised_wrapper_task", default=None)
         self._external_call_stop: ContextVar[threading.Event | None] = ContextVar("external_mcp_call_stop", default=None)
         self._scan_yields: dict[str, threading.Event] = {}
         # One process-local receipt registry is shared by all modular patch
@@ -1748,7 +1749,13 @@ class AgentApprovalTransactionService:
                     self._check_review_mode(tool_name, mode)
                     if review.decision != "allow_auto":
                         raise _write_rejection(tool_name, review.confirmation_reason, status_code=403)
-                outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
+                # The wrapper prepares a new inner request. Its continuation belongs to
+                # this native call, never to arguments supplied by the model.
+                token = self._wrapper_task.set(task_context)
+                try:
+                    outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
+                finally:
+                    self._wrapper_task.reset(token)
         except AgentGatewayError as exc:
             error_details = build_external_tool_error(
                 error=str(exc), exception=exc, tool=tool_name, operation_kind="write", commit_state=exc.commit_state,
@@ -1955,6 +1962,9 @@ class AgentApprovalTransactionService:
         write_handler = self._ports.state.write_handlers.get(target_tool)
         if internal_runtime and target_tool.startswith("mcp__") and self._ports.mcp_tools:
             write_handler = self._ports.mcp_tools.write_handler(target_tool)
+        if internal_wrapper and write_handler and write_handler.batch_independent and task_context is None:
+            task_context = self._wrapper_task.get()
+            internal_runtime = bool(task_context)
         if not write_handler or not self._ports.write_handler_visible(write_handler, config):
             raise _write_rejection(target_tool, f"Unknown or unavailable write target: {target_tool}", status_code=404)
 
@@ -5001,13 +5011,15 @@ class AgentApprovalTransactionService:
         self, arguments: Mapping[str, Any], status: Mapping[str, Any],
     ) -> list[dict[str, Any]]:
         """Resolve only a host-witnessed, independently read-back single import."""
-        from backend.approval.import_recovery_reconcile import import_outcome
+        from backend.approval.import_recovery_reconcile import awaiting_refresh, import_outcome
         from unity_import_recovery import verify_interrupted_package_import
         import tarfile
 
         project_root = extract_project_root(arguments)
-        if (not project_root or str(arguments.get("jobId", arguments.get("job_id")) or "").strip().lower() != status.get("jobId")
-                or status.get("ok") is not True or status.get("status") != "completed"):
+        refresh = status.get("tool") == "vrc_refresh_asset_database"
+        job = status.get("job_id" if refresh else "jobId")
+        if (not project_root or not job or str(arguments.get("jobId", arguments.get("job_id")) or "").strip().lower() != job
+                or status.get("ok") is not True or status.get("status") != ("done" if refresh else "completed")):
             return []
         key, acquired = self._try_acquire_project_write(project_root)
         if not acquired:
@@ -5022,7 +5034,7 @@ class AgentApprovalTransactionService:
                         or self._entry_project_key(recovery) != key):
                     continue
                 job_id = _extract_live_job_id(recovery, recovery.get("resultSummary"))
-                if job_id and job_id != status.get("jobId"):
+                if (refresh and not awaiting_refresh(recovery)) or (not refresh and job_id and job_id != job):
                     continue
                 try:
                     proof = verify_interrupted_package_import(
@@ -5268,7 +5280,7 @@ class AgentApprovalTransactionService:
         *,
         probe_result: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        from backend.approval.import_recovery_reconcile import applying_import, submitted_import
+        from backend.approval.import_recovery_reconcile import applying_import, awaiting_refresh, submitted_import
         from unity_import_recovery import import_readback_job_unavailable
 
         if not isinstance(recovery, Mapping) or not recovery.get("id"):
@@ -5306,7 +5318,8 @@ class AgentApprovalTransactionService:
         )
         # Preserve the original dispatch/failure witness through an inconclusive poll.
         if (probe_status in {"unavailable", "unverified"} or (probe_status == "failed" and is_scene_save_recovery(recovery))
-                or (probe_status == "unknown" and submitted_import(recovery))):
+                or (probe_status == "unknown" and submitted_import(recovery))
+                or (probe_status == "pending" and awaiting_refresh(recovery))):
             update: dict[str, Any] = {
                 "autoReconcileStatus": probe_status,
                 "autoReconcileReason": str(probe.get("reason") or ""),

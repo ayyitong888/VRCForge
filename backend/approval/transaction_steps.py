@@ -44,6 +44,16 @@ def batch_write_failure(group, result):
     return summary
 
 
+def inspect_invocation(status, result):
+    # Invoking an editor command is the entire dispatch. Its effects remain unverified.
+    if status != "pending":
+        return False
+    result = result if isinstance(result, dict) else {}
+    data = result.get("result") if isinstance(result.get("result"), dict) else result
+    return (data.get("triggered") is True and data.get("state") == "invoked"
+            and data.get("resultVerification") == "pending" and data.get("checkpointRecoveryRequired") is False)
+
+
 def pending_write(status, observation):
     if status in {"pending", "running", "queued"}:
         return True
@@ -66,12 +76,16 @@ def native_write_receipt(context, observations, *, raw_observations=()):
         status = raw_observations[-1]["waitStatus"]
     unstarted = status in {"denied", "rejected", "not_executed", "blocked"}
     resume = context.get("_batchResume") or {}
-    tail = [row["id"] for row in resume.get("steps", [])[resume.get("nextIndex", 0):]]
+    remaining = resume.get("steps", [])[resume.get("nextIndex", 0):]
+    tail = [row["id"] for row in remaining]
     committed = [key for row in earlier for key in row.get("stepIds", [])]
     count = len(committed) + sum(1 for row in earlier if row.get("stepId")) + len(ids) + len(tail)
     result = {"count": count, "notExecuted": list(ids) if unstarted else []}
     if status in {"ok", "done", "completed", "success"}:
         committed.extend(ids)
+    elif (remaining and not any(row["write"] for row in remaining) and raw_observations
+          and inspect_invocation(status, raw_observations[0].get("result"))):
+        result["pendingStepIds"] = ids
     else:
         result["stopped"] = status
         raw = raw_observations[0].get("result") if raw_observations else None

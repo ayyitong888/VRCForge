@@ -19,6 +19,7 @@ from backend.workspace.connection import build_agent_connection_request
 from backend.unity.scene import external_handler_argument_rejection
 from backend.unity import asset_previews, job_status
 from backend.unity.import_receipts import matches_refresh
+from backend.unity.package_receipts import pending_refresh
 from diagnostic_logging import parse_log_timestamp
 from prepared_file_imports import capture_directory, verify_directory
 from prepared_shader_tuning_writes import canonical_sha256 as shader_evidence_sha256
@@ -26,7 +27,7 @@ from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 from outfit_package_inspector import is_safe_archive_path, normalize_archive_name
 from unity_execution_plans_scene import build_instantiate_prefab_request, build_unpack_prefab_request
 from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
-from unity_mcp_core_client import UnityMcpCoreClient
+from unity_mcp_core_client import UnityMcpCoreClient, runtime_stop_requested
 
 load_dashboard_settings: Callable[[Any], Settings]
 emit_log: Callable[[str, str, str, dict[str, Any]], None]
@@ -419,11 +420,11 @@ def _wait_out_unity_core_reload(call, *, write=False, ready=None):
                 cause not in {"unity_core_starting", "unity_core_unavailable", "unity_core_connection_failed"}
                 or not exc.retryable
                 or (write and cause != "unity_core_starting" and exc.external_error.get("toolRoutingStarted") is not False)
-                or time.monotonic() >= deadline
+                or time.monotonic() >= deadline or runtime_stop_requested()
             ):
                 raise
         else:
-            if ready is None or ready(result) or time.monotonic() >= deadline:
+            if ready is None or ready(result) or time.monotonic() >= deadline or runtime_stop_requested():
                 return result
         time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
@@ -550,7 +551,7 @@ def _await_refresh(settings, current, job_id, label, timeout_seconds):
     deadline = time.monotonic() + max(0.0, float(timeout_seconds))
     last = current
     observation_error: dict[str, Any] | None = None
-    while time.monotonic() <= deadline:
+    while time.monotonic() <= deadline and not runtime_stop_requested():
         try:
             with included_cost("refreshReadback"):
                 polled = _read_unity_refresh_job(settings, job_id, issued_here=True)
@@ -575,33 +576,8 @@ def _await_refresh(settings, current, job_id, label, timeout_seconds):
             return last
         time.sleep(UNITY_ASYNC_JOB_POLL_SECONDS)
 
-    observation_error = observation_error or {
-        "code": "async_job_poll_timeout",
-        "message": "The bounded status wait expired before a terminal reply was observed.",
-        "retryable": True,
-    }
-    return {
-        **last,
-        "ok": False,
-        "status": "pending",
-        "pending": True,
-        "lastKnownStatus": str(last.get("status") or ""),
-        "operationStatus": "pending",
-        "completionKnown": False,
-        "readbackState": "unknown",
-        "mutationStarted": True if last.get("mutationStarted") is True else None,
-        "committed": True if last.get("committed") is True else None,
-        "commitState": str(last.get("commitState") or "full") if last.get("committed") is True else "unknown",
-        "commitStateKnown": last.get("committed") is True,
-        "safeToRetry": False,
-        "retryable": False,
-        "error": {
-            **observation_error,
-            "message": f"The {label} job {job_id} was already submitted; its final result is not known. "
-                + observation_error["message"],
-        },
-        "nextAction": _refresh_job_next_action(str(getattr(settings, "unity_project_path", "")), job_id),
-    }
+    return pending_refresh(last, label, job_id, observation_error, runtime_stop_requested(),
+                           _refresh_job_next_action(str(getattr(settings, "unity_project_path", "")), job_id))
 
 
 def normalize_refresh_asset_database_outcome(result: dict[str, Any]) -> dict[str, Any]:

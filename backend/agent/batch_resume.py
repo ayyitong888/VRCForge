@@ -15,7 +15,7 @@ def continue_approved_batch(state, session_id, binding, context, active_id, acti
             and plan["currentGroupStepIds"] == [row["id"] for row in context["_batchWrites"]]):
         receipt = json.loads(content)
         batch = ensure_dict(receipt.get("batch"))
-        if not batch.get("stopped") and batch.get("committedStepIds"):
+        if not batch.get("stopped") and (batch.get("committedStepIds") or batch.get("pendingStepIds")):
             action_id = context["requestedActionId"]
             result = next((row["result"] for row in loop_state
                            if row.get("actionId") == action_id and isinstance(row.get("result"), dict)), {})
@@ -40,7 +40,9 @@ def cancel_approved_batch_resume(turn, reason):
     batch["count"] = len(steps)
     batch["notExecuted"] = [str(row.get("id") or "") for row in steps[next_index:] if isinstance(row, Mapping)]
     committed = list(plan.get("committedStepIds") or [])
-    committed.extend(step_id for step_id in plan.get("currentGroupStepIds", []) if step_id not in committed)
+    pending = batch.get("pendingStepIds", ())
+    committed.extend(step_id for step_id in plan.get("currentGroupStepIds", [])
+                     if step_id not in committed and step_id not in pending)
     if committed:
         batch["committedStepIds"] = committed
     batch.update(stopped=str(reason), failureKind="interrupted")

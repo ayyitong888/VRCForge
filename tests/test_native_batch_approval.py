@@ -180,7 +180,8 @@ def test_write_read_write_uses_ordered_separate_protection_and_never_replays(gro
     assert receipt["batch"]["notExecuted"] == []
 
 
-def test_steer_cancels_remaining_batch_with_committed_receipt():
+@pytest.mark.parametrize("pending", [False, True])
+def test_steer_cancels_remaining_batch_preserving_the_write_receipt(pending):
     from types import SimpleNamespace
     from backend.agent.batch_resume import cancel_approved_batch_resume
 
@@ -195,6 +196,8 @@ def test_steer_cancels_remaining_batch_with_committed_receipt():
             "committedStepIds": [], "currentGroupStepIds": ["write"]}
     receipt = {"observations": [{"stepId": "source"}, {"stepIds": ["write"]}],
                "batch": {"count": 2, "notExecuted": []}}
+    if pending:
+        receipt["batch"]["pendingStepIds"] = ["write"]
     state = State()
     turn = SimpleNamespace(
         _batch_resume={"plan": plan, "receipt": receipt},
@@ -205,7 +208,8 @@ def test_steer_cancels_remaining_batch_with_committed_receipt():
     session, binding, call_id, settled = state.result
     assert (session, binding, call_id) == ("session", "binding", "group")
     assert settled["observations"] == receipt["observations"]
-    assert settled["batch"] == {"count": 3, "notExecuted": ["verify"], "committedStepIds": ["write"],
+    state_key = "pendingStepIds" if pending else "committedStepIds"
+    assert settled["batch"] == {"count": 3, "notExecuted": ["verify"], state_key: ["write"],
                                  "stopped": "user_steer", "failureKind": "interrupted"}
     assert turn._batch_resume is None and turn._batch_resume_call is None
 

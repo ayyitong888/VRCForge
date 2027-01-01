@@ -887,7 +887,11 @@ def canonical_result_facts(
     elif cause_relevant and not isinstance(cause, Mapping):
         cause = {"message": cause}
 
+    from backend.unity.package_receipts import package_state
+
     facts: dict[str, Any] = {}
+    if package := package_state(expanded_sources):
+        facts["unityPackage"] = package
     cause_only_keys = {
         "errorCode",
         "failureLayer",

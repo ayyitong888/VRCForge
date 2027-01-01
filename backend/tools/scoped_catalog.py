@@ -121,6 +121,7 @@ def planner_tool(
         description=str(shared_descriptor["description"]),
         category=str(tool.category),
         write=bool(tool.write),
+        batch_independent=tool.batch_independent,
         effect=tool.effect,
         advanced=bool(tool.advanced),
         requires_user_activation=bool(tool.requires_user_activation),

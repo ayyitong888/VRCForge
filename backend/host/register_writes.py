@@ -940,7 +940,7 @@ def register_writes(
     register_write_handler(
         "vrcforge_execute_unity_editor_menu",
         "When to use: after inspecting editor capabilities, trigger one exact discovered plugin menu with explicit selection identities through the active permission mode and checkpoint policy. Inspect the resulting objects, assets or window after dispatch. Inspect partial effects and follow the matching checkpoint recovery if the callback fails. When NOT to use: do not assume dispatch completed plugin setup or bypass a supported property writer. Negative example: opening a setup window does not complete an avatar configuration.",
-        "high", unity_editor.execute_unity_editor_menu_sync,
+        "high", unity_editor.execute_unity_editor_menu_sync, batch_independent=True,
         approved_execution_plan_builder=lambda args: [("vrc_execute_unity_editor_menu", editor_menu_request(args))],
     )
     register_write_handler(
@@ -1054,7 +1054,7 @@ def register_writes(
         "vrcforge_install_vpm_package",
         "Install a VPM package through the sealed vrc-get adapter; ALCOM/VCC are optional UI handoffs and are never required backends.",
         "medium",
-        package_install_approved_write.execute,
+        package_install_approved_write.execute, batch_independent=True,
         request_preparer=package_install_approved_write.prepare,
         closed_project_archive_check=unity_checkpoint_io._checkpoint_restore_editor_is_definitely_closed,
         external_mcp_capability="sealed_vrc_get_install_v1",
@@ -1063,7 +1063,7 @@ def register_writes(
         "vrcforge_refresh_asset_database",
         "when-to-use: refresh one exact selected Unity project's AssetDatabase after externally installed or replaced assets must be discovered, optionally resolving Package Manager dependencies only when requested. when-NOT-to-use: do not call it just to inspect project state, do not enable package resolution unless needed, and do not treat a successful refresh as proof that compilation succeeded. Negative example: do not refresh an unrelated project because another Unity window has stale assets. This is a low-risk editor refresh atom; compilation or initialization is reported separately and does not make the refresh itself destructive.",
         "low",
-        unity_import_jobs.refresh_asset_database_sync,
+        unity_import_jobs.refresh_asset_database_sync, batch_independent=True,
         approved_execution_plan_builder=unity_import_jobs.build_refresh_asset_database_execution_plan,
         pre_write_checkpoint_required=unity_import_jobs._refresh_asset_database_checkpoint_required,
         verification_profile="unity_refresh_console",

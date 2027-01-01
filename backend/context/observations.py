@@ -855,6 +855,7 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
     """Use the established bounded, trust-labelled observation/readback projection."""
     from agent_handoff_operations import native_handoff_receipt_fields
     from agent_tool_result_contract import native_success_receipt
+    from backend.unity.package_receipts import package_state
 
     result = ensure_dict(step.get("result"))
     outcome = ensure_dict(step.get("outcome"))
@@ -871,6 +872,9 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             **native_metadata(step, sanitize_planner_observation_text),
             "observation": message,
             **structured_fields}
+    package = outcome.get("unityPackage") or package_state((result, result.get("result")))
+    if package:
+        observation["unityPackage"] = redaction.copy_planner_value(package)
     if receipt := tool_diagnostic_receipt(result):
         observation["toolReceipt"] = receipt
     observation.update(redaction.copy_planner_value(native_success_receipt(step)))

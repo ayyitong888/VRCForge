@@ -452,3 +452,102 @@ def test_native_question_stop_is_exact_and_blocks_only_that_continuation(
         })
     state = gateway.questions.list(include_answered=True)["questions"][0]
     assert state["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+def test_confirmed_dispatch_can_observe_the_window_without_claiming_plugin_completion(tmp_path, monkeypatch, mode):
+    from tests.test_native_call_batch import batch
+    from tests.test_native_runtime_continuations import _binding
+    from tests.test_native_approval_success import _project
+
+    project = _project(tmp_path)
+    menu = "vrcforge_execute_unity_editor_menu"
+    inspect = "vrcforge_inspect_editor_capabilities"
+    args = {"projectPath": str(project), "menuItemPath": "Window/Test", "selectionGlobalObjectIds": []}
+    proposal = batch({"id": "invoke", "tool": menu, "arguments": args},
+                     {"id": "inspect", "tool": inspect, "arguments": {"projectPath": str(project), "kind": "windows"}})
+    model = NativeModel([proposal, finish])
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    _set_mode(gateway, mode)
+    owner = gateway.approval_transactions
+    calls = []
+
+    def invoke(_):
+        calls.append("invoke")
+        return {"triggered": True, "state": "invoked", "resultVerification": "pending", "menuItemPath": "Window/Test",
+                "checkpointRecoveryRequired": False}
+
+    handler = composition.AGENT_GATEWAY._write_handlers[menu]
+    owner.register_write_handler(menu, handler.description, "medium", invoke, pre_write_checkpoint_required=False,
+        manual_approval_resolver=lambda *_: "Confirm dispatch." if mode == "approval" else "",
+        batch_independent=handler.batch_independent)
+    gateway.register_tool(inspect, "Inspect windows.", "read/debug",
+        lambda _: calls.append("inspect") or {"items": [{"title": "Test"}]}, write=False)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    gateway.bind_runtime_planner(RuntimePlannerService(catalog=composition.create_runtime_planner_catalog(),
+        desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn()))
+    out = run(gateway, project, message="Invoke the menu, then inspect the window.", maxAgenticTurns=2)
+    if mode == "approval":
+        pending = gateway._approvals[out["approval_id"]]
+        owner.approve(pending["id"])
+        applied = owner.apply_approved({"approval_id": pending["id"]})
+        gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    history = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(project))
+    wire, = [json.loads(row["content"]) for row in history["messages"] if row.get("tool_call_id") == "group"]
+    assert calls == ["invoke", "inspect"], str(wire)[:480]
+    assert wire["batch"]["pendingStepIds"] == ["invoke"] and not wire["batch"].get("committedStepIds")
+    assert "invoked" in str(wire["observations"]) and "Test" in str(wire["observations"])
+
+
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+def test_install_batch_uses_each_new_manifest_and_its_own_approval(tmp_path, monkeypatch, mode):
+    from tests.test_native_call_batch import batch
+    from tests.test_native_approval_success import _project
+    from tests.test_native_runtime_continuations import _binding
+
+    project = _project(tmp_path)
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    _set_mode(gateway, mode)
+    owner = gateway.approval_transactions
+    packages = ("org.example.first", "org.example.second")
+    wrapper = "vrcforge_package_install_request"
+    proposed = batch(*({"id": str(index), "tool": "unity_package_install_request",
+                        "arguments": {"projectPath": str(project), "packageId": package, "preferredManager": "vrc-get"}}
+                       for index, package in enumerate(packages)))
+    model = NativeModel([call("load", "load_internal_tool_block", {"block": "project_environment/assets_packages",
+                         "tools": ["unity_package_install_request"]}), proposed, finish])
+    original = composition.AGENT_GATEWAY._tools[wrapper]
+    loader = composition.AGENT_GATEWAY._tools["vrcforge_load_internal_tool_block"]
+    registered = composition.AGENT_GATEWAY._write_handlers["vrcforge_install_vpm_package"]
+    workflow = PackageInstallWorkflowService(replace(composition.PACKAGE_INSTALL_WORKFLOWS._ports,
+                                                      create_apply_request=owner.create_apply_request))
+    installed, seen = [], []
+
+    def plan(args):
+        seen.append(list(installed))
+        return {"ok": True, "projectPath": str(project), "packageId": args["packageId"],
+                "packageState": {"installed": False}, "canExecuteCommandInstall": True}
+
+    monkeypatch.setattr(workflow, "plan_install", plan)
+    gateway._tools[wrapper] = replace(original, handler=workflow.request_install)
+    gateway.register_tool(loader.name, loader.description, loader.category, loader.handler, write=False)
+    owner.register_write_handler(registered.name, registered.description, "medium",
+        lambda args: installed.append(args["packageId"]) or {"ok": True, "committed": True, "verified": True,
+            "readback": {"packageId": args["packageId"], "version": "1.0.0"}},
+        pre_write_checkpoint_required=False, batch_independent=registered.batch_independent)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    gateway.bind_runtime_planner(RuntimePlannerService(catalog=composition.create_runtime_planner_catalog(),
+        desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn()))
+    bind_tool_blocks(monkeypatch, composition, gateway)
+    out = run(gateway, project, message="Install both packages.", maxAgenticTurns=3)
+    if mode == "approval":
+        for index in range(2):
+            assert installed == list(packages[:index])
+            pending = gateway._approvals[out["approval_id"]]
+            owner.approve(pending["id"])
+            applied = owner.apply_approved({"approval_id": pending["id"]})
+            out = gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+    history = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(project))
+    wire, = [json.loads(row["content"]) for row in history["messages"] if row.get("tool_call_id") == "group"]
+    assert installed == list(packages) and seen == [[], [packages[0]]], str(wire)[:480]
+    assert wire["batch"]["committedStepIds"] == ["0", "1"]
