@@ -443,3 +443,36 @@ def test_restarted_owner_claims_only_the_inflight_child(supervised, monkeypatch,
         assert rows[0]["status"] == "verified" and rows[0]["recoveryRequired"]
         assert recheck()["recheck"]["readback"]["stepResults"] == rows
         assert len(queries) == 2
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_target_conflict_before_member_submission_does_not_own_a_missing_receipt(supervised, monkeypatch, index):
+    from backend.approval import group_execution
+
+    state = supervised
+    before = group_execution._call
+    conflict = f"Root/part{index}"
+
+    def occupy(*args, **kwargs):
+        if len(state["apply"]) == index:
+            state["created"][conflict] = "other"
+        return before(*args, **kwargs)
+
+    monkeypatch.setattr(group_execution, "_call", occupy)
+    result = state["run"]()["result"]
+    assert "already exists" in result["error"]
+    assert len(state["apply"]) == index
+    rows = result["stepResults"]
+    assert [r["id"] for r in rows if not r["dispatched"]] == [f"part{i}" for i in range(index, 3)]
+    assert rows[index]["dispatched"] is False and rows[index]["status"] == "not_executed"
+    assert not rows[index]["recoveryRequired"] and not rows[index]["mutationStarted"]
+    assert result["transactionReadback"]["terminal"]
+    active = state["owner"]._ports.checkpoint.active_apply_recoveries()
+    if index:
+        assert len(active) == 1 and active[0]["transactionOperation"]["terminal"]
+        assert rows[0]["readbackVerified"] and rows[0]["recoveryRequired"]
+    else:
+        assert not active
+        state["created"].clear()
+        monkeypatch.setattr(group_execution, "_call", before)
+        assert state["run"]()["status"] == "done"

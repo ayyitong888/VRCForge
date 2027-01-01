@@ -743,7 +743,10 @@ def register_writes(
         "vrcforge_setup_outfit",
         "Run Modular Avatar Setup Outfit on an outfit object through VRCForge.",
         "high",
-        wardrobe_outfit_approved_writes.setup_outfit,
+        unity_job_status.AsyncJobWriter(
+            partial(wardrobe_outfit_approved_writes.setup_outfit, defer_wait=True),
+            registry.external_catalog.tool_by_name("vrcforge_get_setup_outfit_status"), wait_by_default=True),
+        await_observation=unity_job_status.await_setup_observation,
     )
     register_write_handler(
         "vrcforge_add_wardrobe_outfit",

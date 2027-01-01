@@ -44,6 +44,15 @@ def batch_write_failure(group, result):
     return summary
 
 
+def pending_write(status, observation):
+    if status in {"pending", "running", "queued"}:
+        return True
+    result = observation.get("result") or {}
+    return status in {"cancelled", "unavailable"} and isinstance(result, dict) and (
+        result.get("pending") is True or result.get("status") in {"pending", "running", "queued"}
+    )
+
+
 def native_write_receipt(context, observations, *, raw_observations=()):
     """Complete the same provider call on human resume and durable audit recovery."""
     group = context.get("_batchWrites")
@@ -67,6 +76,8 @@ def native_write_receipt(context, observations, *, raw_observations=()):
         result["stopped"] = status
         raw = raw_observations[0].get("result") if raw_observations else None
         result.update(context.get("_batchFailure") or batch_write_failure(group, raw))
+        if pending_write(status, raw_observations[-1] if raw_observations else last):
+            result["pendingStepIds"] = ids
         result["notExecuted"].extend(tail)
     if committed:
         result["committedStepIds"] = committed

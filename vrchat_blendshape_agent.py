@@ -4408,7 +4408,7 @@ def invoke_unity_mcp(
                 timeout_seconds=max(write_window_floor, min(int(settings.unity_mcp_timeout_seconds or 30), 600)),
             )
         except UnityMcpCoreError as exc:
-            claim.uncertain()
+            claim.uncertain(request_sent=False)
             raise UnityMcpError(
                 str(exc),
                 cause_code=exc.cause_code,
@@ -4423,7 +4423,7 @@ def invoke_unity_mcp(
                 commit_state="not_started",
             ) from exc
         except Exception as exc:  # noqa: BLE001 - the managed write tool was not routed.
-            claim.uncertain()
+            claim.uncertain(request_sent=False)
             raise UnityMcpError(
                 "The managed Unity write could not prepare its Core connection.",
                 cause_code="unity_request_failed",
@@ -4448,7 +4448,7 @@ def invoke_unity_mcp(
             # uncertain and closes the remaining plan.
             claim.complete()
         except UnityMcpRuntimeStopped as exc:
-            claim.uncertain()
+            claim.uncertain(request_sent=False)
             raise _unity_mcp_pre_route_error(
                 str(exc),
                 cause_code=exc.cause_code,
@@ -4457,7 +4457,7 @@ def invoke_unity_mcp(
                 failure_phase="runtime_dispatch",
             ) from exc
         except UnityMcpCoreError as exc:
-            claim.uncertain()
+            claim.uncertain(request_sent=getattr(exc, "request_sent", None))
             if getattr(exc, "request_sent", None) is False:
                 raise _unity_mcp_pre_route_error(
                     str(exc),

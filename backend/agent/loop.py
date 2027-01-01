@@ -626,7 +626,10 @@ def run_turn_body(
         record_timeout=lambda tool, args: timed_out_owned_polls.add(canonical_action_id("skill", tool, args)),
     )
     if resumed_write_id and continuation_context.get("_waitForResult") and not stop.take():
-        tool_calls_used += collect_results(self.write_handler(continuation_context["tool"]), approved_result, resumed_write_id)
+        tool_calls_used += collect_results(
+            self.write_handler(continuation_context["tool"]), approved_result, resumed_write_id,
+            origin=(dispatch_turn_id(continuation_context), continuation_context["clientTurnId"]),
+        )
 
     try:
         native_turn = timed_preparation(turn_id, "native_restore", NativeRuntimeTurn,
@@ -1621,9 +1624,14 @@ def run_turn_body(
             if not polling and duplicate_effect:
                 # Preserve the effect boundary for an already-completed write or
                 # Shell command. Its replay receives evidence, not a second write.
-                summary = "The same operation already completed. Use its receipt or inspect the result."
+                summary = "This request was not dispatched again. Refer to the original action and its receipt."
+                previous = ensure_dict(last_effect_receipt[1])
+                duplicate = {"summary": summary, "originalActionId": planned_action_id,
+                             **{key: previous[key] for key in ("jobId", "status", "executionId") if key in previous}}
+                if native_turn.batch and native_turn.batch.committed:
+                    duplicate["originalStepId"] = native_turn.batch.committed[-1]
                 loop_state.append({"tool": "runtime_no_progress", "kind": "verification", "status": "suppressed",
-                                   "result": {"summary": summary}, "actionId": planned_action_id})
+                                   "result": duplicate, "actionId": planned_action_id})
                 pause_plan = detect_tool_loop(
                     plan,
                     tool=planned_tool,
@@ -1776,7 +1784,7 @@ def run_turn_body(
                 )
                 writer = self.write_handler(step_tool)
                 if writer and writer.await_observation:
-                    wait_for_result = action_arguments.pop("waitForResult", False) is True
+                    wait_for_result = action_arguments.pop("waitForResult", getattr(writer.handler, "wait_by_default", False)) is True
                 if step_tool == "vrcforge_shell_process":
                     # Use the same trusted runtime owner that launched the shell.
                     # The process service still enforces its input and ownership rules.

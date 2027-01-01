@@ -11,6 +11,7 @@ from credential_redaction import redact_credential_text
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
 from backend.tools.contracts import AgentTool, AgentWriteHandler
+from backend.unity.setup_progress import is_setup_outfit_job_pending, preserve_setup_outfit_terminal_authority
 from backend.workspace.connection import build_agent_connection_request
 from tool_effect import ToolEffect
 from unity_mcp_core_client import APP_UNITYPACKAGE_IMPORT_POLL_LANE
@@ -28,6 +29,7 @@ class AsyncJobWriter:
     status_reader: AgentTool | None
     build_tool: str = ""
     read_once: Callable[[dict[str, Any]], Any] | None = None
+    wait_by_default: bool = False
 
     def status_receipt(self, job, project_path, session_id):
         reader = self.status_reader
@@ -178,6 +180,8 @@ def get_setup_outfit_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - preserve the read-tool error boundary.
             return {"ok": False, "status": "invalid_request", "errorCode": str(getattr(exc, "code", "") or "setup_outfit_execution_target_invalid"), "error": str(exc)}
     settings = load_dashboard_settings(build_agent_connection_request(params))
+    if limit := params.get("setupOutfitPollRequestTimeoutSeconds"):
+        settings.unity_mcp_timeout_seconds = min(60, max(1, int(limit)))
     payload = ensure_dict_payload(
         backend_values.extract_tool_result_payload(
             invoke_unity_mcp(settings, "vrc_setup_outfit", {"jobId": job_id}, execution_context={"lane": "app_setup_outfit_poll"}, preserve_tool_error=True)
@@ -187,3 +191,56 @@ def get_setup_outfit_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     _require_unity_job_identity(payload, job_id, "vrc_setup_outfit")
     payload.setdefault("ok", True)
     return payload
+
+
+def wait_for_setup_poll(delay):
+    from time import sleep
+    from unity_mcp_core_client import runtime_stop_requested
+    while delay > 0 and not runtime_stop_requested():
+        step = min(delay, .1)
+        sleep(step)
+        delay -= step
+    return not runtime_stop_requested()
+
+
+def await_setup_observation(initial, read, wait, *, timeout, poll):
+    """Read only the submitted job, with the producer's approved polling budget."""
+
+    route = initial.get("nextAction") or {}
+    args = route.get("arguments") or {}
+    job = initial.get("jobId")
+    if not job or not is_setup_outfit_job_pending(initial) or args.get("jobId") != job:
+        return
+    budget = initial.get("pollTimeoutSeconds", timeout)
+    if budget <= 0 or not wait(0):
+        return
+
+    def matches(result):
+        return result.get("jobId") == job and job_project(result) in ("", job_project(args))
+
+    def pending(item):
+        result = item.get("result") or {}
+        return matches(result) and is_setup_outfit_job_pending(result)
+
+    def pause(seconds):
+        # The runtime wait primitive accepts at most five seconds per interruptible sleep.
+        while seconds > 5:
+            if not wait(5):
+                return False
+            seconds -= 5
+        return wait(seconds)
+
+    payload, expired = poll(lambda: read(route), pause, initial={"result": initial},
+                            timeout=budget, interval=initial["pollIntervalSeconds"], is_pending=pending)
+    result = payload.get("result") or {}
+    if not matches(result):
+        state = "unavailable"
+        payload = {"result": {**initial, "lastPollError": result.get("error") or "Job readback unavailable."},
+                   "outcome": {"status": "pending"}, "status": "pending"}
+    elif expired or pending(payload):
+        state = "pending" if expired else "cancelled"
+    else:
+        record = preserve_setup_outfit_terminal_authority(initial, result)
+        state = "completed" if record.get("ok") and record.get("status") == "completed" else "failed"
+        payload = {**payload, "result": record}
+    yield route, payload, state

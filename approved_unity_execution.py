@@ -58,8 +58,8 @@ class ApprovedUnityExecutionClaim:
     def complete(self) -> None:
         self._plan._complete_claim(self._index)
 
-    def uncertain(self) -> None:
-        self._plan._mark_uncertain(self._index)
+    def uncertain(self, *, request_sent: bool | None = None) -> None:
+        self._plan._mark_uncertain(self._index, request_sent)
 
 
 class ApprovedUnityExecutionPlan(Mapping[str, Any]):
@@ -91,6 +91,7 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
         self._next_index = start_index
         self._active_index: int | None = None
         self._failed = False
+        self._failed_before_send = False
 
     @property
     def project_root(self) -> Path:
@@ -117,6 +118,12 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
                 for index, call in enumerate(self._calls)
                 if index >= self._next_index
             ]
+
+    @property
+    def may_have_dispatched(self) -> bool:
+        """A claim can be in flight or uncertain even if no call completed."""
+        with self._lock:
+            return self._next_index > 0 or self._active_index is not None or (self._failed and not self._failed_before_send)
 
     @property
     def uncertain_state(self) -> bool:
@@ -202,9 +209,10 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
             self._active_index = None
             self._next_index += 1
 
-    def _mark_uncertain(self, index: int) -> None:
+    def _mark_uncertain(self, index: int, request_sent: bool | None) -> None:
         with self._lock:
             if self._active_index == index:
+                self._failed_before_send = request_sent is False
                 self._active_index = None
             self._failed = True
 

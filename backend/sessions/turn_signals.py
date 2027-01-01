@@ -19,6 +19,7 @@ class RuntimeTurnControl:
     reason_consumed: bool = False
     steer_pending: bool = False
     write_admitted: bool = False
+    observed_write: tuple[str, str] | None = None
     write_settlement: threading.Event | None = None
 
     def stop(self, reason: str) -> tuple[bool, bool] | None:
@@ -47,6 +48,18 @@ class RuntimeTurnSignals:
     client_turn_id: str
     _control: RuntimeTurnControl | None
     _targets: dict[tuple[str, str, str], str]
+
+    def observe_core_job(self, owner: tuple[str, str] | None) -> None:
+        control = self._control
+        if control:
+            with control.lock:
+                if control.active and not control.cancel_reason:
+                    control.write_admitted = True
+                    control.observed_write = owner
+
+    @property
+    def observed_write_owner(self):
+        return self._control.observed_write if self._control else None
 
     def cancelled(self) -> bool:
         session_id = str(self.session_id or "").strip()

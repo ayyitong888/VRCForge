@@ -146,8 +146,13 @@ namespace VRCForge.Editor
             }
         }
 
+        int startedActions, completedActions;
+
         internal JObject Failure(Exception ex)
         {
+            result["startedStepIds"] = new JArray(actions.Take(startedActions).Select(a => a.id).Distinct());
+            result["completedStepIds"] = new JArray(actions.Take(completedActions).Select(a => a.id)
+                .Except(actions.Skip(completedActions).Select(a => a.id)));
             result["error"] = ex.GetBaseException().Message;
             result["failedStep"] = step;
             result["cancelled"] = ex is OperationCanceledException;
@@ -240,7 +245,9 @@ namespace VRCForge.Editor
                 {
                     step = action.id;
                     Stopped();
+                    startedActions++;
                     action.apply();
+                    completedActions++;
                 }
                 Undo.FlushUndoRecordObjects();
             }

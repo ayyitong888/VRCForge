@@ -6,10 +6,14 @@ from backend.desktop.shell import runtime_shell_owner
 
 
 def collect_write_results(handler, initial, action_id, *, resolve, wait, timeout, skills, agent_name,
-                          progress, task_loop, steps, loop_state, pages, planner, native_binding, record_timeout, poll):
+                          progress, task_loop, steps, loop_state, pages, planner, native_binding, record_timeout, poll, origin=None):
     """A wait is never a dispatch or retry of the writer."""
     if not handler or not handler.await_observation or not initial:
         return 0
+
+    if initial.get("jobId") and initial.get("status") in {"pending", "running", "queued"}:
+        progress.state.turn_signals(session_id=progress.session_id, turn_id=progress.turn_id,
+                                    client_turn_id=progress.client_turn_id).observe_core_job(origin)
 
     @tool_interval("readback")
     def read(request):
@@ -45,3 +49,17 @@ def collect_write_results(handler, initial, action_id, *, resolve, wait, timeout
                               capture_result=result)
         count += 1
     return count
+
+
+def stop_owned_job(runs, event, stop):
+    """Use the exact writer recorded before Stop, even if cleanup runs after turn teardown."""
+    session = event["sessionId"]
+    writer = event.get("writeTurnId") or event["turnId"]
+    client = event.get("writeClientTurnId") or event["clientTurnId"]
+    starts = runs.read_events(
+        session_id=session, client_turn_id=client, limit=1, contains="runtime_turn_started",
+        predicate=lambda row: row.get("event") == "runtime_turn_started" and row.get("turnId") == writer,
+    )
+    if not starts or not starts[0].get("projectRoot"):
+        return {}
+    return stop(starts[0]["projectRoot"], session_id=session, turn_id=writer, client_turn_id=client)

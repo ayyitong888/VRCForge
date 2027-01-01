@@ -2525,6 +2525,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                 # it. The turn cannot start another business write.
                 return settlement_read
             if write:
+                control.observed_write = None
                 control.write_admitted = True
                 control.write_settlement = write_settlement
             return True

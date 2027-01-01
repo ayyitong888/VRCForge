@@ -1764,7 +1764,7 @@ SETUP_OUTFIT_APPROVED_WRITE = SetupOutfitApprovedWriteService(
         ),
         retryable_poll_error=UnityMcpError,
         monotonic=time.monotonic,
-        sleep=time.sleep,
+        wait=unity_job_status.wait_for_setup_poll,
         log=DASHBOARD_LOGS.emit_log,
     )
 )

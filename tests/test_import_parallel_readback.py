@@ -23,7 +23,7 @@ from tests.test_prepared_outfit_import_writes import (
 )
 
 
-@pytest.mark.parametrize("scenario", ["manual", "stop", "failure", "shared", "late"])
+@pytest.mark.parametrize("scenario", ["manual", "stop", "failure", "shared", "late", "duplicate", "manual_duplicate"])
 def test_imports_keep_their_own_authority_and_checkpoint(group, tmp_path, monkeypatch, scenario):
     project, owner = group["project"], group["owner"]
     requests, events = [], []
@@ -39,6 +39,8 @@ def test_imports_keep_their_own_authority_and_checkpoint(group, tmp_path, monkey
                          "arguments": {"packagePath": str(package), "projectPath": str(project)}})
         if scenario == "shared":
             requests[-1]["atomicityGroup"] = "combined"
+    if scenario.endswith("duplicate"):
+        requests[1]["arguments"] = requests[0]["arguments"].copy()
     if scenario == "late":
         requests[0]["arguments"]["waitForResult"] = True
 
@@ -81,7 +83,7 @@ def test_imports_keep_their_own_authority_and_checkpoint(group, tmp_path, monkey
     )
     monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(composition, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    mode = "approval" if scenario == "manual" else "roslyn_full_auto"
+    mode = "approval" if scenario.startswith("manual") else "roslyn_full_auto"
 
     def propose(steps):
         steps[:] = requests
@@ -94,6 +96,18 @@ def test_imports_keep_their_own_authority_and_checkpoint(group, tmp_path, monkey
         assert not events and not gateway._approvals
         assert "invalid_group" in str(batch_result(model))
         return
+    if scenario.endswith("duplicate"):
+        if scenario == "manual_duplicate":
+            pending, = [a for a in gateway._approvals.values() if a["status"] == "pending"]
+            owner.approve(pending["id"])
+            gateway.continuations.resume_runtime_task_after_approval(
+                pending, owner.apply_approved({"approval_id": pending["id"]}))
+        wire = batch_result(model)
+        assert wire["batch"]["committedStepIds"] == ["first"]
+        assert wire["batch"]["notExecuted"] == ["second"]
+        assert not wire["batch"].get("failedStepIds") and not wire["batch"].get("failureKind")
+        assert wire["batch"]["stopped"] == "suppressed"
+        assert "first" in str(wire["observations"][-1])
     if scenario == "manual":
         for index in range(2):
             pending, = [a for a in gateway._approvals.values() if a["status"] == "pending"]
