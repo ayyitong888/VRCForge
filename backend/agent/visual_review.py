@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from agent_command_safety import normalize_filesystem_path
 from agent_general_no_progress import reviewed_visual_observations, visual_review_observations
-from backend.agent.runtime_review import START, diagnostic, observation_evidence, record_seen
+from backend.agent.runtime_review import START, diagnostic, observation_evidence, observation_index, record_seen
 from backend.tasks.todo_gates import CAPTURE_TOOLS
 from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from chat_resource_image import public_capture_previews
@@ -34,10 +34,30 @@ def _history(ledger, session_id, project_root, chat_id, child_turn_sessions):
     return history
 
 
+def retained_observation(ledger, session_id, project_root, steps, receipt_id, capture_id):
+    """Read original observations in this session only, without widening to delegated chats."""
+    history = _history(ledger, session_id, project_root, "", None)
+    ordered = _ordered_steps(steps, session_id, "", history)
+    page = observation_index(ordered, receipt_id, capture_id)
+    since = page.get("startObservedAt") or page.get("receiptObservedAt")
+    if since:
+        writes = {step["actionId"]: step["tool"] for step in ordered if step.get("actionId") and _changed(step)
+                  and (step.get("observedAt") or step.get("harnessObservedAt") or "latest") > since}
+        page["subsequentWriteCount"] = len(writes)
+        page["recentWrites"] = [{"receiptId": action, "tool": tool} for action, tool in list(writes.items())[-6:]]
+    return page
+
+
 def _changed(step):
     if step.get("kind") != "write" or step.get("tool") in CAPTURE_TOOLS or step.get("tool") == START:
         return False
     result = ensure_dict(step.get("result"))
+    # Persisting the open scene records a disk write. The actual edits, if any,
+    # retain their own timestamps and are still considered independently.
+    if (result.get("operation") == "scene_save_save" and result.get("sceneVerified") is True
+            and result.get("readbackVerified") is True and result.get("savedAssets") == []
+            and not result.get("destinationScenePath") and not result.get("assetSaveErrors")):
+        return False
     committed = result.get("committed", ensure_dict(step.get("outcome")).get("committed",
                            result.get("commitState") == "committed"))
     return (result.get("persistent") is not False and result.get("preview") is not True

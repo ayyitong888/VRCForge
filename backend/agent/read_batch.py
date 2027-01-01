@@ -25,6 +25,7 @@ from agent_task_loop import native_call_action_id
 from agent_tool_result_contract import normalize_agent_tool_result
 from tool_effect import ToolEffect
 from backend.agent.tool_actions import GENERAL_READ_TOOLS
+from backend.agent.visual_review import retained_observation
 
 
 def result_context(session_id, turn_id, project_root, steps, tool_results, recovery, history, native_binding):
@@ -35,6 +36,8 @@ def result_context(session_id, turn_id, project_root, steps, tool_results, recov
         recovery_lookup=recovery.current_recoveries,
         archive_lookup=recovery.read_archive if native_binding else None,
         receipt_lookup=recovery.current_history_receipts,
+        observation_lookup=partial(retained_observation, recovery.runs, session_id, project_root, steps)
+        if native_binding and project_root else None,
     )
 
 

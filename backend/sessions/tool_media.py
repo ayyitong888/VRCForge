@@ -26,7 +26,7 @@ class ToolMediaHistory:
                 continue
             result = step.get("result")
             if not isinstance(result, Mapping) or not any(
-                result.get(k) for k in ("content", "preview", "captures", "frames", "mcpMedia")
+                result.get(k) for k in ("content", "preview", "captures", "frames", "historicalFrame", "mcpMedia")
             ):
                 continue
             # A resumed action may carry its original observation again.

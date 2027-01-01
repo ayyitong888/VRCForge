@@ -42,6 +42,10 @@ def image_candidates(loop_state):
         result = step.get("result")
         if not isinstance(result, Mapping):
             continue
+        if (succeeded and tool_name == "vrcforge_read_tool_result" and result.get("source") == "observation"
+                and result.get("authority") == "historical_context_data" and isinstance(result.get("historicalFrame"), Mapping)):
+            yield step, observation_sheets.SHEET, {"cells": [result["historicalFrame"]], "columns": 1}, None, ""
+            continue
         raw_content = result.get("content")
         candidates = [("image", item, item.get("windowCapture")) for item in raw_content
                       if isinstance(item, Mapping) and item.get("type") == "image"
