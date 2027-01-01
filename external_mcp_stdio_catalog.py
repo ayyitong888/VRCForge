@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
-from external_mcp_result_projection import project_tool
+from external_mcp_result_projection import TOOL_SELECTION, project_tool
 from internal_tool_blocks import (
     CANONICAL_TOOL_BLOCKS,
     CANONICAL_TOOL_BLOCK_ALIASES,
@@ -202,6 +202,8 @@ class StdioToolCatalogue:
                         "toolNames": {"type": "array", "minItems": 0, "maxItems": 32, "uniqueItems": True,
                                       "items": {"type": "string", "pattern": r"^\S(?:[\s\S]*\S)?(?![\s\S])"},
                                       "description": "Load exact names in request order across leaves without block. With block, omit or pass [] to browse only, or set allTools:true for the entire leaf."},
+                        "referencesOnly": {"type": "boolean", "default": False,
+                                           "description": "Use only if your client can resolve toolReferences against its current tools/list. Omit to get full definitions and invocation examples."},
                         "allTools": {"type": "boolean", "default": False,
                                      "description": "Set true only to load ALL tools in this leaf. This does not load parent or sibling directories and does not change call permissions."},
                     },
@@ -796,7 +798,7 @@ class StdioToolCatalogue:
                 )
         by_name = {item["name"]: item for item in items}
         selected = [by_name[name] for name in selected_names if name not in unavailable]
-        response = self._load_selection(groups, selected)
+        response = self._load_selection(groups, selected, references_only=arguments.get("referencesOnly", False))
         if unavailable:
             response["unavailableTools"] = unavailable
             response["unavailableReason"] = "These exact names are unavailable in the current exposure layer."
@@ -817,7 +819,7 @@ class StdioToolCatalogue:
             "loadedBlocks": sorted(self.loaded_blocks),
         }
 
-    def _load_selection(self, groups, selected):
+    def _load_selection(self, groups, selected, *, references_only):
         changed = False
         for block, names in groups.items():
             previous = self.displayed_tools.get(block, set())
@@ -850,11 +852,20 @@ class StdioToolCatalogue:
         else:
             response["selectedBlocks"] = list(groups)
             response["activations"] = list(activations.values())
-        response["selectedTools"] = [project_tool(item, mode="full") for item in selected]
-        response["nextAction"] = (
-            "Choose a selected tool and fill invocationTemplates.arguments.arguments from its inputSchema. "
-            "Copy target references from read results. Write approvals still apply."
-        )
+        if references_only:
+            response["toolReferences"] = [item["name"] for item in selected]
+            response["nextAction"] = (
+                "Use current definitions for these exact names. Resolve missing definitions with tools/list "
+                f"_meta {TOOL_SELECTION['requestMetaKey']} (up to {TOOL_SELECTION['schema']['maxItems']} per request) "
+                "or load again without referencesOnly. Use each invocationTemplates "
+                "entry with its own handle. Write approvals still apply."
+            )
+        else:
+            response["selectedTools"] = [project_tool(item, mode="full") for item in selected]
+            response["nextAction"] = (
+                "Choose a selected tool and fill invocationTemplates.arguments.arguments from its inputSchema. "
+                "Copy target references from read results. Write approvals still apply."
+            )
         response["invocationTemplates"] = [
             {"name": f"vrcforge_invoke_loaded_{'write' if is_write_tool(item) else 'read'}_tool",
              "arguments": {"activationHandle": activations[self.item_owner(item)]["handle"],
