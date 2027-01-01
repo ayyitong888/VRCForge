@@ -89,6 +89,7 @@ try {
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   await page.context().route("**/*", route => route.fulfill({ contentType: "text/html", body: '<!DOCTYPE html><div id="root"></div>' }));
+  await page.clock.install();
   const load = async () => {
     await page.goto("http://127.0.0.1/");
     await page.addStyleTag({ content: css });
@@ -111,6 +112,8 @@ try {
   await dialog.getByText("测试版", { exact: true }).waitFor();
   assert.deepEqual(await calls(), [["pre", false]]);
   await capture("startup-preview");
+  await page.clock.fastForward(48 * 60 * 60 * 1000);
+  assert.deepEqual(await calls(), [], "startup checks must not schedule polling");
   await dialog.locator("[data-vrcforge-disable-automatic-update-check]").click();
   await dialog.locator("[data-vrcforge-app-update-dismiss]").click();
   await selectAppOption(channel, "stable");
@@ -149,6 +152,8 @@ try {
   await check.click();
   await status.getByText(/无法连接/).waitFor();
   assert.equal(await open.count(), 0);
+  await page.clock.fastForward(48 * 60 * 60 * 1000);
+  assert.deepEqual(await page.evaluate(() => window.requests), [["pre", true]], "no automatic retry after an offline check");
   await page.evaluate(() => { window.fail = false; window.hold = true; });
   await check.click();
   await page.waitForFunction(() => window.release);

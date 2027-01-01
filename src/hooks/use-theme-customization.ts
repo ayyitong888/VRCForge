@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { authorizeThemeBackground, migrateLegacyThemeBackground, themeBackgroundAssetUrl } from "../lib/theme-background";
 import { readableForegroundForHsl, themeColorToHsl } from "../lib/theme-color";
 import {
@@ -12,7 +12,9 @@ import {
 
 export function useThemeCustomization() {
   const [customization, setCustomization] = useState<ThemeCustomization>(() => loadThemeCustomization());
-  const [legacyBackground] = useState(() => loadLegacyThemeBackgroundDataUrl());
+  const [legacyBackground, setLegacyBackground] = useState(() =>
+    customization.backgroundImagePath ? "" : loadLegacyThemeBackgroundDataUrl());
+  const migration = useRef<Promise<string> | null>(null);
   const [authorizedBackgroundPath, setAuthorizedBackgroundPath] = useState("");
   const [backgroundError, setBackgroundError] = useState("");
 
@@ -36,9 +38,12 @@ export function useThemeCustomization() {
   useEffect(() => {
     if (!legacyBackground || customization.backgroundImagePath) return;
     let active = true;
-    void migrateLegacyThemeBackground(legacyBackground)
+    // Effect remounts can share the same native copy. Only a live subscriber may adopt its path.
+    migration.current ??= migrateLegacyThemeBackground(legacyBackground);
+    void migration.current
       .then((backgroundImagePath) => {
         if (active) {
+          setLegacyBackground("");
           setCustomization((current) => current.backgroundImagePath
             ? current
             : normalizeThemeCustomization({ ...current, backgroundImagePath }));
@@ -140,11 +145,12 @@ export function useThemeCustomization() {
     themeCustomization: customization,
     backgroundError,
     updateThemeCustomization: (next: Partial<ThemeCustomization>) => {
+      if (next.backgroundImagePath !== undefined) setLegacyBackground("");
       setCustomization((current) => normalizeThemeCustomization({ ...current, ...next }));
     },
-    resetThemeCustomization: () => setCustomization((current) => ({
-      ...DEFAULT_THEME_CUSTOMIZATION,
-      recentColors: current.recentColors,
-    })),
+    resetThemeCustomization: () => {
+      setLegacyBackground("");
+      setCustomization((current) => ({ ...DEFAULT_THEME_CUSTOMIZATION, recentColors: current.recentColors }));
+    },
   };
 }

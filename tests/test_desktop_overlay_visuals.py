@@ -1,4 +1,5 @@
-import re
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -134,31 +135,68 @@ def test_edge_glow_fades_inward_with_antialiased_corners():
     assert glow.getpixel((0, 0))[3] == 0
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
-@pytest.mark.parametrize("name", ["default", "ocean", "violet", "sakura", "forest", "sunset"])
-def test_native_preset_matches_the_web_theme(mode, name):
-    css = (Path(__file__).resolve().parents[1] / "src" / "theme.css").read_text(encoding="utf-8")
+_WEB_TOKENS = {
+    "primary": "accent", "primary-foreground": "primary_foreground", "card": "surface", "border": "border",
+    "muted": "muted_surface", "foreground": "text", "muted-foreground": "muted_text", "warning": "warning",
+    "success": "success", "destructive": "destructive", "destructive-foreground": "destructive_foreground",
+}
+_MODES = ["light", "dark"]
+_PRESETS = ["default", "ocean", "violet", "sakura", "forest", "sunset"]
 
-    def tokens(selector):
-        block = css.split(selector + " {", 1)[1].split("}", 1)[0]
-        return dict(re.findall(r"--([a-z-]+):\s*([^;]+);", block))
 
-    expected = tokens(":root")
-    if mode == "dark":
-        expected.update(tokens('html[data-theme="dark"],\n  .dark'))
-    if name != "default":
-        selector = f'[data-vrcforge-palette="{name}"]'
-        expected.update(tokens("html" + selector))
-        if mode == "dark":
-            expected.update(tokens("html.dark" + selector))
+@pytest.fixture(scope="module")
+def web_presets():
+    # Resolve the CSS cascade in the same browser as the UI tests, once for all presets.
+    script = """
+        import { chromium } from "playwright";
+        const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+        try {
+          const page = await browser.newPage();
+          await page.addStyleTag({ path: "src/theme.css" });
+          const result = await page.evaluate(({ modes, presets, tokens }) => {
+            const root = document.documentElement;
+            const swatch = document.body.appendChild(document.createElement("span"));
+            const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+            const colors = {};
+            for (const mode of modes) {
+              root.dataset.theme = mode;
+              root.classList.toggle("dark", mode === "dark");
+              colors[mode] = {};
+              for (const preset of presets) {
+                if (preset === "default") delete root.dataset.vrcforgePalette;
+                else root.dataset.vrcforgePalette = preset;
+                const values = colors[mode][preset] = {};
+                for (const token of tokens) {
+                  const property = "--" + token;
+                  if (!getComputedStyle(root).getPropertyValue(property).trim()) throw Error(property);
+                  swatch.style.color = "hsl(var(" + property + "))";
+                  ctx.fillStyle = getComputedStyle(swatch).color;
+                  ctx.fillRect(0, 0, 1, 1);
+                  values[token] = Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+                }
+              }
+            }
+            return colors;
+          }, JSON.parse(process.argv[1]));
+          console.log(JSON.stringify(result));
+        } finally {
+          await browser.close();
+        }
+    """
+    spec = json.dumps({"modes": _MODES, "presets": _PRESETS, "tokens": list(_WEB_TOKENS)})
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script, spec],
+        cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE, text=True, check=True, timeout=45,
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("name", _PRESETS)
+def test_native_preset_matches_the_web_theme(mode, name, web_presets):
     palette = resolve_desktop_overlay_palette(mode, appearance={"palette": name})
-    for css_name, attribute in {
-        "primary": "accent", "primary-foreground": "primary_foreground", "card": "surface", "border": "border",
-        "muted": "muted_surface", "foreground": "text", "muted-foreground": "muted_text", "warning": "warning",
-        "success": "success", "destructive": "destructive", "destructive-foreground": "destructive_foreground",
-    }.items():
-        color = ImageColor.getrgb(f"hsl({','.join(expected[css_name].split())})")
-        assert getattr(palette, attribute) == pytest.approx(color, abs=1), css_name
+    for css_name, attribute in _WEB_TOKENS.items():
+        assert getattr(palette, attribute) == pytest.approx(web_presets[mode][name][css_name], abs=1), css_name
     accent = "#{:02x}{:02x}{:02x}".format(*palette.accent)
     assert resolve_desktop_overlay_palette(mode, accent) == palette
     other_mode = "dark" if mode == "light" else "light"
