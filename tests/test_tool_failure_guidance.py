@@ -220,3 +220,32 @@ def test_every_registered_write_tool_exit_path_maps_to_valid_status_without_warn
                     assert keys[0] == "status"
                     assert "affectedFiles" in wrapped and keys[1] == "affectedFiles"
     assert not caught
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_gateway_search_guidance_follows_each_client_without_rewriting_original_data(batched):
+    from copy import deepcopy
+
+    raw = {"ok": False, "status": "partial", "error": "Sampling interrupted.", "jobId": "a" * 32,
+           "mutationStarted": True, "committed": False, "commitState": "partial"}
+    outcome = normalize_agent_tool_result(raw, write=False, tool_name="read_frames")
+    failure = build_external_tool_error(error=raw["error"], operation_kind="read", tool="read_frames",
+                                        raw_result=raw, tool_routing_started=True, surface="internal")
+    row = {"tool": "read_frames", "status": outcome["status"], "outcome": outcome,
+           "gatewayContext": {"requestId": "sample"}, "next": outcome["next"], "errorDetails": failure,
+           "result": {**raw, "next": outcome["next"]}}
+    original = ({"tool": "vrcforge_call_batch", "gatewayContext": {"requestId": "batch"}, "batch": {"count": 1},
+                 "outcome": {"schema": outcome["schema"], "status": "partial"}, "observations": [row]}
+                if batched else row)
+    before = deepcopy(original)
+    wrapped = original
+    for surface in ("http", "stdio"):
+        wrapped = public_tool_receipt(wrapped, write=batched, tool=original["tool"], surface=surface)
+        item = wrapped["observations"][0] if batched else wrapped
+        assert item["status"] == row["status"] and item["result"] == row["result"]
+        for view in (item, item["outcome"], item["errorDetails"]):
+            route = view["next"]
+            if surface == "http":
+                assert route["method"] == "tools/list" and route["query"] == raw["error"]
+            else:
+                assert route["tool"] == "vrcforge_list_tool_blocks" and route["arguments"] == {"query": raw["error"]}
+    assert original == before

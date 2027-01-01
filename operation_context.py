@@ -14,6 +14,7 @@ from external_tool_result_contract import (
 )
 from execution_target import future_provenance_metadata
 from agent_tool_result_contract import normalize_agent_tool_result
+from tool_failure_guidance import catalogue_guidance
 
 
 _CURRENT_OPERATION: ContextVar[dict[str, Any] | None] = ContextVar("vrcforge_operation_context", default=None)
@@ -109,6 +110,18 @@ def ensure_operation_result(
     return result
 
 
+def _public_guidance(receipt: dict, surface: str) -> dict:
+    # Cached gateway outcomes already own the status. Adapt their instructions
+    # at each transport hop without touching the tool's original result.
+    public = catalogue_guidance(receipt, surface)
+    for key in ("outcome", "errorDetails", "writeFailure"):
+        if isinstance(receipt.get(key), dict):
+            view = catalogue_guidance(receipt[key], surface)
+            if view is not receipt[key]:
+                public = {**public, key: view}
+    return public
+
+
 def public_tool_receipt(value: Any, *, write: bool, tool: str, surface: str = "http") -> dict[str, Any]:
     """Normalize the handler receipt before filling in public transport defaults."""
     existing_outcome = value.get("outcome") if isinstance(value, Mapping) else None
@@ -146,6 +159,12 @@ def public_tool_receipt(value: Any, *, write: bool, tool: str, surface: str = "h
         strip_deleted_status_fields(result["errorDetails"])
     if isinstance(result.get("writeFailure"), dict):
         strip_deleted_status_fields(result["writeFailure"])
+    result = _public_guidance(result, surface)
+    if isinstance(result.get("observations"), list):
+        result["observations"] = [
+            _public_guidance(row, surface) if isinstance(row, dict) and "outcome" in row else row
+            for row in result["observations"]
+        ]
     if result.get("status") == "rollback_failed":
         ordered: dict[str, Any] = {"status": "rollback_failed"}
         if "affectedFiles" in result:

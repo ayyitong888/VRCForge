@@ -105,12 +105,17 @@ def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,
         if "next" not in supplied:
             supplied["next"] = _domain_route(sources) or default_next
         fields = validate_failure_guidance(supplied, error=why, surface=surface)
-    route = fields["next"]
-    # Core and gateway share facts with consumers that expose different catalogues.
-    if route.get("method") == "tools/list" and _text(route.get("query")):
-        fields["next"] = search_error(route["query"], surface)
-    elif is_catalogue_search(route):
-        fields["next"] = search_error(route["arguments"]["query"], surface)
+    return catalogue_guidance(fields, surface)
+
+
+def catalogue_guidance(fields: dict, surface: str) -> dict:
+    """Project just the suggested search. Preserve tool-specific actions and the stored receipt."""
+    route = fields.get("next")
+    if isinstance(route, Mapping):
+        if route.get("method") == "tools/list" and _text(route.get("query")):
+            return {**fields, "next": search_error(route["query"], surface)}
+        if is_catalogue_search(route):
+            return {**fields, "next": search_error(route["arguments"]["query"], surface)}
     return fields
 
 
