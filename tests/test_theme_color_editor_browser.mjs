@@ -56,8 +56,14 @@ try {
 
   for (const [format, value] of [["HEX", "#fd0"], ["RGB", "rgb(18, 52, 86)"], ["HSL", "hsl(120 100% 50%)"]]) {
     const field = page.getByRole("textbox", { name: `Accent ${format}` });
+    const before = await page.evaluate(() => window.commits.length);
     await field.fill(value);
+    await field.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    assert.equal(await field.evaluate(el => document.activeElement === el), true);
+    assert.equal(await page.evaluate(() => window.commits.length), before, "IME Enter must not commit");
     await field.press("Enter");
+    assert.equal(await field.evaluate(el => document.activeElement === el), false);
+    assert.equal(await page.evaluate(() => window.commits.length), before + 1, "Enter and blur commit exactly once");
   }
   await page.getByRole("button", { name: "#BBCCDD" }).click();
   await page.getByRole("button", { name: "Pick a color from the screen" }).click();

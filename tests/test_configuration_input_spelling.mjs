@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
+import test from "node:test";
+import { build } from "esbuild";
+import { chromium } from "playwright";
 
 const root = resolve(import.meta.dirname, "..");
 const configurationFiles = [
@@ -25,16 +28,7 @@ const configurationFiles = [
   "components/skills/skills-workspace.tsx",
   "components/ui/action-dialog.tsx",
 ];
-const controlFiles = [
-  ["components/ui/input.tsx", "Input"],
-  ["components/ui/textarea.tsx", "Textarea"],
-  ["components/ui/switch.tsx", "Switch"],
-  ["components/ui/slider.tsx", "Slider"],
-];
-const prose = new Set(["agentNotes", "governanceReason", "draft.whenToUse || \"\"", "draft.description || \"\"",
-  "draft.sideEffects || \"\"", "draft.backupRestore || \"\"", "draft.instructions || \"\""]);
 const nonText = new Set(["checkbox", "file", "hidden", "radio", "range"]);
-const failures = [];
 const sharedProseFields = new Map([
   ["components/skills/skills-workspace.tsx", ["draft.whenToUse", "draft.description", "draft.sideEffects", "draft.backupRestore", "draft.instructions"]],
   ["components/settings/instructions-settings-section.tsx", ["agentNotes"]],
@@ -46,63 +40,96 @@ const sharedProseFields = new Map([
   ["components/approvals/approval-revision-editor.tsx", ["reason"]],
 ]);
 
-for (const file of configurationFiles) {
-  const path = resolve(root, "src", file);
-  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-  const visit = node => {
-    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))
-        && ["input", "textarea"].includes(node.tagName.getText(source))) {
-      const attributes = new Map(node.attributes.properties.filter(ts.isJsxAttribute).map(attr => [attr.name.getText(source), attr.initializer]));
-      const type = attributes.get("type")?.text ?? "text";
-      const value = attributes.get("value")?.expression?.getText(source);
-      if (!nonText.has(type) && !attributes.has("readOnly") && !prose.has(value)) {
-        const expected = type === "number"
-          ? { spellCheck: "{false}" }
-          : { spellCheck: "{false}", autoCorrect: '"off"', autoCapitalize: '"off"' };
-        for (const [name, expectedValue] of Object.entries(expected)) {
-          const actual = attributes.get(name)?.getText(source);
-          if (actual !== expectedValue) {
-            const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-            failures.push(`${file}:${line + 1} needs ${name}=${expectedValue}`);
+// The field inventory is a structural check. Inspect TS nodes so quotes,
+// formatting and harmless parenthesization don't change the contract.
+function binding(expr) {
+  if (!expr) return;
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (ts.isPropertyAccessExpression(expr)) return `${binding(expr.expression)}.${expr.name.text}`;
+  if (ts.isParenthesizedExpression(expr)) return binding(expr.expression);
+  if (ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.BarBarToken
+    || expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return binding(expr.left);
+}
+
+test("configuration controls and prose retain their field-specific attributes", () => {
+  for (const file of new Set([...configurationFiles, ...sharedProseFields.keys()])) {
+    const path = resolve(root, "src", file);
+    const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+    const fields = sharedProseFields.get(file) || [];
+    const found = new Set();
+    function visit(node) {
+      if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ts.isIdentifier(node.tagName)) {
+        const tag = node.tagName.text;
+        const attrs = new Map(node.attributes.properties.filter(ts.isJsxAttribute).map(attr => [attr.name.text, attr]));
+        const prop = name => {
+          const initial = attrs.get(name)?.initializer;
+          return initial && ts.isJsxExpression(initial) ? initial.expression : initial;
+        };
+        const type = prop("type")?.text || "text";
+        const value = binding(prop("value"));
+        const where = `${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`;
+        if (fields.includes(value) && ["Input", "Textarea", "input", "textarea"].includes(tag)) {
+          assert.ok(["Input", "Textarea"].includes(tag), `${where} ${value} uses a shared control`);
+          assert.ok(attrs.has("spellCheck") && (!attrs.get("spellCheck").initializer ||
+            prop("spellCheck")?.kind === ts.SyntaxKind.TrueKeyword), `${where} ${value} keeps suggestions`);
+          found.add(value);
+        } else if (configurationFiles.includes(file) && ["input", "textarea"].includes(tag)
+          && !nonText.has(type) && !attrs.has("readOnly") && value !== "governanceReason") {
+          assert.equal(prop("spellCheck")?.kind, ts.SyntaxKind.FalseKeyword, `${where} spellCheck`);
+          if (type !== "number") {
+            for (const key of ["autoCorrect", "autoCapitalize"]) {
+              const attr = prop(key);
+              assert.ok(attr && ts.isStringLiteral(attr) && attr.text === "off", `${where} ${key}`);
+            }
           }
         }
       }
+      ts.forEachChild(node, visit);
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-}
-
-assert.deepEqual(failures, []);
-for (const [file, fields] of sharedProseFields) {
-  const path = resolve(root, "src", file);
-  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-  const found = new Set();
-  function visit(node) {
-    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      const tag = node.tagName.getText(source);
-      if (["input", "textarea", "Input", "Textarea"].includes(tag)) {
-        const attributes = node.attributes.properties.filter(ts.isJsxAttribute);
-        const value = attributes.find(attr => attr.name.getText(source) === "value")?.initializer?.expression?.getText(source);
-        const field = fields.find(name => value === name || value?.startsWith(name + " ||"));
-        if (field) {
-          assert.ok(["Input", "Textarea"].includes(tag), `${file} ${field} uses a shared control`);
-          const spellCheck = attributes.find(attr => attr.name.getText(source) === "spellCheck");
-          assert.ok(spellCheck && (!spellCheck.initializer || spellCheck.initializer.getText(source) === "{true}"),
-            `${file} ${field} explicitly keeps spelling suggestions`);
-          found.add(field);
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
+    visit(source);
+    assert.deepEqual([...found].sort(), [...fields].sort(), file);
   }
-  visit(source);
-  assert.deepEqual([...found].sort(), [...fields].sort(), file);
-}
-for (const [file, component] of controlFiles) {
-  const source = readFileSync(resolve(root, "src", file), "utf8");
-  assert.match(source, new RegExp(`export const ${component} = forwardRef`), `${file} keeps its forwarded native ref`);
-}
-assert.doesNotMatch(readFileSync(resolve(root, "src/components/chat/composer-link-input.tsx"), "utf8"), /spellCheck=\{false\}/,
-  "chat prose keeps its normal spelling behavior");
-console.log("PASS configuration fields and chat prose spelling settings");
+});
+
+test("native refs work and the rendered chat composer keeps normal prose spelling", async () => {
+  const { outputFiles } = await build({
+    stdin: { resolveDir: root, loader: "tsx", contents: `
+      import { createRef } from "react";
+      import { createRoot } from "react-dom/client";
+      import { Input } from "./src/components/ui/input";
+      import { Textarea } from "./src/components/ui/textarea";
+      import { Switch } from "./src/components/ui/switch";
+      import { Slider } from "./src/components/ui/slider";
+      import { ComposerLinkInput } from "./src/components/chat/composer-link-input";
+      window.refs = {};
+      const ref = name => window.refs[name] = createRef();
+      createRoot(document.querySelector("#root")).render(<>
+        <Input id="short" ref={ref("short")} /><Textarea id="long" ref={ref("long")} />
+        <Input id="title" spellCheck /><Textarea id="notes" spellCheck />
+        <Switch id="enabled" ref={ref("enabled")} /><Slider id="level" ref={ref("level")} />
+        <ComposerLinkInput id="chat" inputRef={ref("chat")} value="" onChange={() => {}} />
+      </>);
+    ` }, bundle: true, jsx: "automatic", write: false,
+  });
+  const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div id="root"></div>');
+    await page.addScriptTag({ content: outputFiles[0].text });
+    await page.locator("#chat").waitFor();
+    assert.deepEqual(await page.evaluate(() => Object.entries(window.refs).map(([name, { current }]) => {
+      current.focus();
+      return [name, current.type, current === document.getElementById(name) && current === document.activeElement];
+    })), [["short", "text", true], ["long", "textarea", true], ["enabled", "checkbox", true],
+      ["level", "range", true], ["chat", "textarea", true]]);
+    for (const control of ["#short", "#long"]) {
+      assert.deepEqual(await page.locator(control).evaluate(el => [el.spellcheck,
+        el.getAttribute("autocorrect"), el.getAttribute("autocapitalize")]), [false, "off", "off"]);
+    }
+    for (const field of ["#title", "#notes", "#chat"]) {
+      assert.equal(await page.locator(field).evaluate(el => el.spellcheck), true, field);
+    }
+  } finally {
+    await browser.close();
+  }
+});

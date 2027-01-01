@@ -1,18 +1,9 @@
 import assert from "node:assert/strict";
+import { createStartupBrowserFixture } from "./test_startup_splash_browser.mjs";
+import { openDesktop } from "./test_panel_toggle_dedupe_ui.mjs";
 import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const app = read("src/App.tsx");
-const settings = read("src/components/settings/general-settings-section.tsx");
-const panel = read("src/components/settings/theme-customization-panel.tsx");
-const colorEditor = read("src/components/settings/theme-color-editor.tsx");
-const themeColor = read("src/lib/theme-color.ts");
-const preference = read("src/lib/theme-customization.ts");
-const background = read("src/lib/theme-background.ts");
-const hook = read("src/hooks/use-theme-customization.ts");
-const css = read("src/theme.css");
-const styles = read("src/styles.css");
-const layoutSplitter = read("src/components/workspace/layout-splitter.tsx");
 const rust = read("src-tauri/src/theme_background.rs");
 const backend = read("src-tauri/src/backend.rs");
 const offlineInstaller = read("installer/VRCForge_Offline_Installer_x64.nsi");
@@ -23,111 +14,11 @@ const zhCn = JSON.parse(read("src/locales/zh-CN.json"));
 const zhTw = JSON.parse(read("src/locales/zh-TW.json"));
 const ja = JSON.parse(read("src/locales/ja-JP.json"));
 
-assert.match(app, /useWindowTheme\(\)/);
-assert.match(read("src/features/theme/use-window-theme.ts"), /useThemeCustomization\(\)/);
-assert.match(settings, /<ThemeCustomizationPanel/);
-
-// Multi-colour palettes replace the single-accent-only surface while keeping
-// an explicit custom option for users upgrading from 1.7.1.
-for (const palette of ["ocean", "violet", "sakura", "forest", "sunset", "custom"]) {
-  assert.match(preference, new RegExp(`"${palette}"`));
-  if (palette !== "custom") assert.match(css, new RegExp(`data-vrcforge-palette="${palette}"`));
-}
-assert.match(panel, /THEME_PALETTES\.map/);
-assert.match(panel, /aria-pressed=\{selected\}/);
-assert.match(panel, /value\.palette === "custom"/);
-assert.match(panel, /themeCustomSurface/);
-assert.match(panel, /recentColors = \[color, \.\.\.value\.recentColors/);
-assert.match(preference, /surfaceColor: string/);
-assert.match(preference, /recentColors: string\[\]/);
-assert.match(preference, /\.slice\(0, 3\)/);
-assert.match(hook, /recentColors: current\.recentColors/);
-
-// Both custom seeds expose the inline RGB controls, editable HEX/RGB/HSL values and
-// the platform eyedropper when available. The stored color remains opaque.
-assert.doesNotMatch(colorEditor, /type="color"/);
-assert.match(colorEditor, /const FORMATS: readonly ThemeColorFormat\[\] = \["hex", "rgb", "hsl"\]/);
-assert.match(colorEditor, /window as Window & \{ EyeDropper\?/);
-assert.match(colorEditor, /new eyeDropper\(\)\.open\(\)/);
-assert.match(colorEditor, /error\.name !== "AbortError"/);
-assert.match(colorEditor, /event\.nativeEvent\.isComposing/);
-assert.match(colorEditor, /Blur owns the single commit/);
-assert.doesNotMatch(colorEditor, /finishDraft\(format\);\s*event\.currentTarget\.blur/);
-assert.doesNotMatch(colorEditor, /onPreview/);
-assert.doesNotMatch(themeColor, /rgba|hsla/);
-assert.match(css, /data-vrcforge-palette="custom"\]\[data-vrcforge-custom-surfaces="active"\]/);
-assert.match(css, /--vrcforge-custom-accent-light-foreground/);
-assert.match(hook, /readableForegroundForHsl/);
-for (const palette of ["ocean", "violet", "sakura", "forest", "sunset"]) {
-  const rule = css.match(new RegExp(`html\\.dark\\[data-vrcforge-palette="${palette}"\\]\\s*\\{([^}]+)\\}`))?.[1] ?? "";
-  const foreground = { violet: "262 27% 9%", sakura: "338 27% 9%" }[palette] ?? "[\\d.]+ [\\d.]+% [\\d.]+%";
-  assert.match(rule, new RegExp(`--primary-foreground: ${foreground};`), `${palette} dark primary foreground`);
-}
-const selection = styles.match(/([^{}]+)\{\s*background-color: hsl\(var\(--primary\) \/ 0\.28\);\s*\}/)?.[1].trim().split(/,\s*/) ?? [];
-for (const selector of ["input", "textarea", "pre", "code", "pre *", "code *", "[contenteditable=\"true\"]", "[contenteditable=\"true\"] *", "[data-chat-quote-content]", "[data-chat-quote-content] *"]) {
-  assert.ok(selection.includes(`${selector}::selection`), `${selector} selection uses the theme primary`);
-}
-
-// New backgrounds are selected and copied by the native App. localStorage
-// contains only a managed path and preferences, never the selected image.
-assert.match(background, /invoke<string \| null>\("pick_theme_background"\)/);
-assert.match(background, /convertFileSrc\(path\)/);
-assert.match(preference, /backgroundImagePath: string/);
-assert.match(preference, /backgroundScope: ThemeBackgroundScope/);
-assert.match(preference, /THEME_BACKGROUND_SCOPE_IDS = \["workspace", "app"\]/);
-assert.match(preference, /backgroundScope: "workspace"/);
-assert.match(hook, /themeBackgroundAssetUrl\(authorizedBackgroundPath\)/);
-assert.match(hook, /root\.dataset\.vrcforgeWallpaperScope = customization\.backgroundScope/);
+// Native file ownership and installer defaults are packaging constraints.
 assert.match(rust, /persist_theme_background_file/);
 assert.match(rust, /remove_managed_backgrounds\(&theme_dir, Some\(&destination\)\)/);
 assert.match(rust, /asset_protocol_scope\(\)\s*\n?\s*\.allow_file\(path\)/);
 assert.match(rust, /authorize_theme_background/);
-assert.match(hook, /authorizeThemeBackground\(path\)/);
-assert.match(hook, /setBackgroundError/);
-assert.match(panel, /role="alert"/);
-assert.doesNotMatch(panel, /FileReader|readAsDataURL|MAX_THEME_BACKGROUND_BYTES/);
-
-// The previous Base64 record is a one-time compatibility input only. Once it
-// is copied successfully, the hook persists the managed file path instead.
-assert.match(preference, /loadLegacyThemeBackgroundDataUrl/);
-assert.match(background, /import_legacy_theme_background/);
-assert.match(hook, /backgroundImagePath/);
-
-// Visibility is the full user-facing 0-100% range.
-assert.match(panel, /min="0"/);
-assert.match(panel, /max="1"/);
-assert.match(preference, /Math\.min\(1, Math\.max\(0, opacity\)\)/);
-
-// Users can keep the image in the center workspace or extend one continuous
-// background across the whole App, including both sidebars.
-assert.match(panel, /BACKGROUND_SCOPE_OPTIONS\.map/);
-assert.match(panel, /role="radio"/);
-assert.match(panel, /aria-checked=\{selected\}/);
-assert.match(css, /data-vrcforge-wallpaper-scope="workspace"\] \.bg-workspace/);
-assert.match(css, /data-vrcforge-wallpaper-scope="app"\] #root > main/);
-assert.match(css, /data-vrcforge-wallpaper-scope="app"\] \.bg-sidebar/);
-assert.match(
-  css,
-  /data-vrcforge-wallpaper-scope="app"\] #root > main\s*\{\s*background-image:\s*linear-gradient\(\s*hsl\(var\(--workspace\) \/ var\(--vrcforge-wallpaper-scrim\)\),\s*hsl\(var\(--workspace\) \/ var\(--vrcforge-wallpaper-scrim\)\)\s*\),\s*var\(--vrcforge-background-image\)/,
-  "the app wallpaper and scrim must be composited once on their shared parent",
-);
-assert.match(
-  css,
-  /#root > main > div > \.bg-workspace,\s*html\[data-vrcforge-wallpaper="active"\]\[data-vrcforge-wallpaper-scope="app"\] #root > main > div > \.bg-sidebar,\s*html\[data-vrcforge-wallpaper="active"\]\[data-vrcforge-wallpaper-scope="app"\] #root > main > div > \[data-layout-splitter\]\s*\{\s*background-color: transparent;/,
-  "the center, sidebars, and both resize hit areas must reveal the same parent composite",
-);
-const appPaneTransparencyRule = css.match(
-  /#root > main > div > \.bg-workspace,[\s\S]*?#root > main > div > \[data-layout-splitter\]\s*\{([\s\S]*?)\}/,
-)?.[1] ?? "";
-assert.doesNotMatch(
-  appPaneTransparencyRule,
-  /background-(?:image|position|repeat|size)\s*:/,
-  "resizable panes must never own or reposition the whole-App wallpaper",
-);
-assert.match(css, /data-vrcforge-wallpaper-scope="app"\] \.bg-sidebar\s*\{\s*border-left-color: transparent;\s*border-right-color: transparent;/);
-assert.match(css, /data-vrcforge-wallpaper-scope="app"\] \[data-layout-splitter\] > div\s*\{\s*background-color: transparent;/);
-assert.match(layoutSplitter, /data-layout-splitter=\{side\}/);
-assert.match(layoutSplitter, /cursor-col-resize touch-none bg-transparent/);
 assert.equal(en.settings.themeBackgroundScopeWorkspace, "Center workspace only");
 assert.equal(en.settings.themeBackgroundScopeApp, "Entire app (including sidebars)");
 assert.equal(zhCn.settings.themeBackgroundScopeWorkspace, "仅中间工作区");
@@ -168,4 +59,217 @@ for (const installer of [offlineInstaller, webInstaller]) {
   assert.match(installer, /\$\{NSD_SetState\} \$ClearUserDataCheckbox \$\{BST_UNCHECKED\}/);
 }
 
-console.log("theme customization UI contract: ok");
+const image = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+const legacy = "data:image/gif;base64," + image;
+const storage = "vrcforge_theme_customization";
+const fixture = await createStartupBrowserFixture();
+const errors = [];
+const preferences = page => page.evaluate(key => JSON.parse(localStorage.getItem(key)), storage);
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const settings = async page => {
+  await button(page, en.sidebar.settings).click();
+  await page.locator("[data-vrcforge-theme-customization]").waitFor();
+};
+
+async function start(importMode = "success") {
+  const page = await openDesktop(fixture, errors, async page => {
+    page.setDefaultTimeout(8000);
+    await page.route("https://asset.localhost/**", route => route.fulfill({
+      contentType: "image/gif", body: Buffer.from(image, "base64"),
+    }));
+    await page.addInitScript(({ legacy, storage, importMode }) => {
+      if (!localStorage.getItem(storage)) localStorage.setItem(storage, JSON.stringify({ backgroundImageDataUrl: legacy }));
+      const api = window.__TAURI_INTERNALS__;
+      const { invoke } = api;
+      window.wallpaper = { imports: [], authorized: [], cleared: 0, picked: null };
+      api.convertFileSrc = path => "https://asset.localhost/" + path;
+      api.invoke = async (command, args) => {
+        const log = window.wallpaper;
+        if (command === "import_legacy_theme_background") {
+          log.imports.push(args);
+          if (importMode === "failure") throw Error("import failed");
+          if (importMode === "pending") await new Promise(resolve => { log.resume = resolve; });
+          return "theme/legacy.gif";
+        }
+        if (command === "authorize_theme_background") {
+          log.authorized.push(args.path);
+          if (log.deny) throw Error("access denied");
+          return args.path;
+        }
+        if (command === "pick_theme_background") return log.picked;
+        if (command === "clear_theme_background") { log.cleared++; return; }
+        return invoke(command, args);
+      };
+    }, { legacy, storage, importMode });
+  });
+  await settings(page);
+  return page;
+}
+
+try {
+  const page = await start();
+  const remove = button(page, en.settings.themeClearBackground);
+  await remove.waitFor();
+  await page.locator('html[data-vrcforge-wallpaper="active"]').waitFor();
+  const migrated = await preferences(page);
+  assert.equal(migrated.backgroundImagePath, "theme/legacy.gif");
+  assert.equal(migrated.backgroundImageDataUrl, undefined);
+  const imported = await page.evaluate(() => window.wallpaper.imports);
+  assert.deepEqual(imported[0], { bytes: [...Buffer.from(image, "base64")], extension: "gif" });
+  await remove.click();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const afterRemoval = await page.evaluate(() => window.wallpaper);
+  assert.equal(afterRemoval.cleared, 1);
+  assert.equal(afterRemoval.imports.length, imported.length, "removing a migrated wallpaper must not re-import it");
+  assert.equal(imported.length, 1, "only one native import per legacy image");
+  assert.equal((await preferences(page)).backgroundImagePath, "");
+  assert.equal(await remove.count(), 0);
+  assert.equal(await page.locator("html[data-vrcforge-wallpaper]").count(), 0);
+
+  const toggleTheme = button(page, en.window.toggleTheme);
+  const mode = () => page.locator("html").getAttribute("data-theme");
+  if (await mode() !== "dark") await toggleTheme.click();
+  const accents = new Set();
+  for (const id of ["ocean", "violet", "sakura", "forest", "sunset", "custom"]) {
+    const label = en.settings[`themePalette${id[0].toUpperCase()}${id.slice(1)}`];
+    const option = button(page, label);
+    await option.click();
+    assert.equal(await option.getAttribute("aria-pressed"), "true");
+    assert.equal((await preferences(page)).palette, id);
+    assert.equal(await page.locator("html").getAttribute("data-vrcforge-palette"), id);
+    const colors = await page.evaluate(() => {
+      const el = document.body.appendChild(document.createElement("span"));
+      el.style.cssText = "color:hsl(var(--primary-foreground));background-color:hsl(var(--primary))";
+      const colors = [getComputedStyle(el).backgroundColor, getComputedStyle(el).color];
+      el.remove();
+      return colors;
+    });
+    if (id !== "custom") accents.add(colors[0]);
+    assert.notEqual(colors[0], colors[1]);
+    if (id === "violet" || id === "sakura") assert.equal(colors[1], id === "violet" ? "rgb(21, 17, 29)" : "rgb(29, 17, 21)");
+  }
+  assert.equal(accents.size, 5);
+  await toggleTheme.click();
+  assert.equal(await mode(), "light");
+  const accent = page.getByRole("textbox", { name: en.settings.themeCustomAccent + " HEX" });
+  const surface = page.getByRole("textbox", { name: en.settings.themeCustomSurface + " HEX" });
+  const edit = async (input, color) => { await input.fill(color); await input.press("Enter"); };
+  const token = name => page.evaluate(name => getComputedStyle(document.documentElement).getPropertyValue(name).trim(), name);
+  const originalCard = await token("--card");
+  await edit(accent, "#0000ff");
+  const darkForeground = await token("--primary-foreground");
+  await edit(surface, "#ffcc99");
+  assert.notEqual(await token("--card"), originalCard);
+  await edit(accent, "#ffff00");
+  assert.notEqual(await token("--primary-foreground"), darkForeground);
+  await edit(accent, "#ff00ff");
+  await edit(accent, "#ffff00");
+  const custom = await preferences(page);
+  assert.equal(custom.accentColor, "#ffff00");
+  assert.equal(custom.surfaceColor, "#ffcc99");
+  assert.deepEqual(custom.recentColors, ["#ffff00", "#ff00ff", "#ffcc99"]);
+  await edit(accent, "#12345677");
+  assert.deepEqual(await preferences(page), custom, "transparent colors cannot become theme seeds");
+
+  const selection = await page.evaluate(() => {
+    const samples = document.body.appendChild(document.createElement("section"));
+    samples.style.backgroundColor = "hsl(var(--primary) / 0.28)";
+    samples.innerHTML = '<input><textarea></textarea><pre><span>a</span></pre><code><span>b</span></code>'
+      + '<div contenteditable="true"><span>c</span></div><div data-chat-quote-content><span>d</span></div>';
+    const expected = getComputedStyle(samples).backgroundColor;
+    const mismatches = [...samples.querySelectorAll("*")].filter(el =>
+      getComputedStyle(el, "::selection").backgroundColor !== expected).map(el => el.outerHTML);
+    samples.remove();
+    return mismatches;
+  });
+  assert.deepEqual(selection, []);
+
+  const choose = button(page, en.settings.themeChooseBackground);
+  await choose.click();
+  assert.deepEqual(await preferences(page), custom, "cancelled selection leaves preferences intact");
+  await page.evaluate(() => { window.wallpaper.picked = "theme/selected.gif"; });
+  await choose.click();
+  await page.locator('html[data-vrcforge-wallpaper="active"]').waitFor();
+  assert.equal((await preferences(page)).backgroundImagePath, "theme/selected.gif");
+  assert.deepEqual(await page.evaluate(() => window.wallpaper.authorized), ["theme/legacy.gif", "theme/selected.gif"]);
+  const root = page.locator("#root > main");
+  const workspace = root.locator(":scope > div > .bg-workspace");
+  const imageOf = el => el.evaluate(node => getComputedStyle(node).backgroundImage);
+  assert.equal(await imageOf(root), "none");
+  assert.match(await imageOf(workspace), /linear-gradient\(.*0\.82.*\), url\("https:\/\/asset\.localhost\/theme\/selected.gif"\)/);
+  const radio = name => page.getByRole("radio", { name });
+  assert.equal(await radio(en.settings.themeBackgroundScopeWorkspace).getAttribute("aria-checked"), "true");
+  const slider = page.getByRole("slider", { name: new RegExp(en.settings.themeBackgroundOpacity) });
+  for (const [key, value] of [["Home", 0], ["End", 1]]) {
+    await slider.press(key);
+    assert.equal((await preferences(page)).backgroundOpacity, value);
+    assert.equal(Number(await token("--vrcforge-wallpaper-scrim")), 1 - value);
+  }
+  const appRadio = radio(en.settings.themeBackgroundScopeApp);
+  await appRadio.click();
+  assert.equal(await appRadio.getAttribute("aria-checked"), "true");
+  assert.equal((await preferences(page)).backgroundScope, "app");
+  await button(page, en.settings.backToApp).click();
+  await page.locator('[data-vrcforge-status="external-agent"]').waitFor();
+  await page.mouse.move(790, 350);
+  await root.locator("[data-layout-splitter] > div").evaluateAll(lines =>
+    Promise.all(lines.flatMap(line => line.getAnimations().map(animation => animation.finished))));
+  const composite = await imageOf(root);
+  assert.ok(composite.startsWith("linear-gradient("));
+  assert.equal(composite.split("url(").length, 2);
+  assert.ok(composite.endsWith('url("https://asset.localhost/theme/selected.gif")'));
+  const transparent = "rgba(0, 0, 0, 0)";
+  const panes = root.locator(":scope > div > :is(.bg-workspace, .bg-sidebar, [data-layout-splitter])");
+  assert.equal(await panes.count(), 5);
+  for (const pane of await panes.all()) {
+    const style = await pane.evaluate(el => {
+      const css = getComputedStyle(el);
+      return {
+        backdrop: [css.backgroundColor, css.backgroundImage, css.backgroundPosition, css.backgroundRepeat, css.backgroundSize],
+        borders: el.matches(".bg-sidebar") ? [css.borderLeftColor, css.borderRightColor] : null,
+        drag: el.matches("[data-layout-splitter]") ? [css.cursor, css.touchAction, getComputedStyle(el.firstElementChild).backgroundColor] : null,
+      };
+    });
+    assert.deepEqual(style.backdrop, [transparent, "none", "0% 0%", "repeat", "auto"]);
+    if (style.borders) assert.deepEqual(style.borders, [transparent, transparent]);
+    if (style.drag) assert.deepEqual(style.drag, ["col-resize", "none", transparent]);
+  }
+  await settings(page);
+  await button(page, en.settings.themeReset).click();
+  await page.locator("html[data-vrcforge-wallpaper]").waitFor({ state: "detached" });
+  assert.deepEqual(await preferences(page), { ...migrated, backgroundImagePath: "", recentColors: custom.recentColors });
+  assert.equal(await page.evaluate(() => window.wallpaper.cleared), 2);
+  await page.reload();
+  await page.waitForFunction(() => window.startupReplay.invoked > 0);
+  await page.evaluate(() => window.startupReplay.send({ status: "ready", ok: true }));
+  await settings(page);
+  assert.equal(await remove.count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.wallpaper.imports), []);
+  await page.close();
+
+  const denied = await start("failure");
+  assert.equal((await preferences(denied)).backgroundImageDataUrl, legacy, "failed migration must keep its source");
+  await denied.evaluate(() => { window.wallpaper.picked = "theme/denied.gif"; window.wallpaper.deny = true; });
+  await button(denied, en.settings.themeChooseBackground).click();
+  await denied.locator("[data-vrcforge-theme-customization]").getByRole("alert").filter({ hasText: "access denied" }).waitFor();
+  assert.equal(await denied.locator("html[data-vrcforge-wallpaper]").count(), 0);
+  await button(denied, en.settings.themeReset).click();
+  assert.equal((await preferences(denied)).backgroundImagePath, "");
+  assert.equal(await denied.evaluate(() => window.wallpaper.imports.length), 1);
+
+  await denied.close();
+
+  const pending = await start("pending");
+  await pending.waitForFunction(() => window.wallpaper.resume);
+  await button(pending, en.settings.themeReset).click();
+  await pending.waitForFunction(key => JSON.parse(localStorage.getItem(key)).backgroundImagePath === "", storage);
+  await pending.evaluate(() => {
+    window.wallpaper.resume();
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.deepEqual(await pending.evaluate(() => window.wallpaper.authorized), [], "a late import cannot undo a reset");
+  assert.equal((await preferences(pending)).backgroundImagePath, "");
+  assert.deepEqual(errors, []);
+} finally {
+  await fixture.close();
+}
