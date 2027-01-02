@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import ntpath
 from typing import Any, Callable
 
-from agent_tool_result_contract import TERMINAL_JOB_STATUSES
+from agent_tool_result_contract import TERMINAL_JOB_STATUSES, job_status_for_handoff
 from credential_redaction import redact_credential_text
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
@@ -58,6 +58,33 @@ def job_project(args):
 def job_status_identity(session, tool, args):
     route = (tool, args["buildTool"]) if args.get("buildTool") else tool
     return session, job_project(args), route, args.get("jobId", args.get("job_id"))
+
+
+def completed_wait_readback(reads, job_id, route, session):
+    """Bind a completed wait to its original job, including older receipts without a status envelope."""
+    if not reads or reads[-1].get("waitStatus", "completed") != "completed":
+        return None
+    target = job_status_identity(route.get("sessionId", session), route.get("tool"),
+                                 backend_values.ensure_dict(route.get("arguments")))
+    if target[-1] != job_id or (session and target[0] != session):
+        return None
+    for read in reads:
+        fields = backend_values.ensure_dict(read.get("handoffReceipt"))
+        receipt = backend_values.ensure_dict(fields.get("jobStatusReceipt"))
+        if (read.get("runtimeTool") != route.get("tool") or fields.get("interrupted")
+                or read.get("waitStatus") not in (None, "reading", "completed")
+                or backend_values.ensure_dict(read.get("outcome")).get("status") not in ("ok", "done", "truncated")):
+            return None
+        if receipt:
+            identity = job_status_identity(receipt.get("sessionId"), receipt.get("tool"),
+                                           backend_values.ensure_dict(receipt.get("arguments")))
+            if (receipt.get("status") != "completed" or identity[-1] != fields.get("jobId")
+                    or identity[1:3] != target[1:3] or (target[0] and identity[0] != target[0])):
+                return None
+        elif job_status_for_handoff(fields.get("resultStatus")) != "completed":
+            return None
+    first = reads[0]["handoffReceipt"]
+    return first if first.get("jobId") == job_id else None
 
 
 def _phase_observation(call_id, phase):

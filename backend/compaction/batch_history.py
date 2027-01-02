@@ -58,6 +58,27 @@ class HistoryRow:
         return history_key(self.call_id, self.step_id, self.step_ids)
 
     @property
+    def is_wait_read(self):
+        """An automatic read belongs to its writer, not to a second model request."""
+        if self.observation.get("kind") != "skill" or self.step_id or self.step_ids:
+            return False
+        if self.observation.get("waitForActionId"):
+            return True
+        # Old single-call receipts omitted the link. Only one writer can own the call.
+        return not self.batch and any(row.get("kind") == "write" for row, _, _ in
+                                      _selectors(self.receipt.get("observations")))
+
+    def wait_reads(self):
+        action = _id(self.observation.get("actionId"))
+        rows = list(_selectors(self.receipt.get("observations")))
+        writers = [row for row, _, _ in rows if row.get("kind") == "write"]
+        if not action or sum(writer.get("actionId") == action for writer in writers) != 1:
+            return []
+        implicit = not self.batch and len(writers) == 1
+        return [row for row, single, group in rows if not single and not group and row.get("kind") == "skill"
+                and row.get("waitForActionId", action if implicit else None) == action]
+
+    @property
     def tool(self):
         return self.tools[0] if not self.step_ids and self.tools else ""
 

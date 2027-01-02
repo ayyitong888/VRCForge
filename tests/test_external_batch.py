@@ -218,11 +218,11 @@ def test_direct_wait_reports_verified_job_separately_from_detail_coverage(group,
     with gateway.resources.resource_context("external:review"):
         receipt_row = gateway.external_tools.call_external_mcp_tool(START, args)
     result = public_tool_receipt(receipt_row, write=True, tool=START)
-    expected = "partial" if missing_page else "done"
-    assert result["status"] == result["outcome"]["status"] == expected
+    assert result["status"] == result["outcome"]["status"] == "done"
     assert result["jobStatus"] == "completed" and result["completionKnown"] is True
     assert result["committed"] is True and result["persistenceState"] == "not_applicable"
-    assert result["waitStatus"] == ("unavailable" if missing_page else "completed")
+    assert result["waitStatus"] == "completed"
+    assert result["observations"][0]["result"]["nextRequest"] == target(project, job, 1)
     assert not result.get("nextAction") and "poll" not in result["outcome"]["summary"].lower()
     assert result["result"]["status"] == "pending"
     assert result["observations"][0]["result"]["restoration"] == [{"restored": True}]

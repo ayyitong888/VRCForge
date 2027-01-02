@@ -44,17 +44,51 @@ def retained_observation(ledger, session_id, project_root, steps, receipt_id, ca
     page = observation_index(ordered, receipt_id, capture_id)
     since = page.get("startObservedAt") or page.get("receiptObservedAt")
     if since:
-        writes = {step["actionId"]: step["tool"] for step in ordered if step.get("actionId") and _changed(step)
+        transient_cleanups = _transient_observation_manager_cleanup_ids(ordered)
+        writes = {step["actionId"]: step["tool"] for step in ordered
+                  if step.get("actionId") and _changed(step, transient_cleanups)
                   and (step.get("observedAt") or step.get("harnessObservedAt") or "latest") > since}
         page["subsequentWriteCount"] = len(writes)
         page["recentWrites"] = [{"receiptId": action, "tool": tool} for action, tool in list(writes.items())[-6:]]
     return page
 
 
-def _changed(step):
+def _transient_observation_manager_cleanup_ids(steps):
+    """Match a scene-local creation, its use by a sampler and removal of the same instance."""
+    created, observed, cleanups = {}, set(), set()
+    for step in steps:
+        result = ensure_dict(step.get("result"))
+        scene = result.get("scenePath")
+        if step.get("tool") == START:
+            if manager := created.get((scene, result.get("managerPath"))):
+                observed.add(manager)
+            continue
+        object_id = result.get("globalObjectId")
+        if (step.get("kind") != "write" or not scene or not object_id
+                or result.get("persistenceState") != "in_memory" or not result.get("readbackVerified")):
+            continue
+        readback = ensure_dict(result.get("readback"))
+        if readback.get("deleted"):
+            key = scene, readback.get("gameObjectPath")
+            if created.get(key) == object_id:
+                del created[key]
+                if object_id in observed and result.get("childCount") == 0:
+                    # Repeated actions can share a canonical actionId across distinct scene instances.
+                    cleanups.add(id(step))
+                observed.discard(object_id)
+        elif (ensure_dict(result.get("before")).get("exists") is False
+              and result.get("parentGlobalObjectId") == "" and result.get("gameObjectPath")
+              and ensure_dict(readback.get("data")).get("exists") is True):
+            created[scene, result["gameObjectPath"]] = object_id
+    return cleanups
+
+
+def _changed(step, transient_cleanups=frozenset()):
     if step.get("kind") != "write" or step.get("tool") in CAPTURE_TOOLS or step.get("tool") == START:
         return False
     result = ensure_dict(step.get("result"))
+    if id(step) in transient_cleanups:
+        return False
     # Persisting the open scene records a disk write. The actual edits, if any,
     # retain their own timestamps and are still considered independently.
     if (result.get("operation") == "scene_save_save" and result.get("sceneVerified") is True
@@ -103,8 +137,10 @@ def frame_requests(ledger, question):
 def current(question, ledger, child_turn_sessions):
     chat_id = ensure_dict(question.get("runtimeTaskSeed")).get("parentChatId")
     history = _history(ledger, question["sessionId"], question["projectRoot"], chat_id, child_turn_sessions)
-    return not any(step["observedAt"] > question["createdAt"] and _changed(step)
-                   for step in history)
+    ordered = _ordered_steps((), question["sessionId"], "", history)
+    transient_cleanups = _transient_observation_manager_cleanup_ids(ordered)
+    return not any(step["observedAt"] > question["createdAt"] and _changed(step, transient_cleanups)
+                   for step in ordered)
 
 
 def _ordered_steps(steps, session_id, client_turn_id, history):
@@ -178,7 +214,8 @@ def _review_facts(ordered, shown, images, issue):
             facts[flag] = True
     if issue and any(image.get("resourceUri") in uris for image in issue.get("reviewedCaptures", ())):
         facts["predatesFeedback"] = True
-    last_write = max((i for i, step in enumerate(ordered) if _changed(step)), default=-1)
+    transient_cleanups = _transient_observation_manager_cleanup_ids(ordered)
+    last_write = max((i for i, step in enumerate(ordered) if _changed(step, transient_cleanups)), default=-1)
     for index, step in enumerate(ordered):
         result = ensure_dict(step.get("result"))
         if not uris or not any(p["preview"]["resourceUri"] in uris for p in public_capture_previews(result)):

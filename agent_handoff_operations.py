@@ -25,7 +25,7 @@ from backend.compaction.inspection_scope import inspection_scope
 from backend.agent.handoff_reads import archived_operation, corrective_readback, retire_corrected_readbacks
 from agent_handoff_folding import settled_operation_rows
 from agent_handoff_sources import retire_historical_next_actions
-from backend.unity.job_status import collect_job_readback, job_status_identity
+from backend.unity.job_status import collect_job_readback, completed_wait_readback, job_status_identity
 
 
 def _object(value):
@@ -298,7 +298,8 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
     if history is None:
         history = iter_history(messages)
     receipts = [(row, observation, _request_context(row))
-                for row, observation in settled_receipts(chain(historical, history)) if not row.not_executed]
+                for row, observation in settled_receipts(chain(historical, history))
+                if not row.not_executed and not row.is_wait_read]
     last_assistant = next((index for index in range(len(messages) - 1, -1, -1)
                            if messages[index].get("role") == "assistant"), len(messages))
     unconsumed = {m.get("tool_call_id") for m in messages[last_assistant + 1:] if m.get("role") == "tool"}
@@ -359,7 +360,7 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
         state = _state(observation, fields, call_id in unconsumed)
         if row.batch and not row.request_steps and state == "done":
             state = "unknown"
-        operations[kind, identity, row.key if row.batch or preserve_attempt else None] = {
+        operation = operations[kind, identity, row.key if row.batch or preserve_attempt else None] = {
                                       "id": identity, "kind": kind, "callId": call_id, "tool": tool,
                                       "state": state, **request,
                                       **({"jobStatusReceipt": job_status} if job_status else {}),
@@ -384,10 +385,21 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
                                           "jobId": job_id,
                                           "approvalId": fields.get("approvalId"),
                                       }.items() if isinstance(value, str) and value}}
+        if state == "readback_pending" and job_id and observation.get("kind") == "write":
+            route = job_status or _object(fields.get("nextAction"))
+            if proof := completed_wait_readback(row.wait_reads(), job_id, route, session_id):
+                operation.update(state="done", outcomeStatus="done", settlementCallId=call_id)
+                if status := proof.get("jobStatusReceipt") or job_status:
+                    operation["jobStatusReceipt"] = {**status, "status": "completed", "statusCallId": call_id}
+                if _is_result_ref(proof.get("resultRef")):
+                    operation["settlementResultRef"] = proof["resultRef"]
     for row in operations.values():
+        if row.get("settlementCallId"):
+            # A later expired lookup cannot undo the writer's own terminal read.
+            continue
         if (job_status := row.get("jobStatusReceipt")) and row.get("operationKind") == "write":
             key = job_status_identity(job_status.get("sessionId"), job_status.get("tool"), _object(job_status.get("arguments")))
-            if observed := job_readbacks.get(key):
+            if (observed := job_readbacks.get(key)) and observed.get("statusCallId") != row["callId"]:
                 row["jobStatusReceipt"] = {**job_status, **observed}
                 if (status := observed["status"]) != "unconfirmed":
                     row["state"] = "done" if status == "completed" else "failed"
@@ -397,6 +409,13 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
             continue
         selectors = _object(row.get("selectors"))
         project = selectors.get("projectPath") or selectors.get("project_path")
+        if session_id and row.get("operationKind") == "write" and (route := row.get("nextAction")):
+            key = job_status_identity(session_id, route.get("tool"), _object(route.get("arguments")))
+            observed = job_readbacks.get(key)
+            if (key[-1] == row.get("jobId") and observed and observed["status"] == "completed"
+                    and observed["statusCallId"] != row["callId"]):
+                row.update(state="done", outcomeStatus="done", settlementCallId=observed["statusCallId"])
+                continue
         for settlement, status_project, settlement_ref in readbacks.get(row.get("jobId"), ()):
             if project and status_project and ntpath.normcase(ntpath.normpath(project)) != ntpath.normcase(ntpath.normpath(status_project)):
                 continue

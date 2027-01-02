@@ -45,6 +45,22 @@ def measurement(value):
     })
 
 
+def transient_manager_cleanup(path="Manager", scene="Project/Scene.unity"):
+    cleanup = step("remove_preview_object", write=True, persistenceState="in_memory", scenePath=scene,
+                   gameObjectPath=path, globalObjectId="preview-instance", childCount=0,
+                   readback={"gameObjectPath": path, "deleted": True, "inMemory": True, "persisted": False})
+    cleanup["harnessArguments"] = {"gameObjectPath": path}
+    return cleanup
+
+
+def transient_manager_creation(path="Manager", scene="Project/Scene.unity", object_id="preview-instance"):
+    return step("create_preview_object", write=True, persistenceState="in_memory", scenePath=scene,
+                gameObjectPath=path, globalObjectId=object_id, parentGlobalObjectId="", before={"exists": False},
+                readbackVerified=True,
+                readback={"data": {"gameObjectPath": path, "globalObjectId": object_id, "exists": True},
+                          "inMemory": True, "persisted": False})
+
+
 JOB = "c" * 32
 IDS = [f"{JOB}:{i}" for i in (6, 7, 8)]
 
@@ -423,6 +439,56 @@ def test_a_past_scene_gallery_remains_readable_and_marks_writes_after_capture(tm
     question = _service(tmp_path, threading.RLock(), []).create({
         **args, "sessionId": "parent", "projectRoot": "Project"})["question"]
     assert question["requiresCaptureDisplay"]
+
+
+def test_observation_manager_cleanup_keeps_review_current_but_avatar_write_marks_it_stale():
+    steps = observation()
+    steps[0]["result"]["scenePath"] = "Project/Scene.unity"
+    steps.insert(0, transient_manager_creation())
+    steps.append(transient_manager_cleanup())
+    assert not prepare(steps)["_validatedVisualEvidence"]["reviewFacts"].get("changedSinceCapture")
+
+    timed_steps = deepcopy(steps)
+    for index, item in enumerate(timed_steps):
+        item["harnessObservedAt"] = f"2027-01-02T00:00:{index:02d}+00:00"
+    row = {"event": "runtime_turn_completed", "projectRoot": "Project", "clientTurnId": "live",
+           "createdAt": "2027-01-02T00:00:30+00:00", "steps": timed_steps}
+    ledger = SimpleNamespace(read_events=lambda **kwargs: [row] if kwargs["predicate"](row) else [])
+    question = {"sessionId": "parent", "projectRoot": "Project", "createdAt": "2027-01-02T00:00:02+00:00"}
+    assert visual_review.current(question, ledger, None)
+
+    steps.append(step("remove_avatar_object", write=True, path=f"{AVATAR}/Armature"))
+    assert prepare(steps)["_validatedVisualEvidence"]["reviewFacts"]["changedSinceCapture"]
+
+
+@pytest.mark.parametrize("conflict", ["missing_source", "identity_mismatch", "multiple_children", "different_target", "parented"])
+def test_ambiguous_manager_cleanup_still_marks_review_stale(conflict):
+    steps = observation()
+    steps[0]["result"]["scenePath"] = "Project/Scene.unity"
+    cleanup = transient_manager_cleanup()
+    source = transient_manager_creation(object_id="other-instance" if conflict == "identity_mismatch" else "preview-instance")
+    if conflict == "parented":
+        source["result"]["parentGlobalObjectId"] = "avatar-parent"
+    elif conflict == "multiple_children":
+        cleanup["result"]["childCount"] = 1
+    elif conflict == "different_target":
+        cleanup["result"]["readback"]["gameObjectPath"] = "Other manager"
+    if conflict != "missing_source":
+        steps.insert(0, source)
+    steps.append(cleanup)
+    assert prepare(steps)["_validatedVisualEvidence"]["reviewFacts"]["changedSinceCapture"]
+
+
+def test_multiple_observation_starts_can_share_one_preview_manager():
+    steps = observation()
+    steps[0]["result"]["scenePath"] = "Project/Scene.unity"
+    steps.insert(0, transient_manager_creation())
+    second = deepcopy(steps[1])
+    second["actionId"] = "second_observation_start"
+    second["result"]["jobId"] = "another-job"
+    steps.insert(2, second)
+    steps.append(transient_manager_cleanup())
+    assert not prepare(steps)["_validatedVisualEvidence"]["reviewFacts"].get("changedSinceCapture")
 
 
 @pytest.mark.parametrize("bad_first", [True, False])

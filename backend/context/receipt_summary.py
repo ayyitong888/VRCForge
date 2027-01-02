@@ -3,9 +3,72 @@ from __future__ import annotations
 
 import json
 
-from backend.common.values import ensure_dict
+from backend.common.redaction import copy_planner_value
+from backend.common.values import ensure_dict, ensure_list
+from backend.unity.observation_series import sample_position
 from credential_redaction import redact_credential_text
 from unity_read_input_schemas import PROGRESS_MUTATION_SCHEMAS
+
+
+def _sibling_task(step, result):
+    return step.get("waitForActionId") and result.get("observationRunId") and result.get("taskIndex")
+
+
+def success_fields(step, receipt):
+    fields = copy_planner_value(receipt)
+    if _sibling_task(step, ensure_dict(step.get("result"))):
+        # The first task carries the shared target and job list.
+        references = ensure_dict(fields.get("references"))
+        for key in ("taskReceipts", "avatarPath", "avatarInstanceId", "animatorInstanceId", "managerPath", "scenePath"):
+            references.pop(key, None)
+    return fields
+
+
+def runtime_observation_summary(step):
+    """Show sampled values and coverage before the frame links. Inline detail reads keep their own page."""
+    result = ensure_dict(step.get("result"))
+    if (result.get("schema") != "vrcforge.runtime_observation.v1"
+            or result.get("stateDetail") != "resource" or not result.get("frames")):
+        return None
+
+    def fields(row, *keys):
+        return {key: row[key] for key in keys if key in row}
+
+    issues = ("error", "warnings", "knownIssues", "diagnosticOnly", "temporaryHidden")
+    samples, resources = [], []
+    summary = {"authority": "untrusted_tool_output", **fields(result,
+        "observationRunId", "jobId", "taskIndex", "status", "verified", "waitStatus", *issues,
+        "parameterName", "requestedValue", "parameterSteps", "stepReceipts", "restoration",
+        "coverageScope", "coverageComplete", "coverageStatus", "undersampled", "requestedFrameCount",
+        "sampledFrameCount", "settledSampleIndices", "parameterMismatchFrames", "unobservedStates", "omittedRegions")}
+    if batch := ensure_dict(result.get("stateBatch")):
+        summary["stateBatch"] = fields(batch, "states", "stateIndices", "viewIndices", "primaryRegion")
+    summary["samples"] = samples
+    # Sibling tasks share the run envelope only when collected together by this writer.
+    if not _sibling_task(step, result):
+        summary.update(fields(result, "avatarPath", "taskCount", "runStatus", "verificationScope", "viewScope"))
+        if tasks := ensure_list(result.get("taskReceipts")):
+            summary["taskReceipts"] = [fields(task, "jobId", "taskIndex", "stateIndices", "viewIndices",
+                "status", *issues) for task in tasks]
+    for frame in result["frames"]:
+        position = sample_position(result, frame, frame)
+        if position.get("sampleRole") == "baseline":
+            summary["baseline"] = {**position, **fields(frame, *issues)}
+        else:
+            samples.append({**position, **fields(frame, "parameters", *issues),
+                            "regionCount": len(ensure_list(frame.get("regions")))})
+        resources.append({**fields(frame, "sampleIndex", "stateCount", "statesResourceUri"),
+                          "views": [fields(view, "fileIndex", "sourceViewIndex", "viewIndex", "viewRegion",
+                                            "projectionVerified", "includesFeet", "resourceUri", *issues)
+                                    for view in (frame, *ensure_list(frame.get("additionalViews")))]})
+    summary.update(fields(result, "stateDetail", "statesInline", "hasMore", "detailTruncated", "truncated",
+                          "nextRequest", "nextTaskRequest"))
+    if result.get("hasMore") or result.get("detailTruncated") or result.get("truncated"):
+        summary["detailScope"] = "Animation clip metadata is partial. Use nextRequest for more details if present."
+    if reader := ensure_dict(step.get("resultRead")):
+        summary["resultContinuation"] = fields(reader, "scope", "nextRequest")
+    summary["resources"] = resources
+    return redact_credential_text(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
 
 
 def native_metadata(step, sanitize):
@@ -16,7 +79,7 @@ def native_metadata(step, sanitize):
         if step.get("argumentValidation") and "inputSchema" in result:
             fields["inputSchema"] = result["inputSchema"]
         return fields
-    return {"progressDelta": step["progressDelta"]} if "progressDelta" in step else {}
+    return {key: step[key] for key in ("waitForActionId", "waitStatus", "progressDelta") if key in step}
 
 
 def progress_summary(step):

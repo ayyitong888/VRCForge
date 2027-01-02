@@ -1,4 +1,7 @@
 """Record independently authorized status reads in their originating turn."""
+from functools import partial
+
+from backend.agent.compaction import retain_handoff_job_receipt
 from backend.agent.todo_gate_hooks import retain_evidence_step
 from backend.common.values import ensure_dict, utc_now_iso
 from backend.diagnostics.dispatch_timing import tool_interval
@@ -39,6 +42,7 @@ def collect_write_results(handler, initial, action_id, *, resolve, wait, timeout
             record_timeout(tool, args)
         loop_state.append(row)
         step = {**row, "index": len(steps)}
+        retain_handoff_job_receipt(step, row, args, progress.session_id, None, partial(resolve, status_only=True))
         retain_evidence_step(step, args, utc_now_iso())
         steps.append(step)
         pages.retain_result(step, loop_state)

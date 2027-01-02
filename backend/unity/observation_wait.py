@@ -4,8 +4,8 @@ from time import monotonic
 from backend.common.values import ensure_dict
 
 
-def await_results(initial, read, wait, *, timeout, poll):
-    """Follow only the sampling run and detail cursors returned by its original reader."""
+def await_results(initial, read, wait, *, timeout, poll, follow_details=False):
+    """Wait for every sampling task. Clip metadata pages are opt-in."""
     start = ensure_dict(initial)
     if start.get("status") != "pending" or not start.get("nextAction"):
         return
@@ -67,7 +67,7 @@ def await_results(initial, read, wait, *, timeout, poll):
             complete &= result.get("coverageComplete") is not False and not result.get("undersampled")
             if not page and index + 1 < len(jobs):
                 pending.insert(0, (result.get("nextTaskRequest"), index + 1, 0))
-            if result.get("hasMore") or result.get("detailTruncated") or result.get("truncated"):
+            if follow_details and (result.get("hasMore") or result.get("detailTruncated") or result.get("truncated")):
                 pending.append((result.get("nextRequest"), index, page + 1))
             state = "reading"
         if state == "reading":

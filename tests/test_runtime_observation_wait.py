@@ -91,19 +91,26 @@ def test_native_wait_submits_once_releases_lock_and_returns_all_jobs_before_next
         applied = owner.apply_approved({"approval_id": pending["id"]})
         assert log == ["start"]
         result = gateway.continuations.resume_runtime_task_after_approval(pending, applied)
-    assert log == ["start", (jobs[0], 0), (jobs[0], 0), (jobs[1], 0), (jobs[0], 1)] + (["after"] if batched else []), str(result.get("steps"))[-900:]
+    assert log == ["start", (jobs[0], 0), (jobs[0], 0), (jobs[1], 0)] + (["after"] if batched else []), str(result.get("steps"))[-900:]
     assert len(model.requests) == 2
     wire, = [json.loads(m["content"]) for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "observe"]
     assert all(job in json.dumps(wire) for job in jobs)
     rows = [s for s in result["steps"] if s["tool"] == READ]
-    assert len({s["actionId"] for s in rows}) == 3
+    assert len({s["actionId"] for s in rows}) == 2
+    assert rows[0]["result"]["nextRequest"] == target(project, jobs[0], 1)
     assert rows[-1]["waitStatus"] == "completed"
     assert all(s.get("resultRead") for s in rows)
-    assert len(wire["observations"]) == 4 + int(batched)
+    assert len(wire["observations"]) == 3 + int(batched)
+    writer, *reads = wire["observations"][:3]
+    assert [row["waitStatus"] for row in reads] == ["reading", "completed"]
+    for job, row in zip(jobs, reads):
+        assert row["waitForActionId"] == writer["actionId"]
+        assert row["handoffReceipt"]["jobStatusReceipt"] == {
+            "sessionId": "native-session", "tool": READ, "status": "completed",
+            "arguments": {"projectPath": str(project), "jobId": job}}
     if batched:
         assert wire["batch"]["committedStepIds"] == ["observe"]
         assert wire["observations"][-1]["stepId"] == "after"
-        assert all(row.get("waitForActionId") for row in wire["observations"][1:4])
 
 
 @pytest.mark.parametrize("patch,expected", [
@@ -124,11 +131,41 @@ def test_unrelated_missing_partial_or_interrupted_receipt_never_finishes_wait(pa
     route = target("Project", "a"*32)
     calls = []
     payload = {"result": {**receipt("completed"), **patch}}
-    row, = await_results(receipt(nextAction=route), lambda r: calls.append(r) or payload, lambda _: True, timeout=10, poll=agent_tool_wait.await_tool_observation)
+    row, = await_results(receipt(nextAction=route), lambda r: calls.append(r) or payload, lambda _: True,
+                         timeout=10, poll=agent_tool_wait.await_tool_observation, follow_details=True)
     assert calls == [route]
     assert row[-1] == expected
     if expected == "unavailable":
         assert row[1]["result"]["jobId"] == "a"*32 and not row[1]["result"]["ok"]
+
+
+def test_default_projection_shows_each_switch_before_frame_details_and_preserves_resources():
+    from backend.context import assembly, observations
+
+    tasks = [{"jobId": name * 32, "taskIndex": i, "stateIndices": [2*i, 2*i+1]}
+             for i, name in enumerate("ab")]
+    for task in tasks:
+        frames = [{"sampleIndex": -1, "states": [{"clips": ["large"] * 10000}], "resourceUri": "baseline"}]
+        for index, state in enumerate(task["stateIndices"]):
+            frames.append({"sampleIndex": index, "stateIndex": state, "parameterValue": state + 1,
+                           "parameters": [{"parameterName": "Outfit", "expected": state + 1, "matches": True}],
+                           "statesResourceUri": f"states/{state}", "resourceUri": f"primary/{state}",
+                           "additionalViews": [{"viewIndex": 1, "resourceUri": f"second/{state}"}]})
+        cursor = target("Project", task["jobId"], 1)
+        result = receipt("completed", jobId=task["jobId"], taskIndex=task["taskIndex"], taskCount=2,
+                         observationRunId=tasks[0]["jobId"], taskReceipts=tasks, stateDetail="resource",
+                         stateBatch={"stateIndices": task["stateIndices"]}, coverageComplete=True,
+                         detailTruncated=True, nextRequest=cursor, frames=frames, warnings=["check fit"])
+        step = {"kind": "skill", "tool": READ, "status": "executed", "result": result,
+                "waitForActionId": "writer", "outcome": {"status": "truncated"}}
+        text = observations.llm_loop_step_observation(assembly.complete_model_information, None, step)
+        summary = json.loads(text)
+        assert ("taskReceipts" in summary) == (task["taskIndex"] == 0)
+        assert [f["parameterValue"] for f in summary["samples"]] == [i + 1 for i in task["stateIndices"]]
+        assert summary["nextRequest"] == cursor and summary["detailTruncated"] and summary["coverageComplete"]
+        assert summary["warnings"] == ["check fit"] and "large" not in text and "baseline" in text
+        for i in task["stateIndices"]:
+            assert all(f"{name}/{i}" in text for name in ("primary", "second", "states"))
 
 
 @pytest.mark.parametrize("stop", ["cancelled", "pending", "needs_user_action"])
@@ -185,8 +222,8 @@ def test_external_request_does_not_silently_ignore_native_wait():
         prepare_runtime_observation_request({"waitForResult": True}, None)
 
 
-@pytest.mark.parametrize("missing_page", [False, True])
-def test_planned_cleanup_uses_original_entry_and_waits_for_complete_evidence(tmp_path, monkeypatch, missing_page):
+@pytest.mark.parametrize("missing_samples", [False, True])
+def test_planned_cleanup_waits_for_samples_but_not_clip_pages(tmp_path, monkeypatch, missing_samples):
     from editor_state_completion import verified_editor_receipt
 
     project = _project(tmp_path)
@@ -219,7 +256,7 @@ def test_planned_cleanup_uses_original_entry_and_waits_for_complete_evidence(tmp
 
     def read(_):
         log.append("read")
-        return receipt("completed", hasMore=missing_page, truncated=missing_page)
+        return receipt("completed", hasMore=True, detailTruncated=True, coverageComplete=not missing_samples)
 
     for tool, handler in ((entry, enter), (START, start), (exit_play, leave)):
         registered = composition.AGENT_GATEWAY._write_handlers[tool]
@@ -234,9 +271,9 @@ def test_planned_cleanup_uses_original_entry_and_waits_for_complete_evidence(tmp
     ))
     run(gateway, project, message="Enter, observe and clean up only this Play session.", maxAgenticTurns=2)
     wire = batch_result(model)
-    assert log == ["enter", "start", "read"] + ([] if missing_page else [(False, "this-entry")]), str(wire)[-1100:]
+    assert log == ["enter", "start", "read"] + ([] if missing_samples else [(False, "this-entry")]), str(wire)[-1100:]
     assert len(model.requests) == 2
-    if missing_page:
+    if missing_samples:
         assert wire["batch"]["stopped"] == "incomplete" and wire["batch"]["notExecuted"] == ["exit"]
         assert wire["batch"]["committedStepIds"] == ["entry"]
         assert wire["batch"]["incompleteStepIds"] == ["sample"]
@@ -369,7 +406,8 @@ def test_incomplete_task_keeps_other_returned_cursors_without_claiming_complete(
             result.update(hasMore=True, nextRequest=other_detail)
         return {"result": result}
 
-    results = list(await_results(start, read, lambda _: True, timeout=10, poll=agent_tool_wait.await_tool_observation))
+    results = list(await_results(start, read, lambda _: True, timeout=10, poll=agent_tool_wait.await_tool_observation,
+                                 follow_details=True))
     expected = [first]
     if gap != "missing_next_task":
         expected.append(sibling)

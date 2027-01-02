@@ -18,7 +18,7 @@ from backend.tools.modes import model_operations
 from backend.context.directory import native_definition
 from backend.context.receipt_projection import compact_native_receipt
 from backend.context.page_progress import source_completeness
-from backend.context.receipt_summary import native_metadata, progress_summary
+from backend.context.receipt_summary import native_metadata, progress_summary, runtime_observation_summary, success_fields
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from external_tool_result_contract import OPERATION_PROGRESS_FIELDS
 from tool_usage_contract import tool_usage_description
@@ -881,7 +881,7 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
         observation["sourceCompleteness"] = coverage
     if receipt := tool_diagnostic_receipt(result):
         observation["toolReceipt"] = receipt
-    observation.update(redaction.copy_planner_value(native_success_receipt(step)))
+    observation.update(success_fields(step, native_success_receipt(step)))
     if task := ensure_dict(step.get("taskCompletion")):
         observation["taskCompletion"] = {key: task[key] for key in ("taskId", "status") if key in task}
     # The activation reader retains the installed main file itself in /text.
@@ -1014,6 +1014,8 @@ def llm_loop_step_observation(render_information, inputs, step: dict[str, object
     if inputs is not None:
         step = planner_result_read_step(inputs, step)
     if native_contract and (summary := progress_summary(step)):
+        return summary
+    if summary := runtime_observation_summary(step):
         return summary
     from agent_tool_result_reader import (
         ndmf_merged_parameter_budget_summary,
