@@ -77,7 +77,7 @@ def resolve(gateway, loop, **params):
     })
     for notice in gateway.approval_transactions.consume_settled_recovery_notices(session_id="chat"):
         loop.reconcile_write_notice(notice)
-    return reply["recovery"]
+    return reply
 
 
 def preview(**clip):
@@ -89,7 +89,9 @@ def preview(**clip):
 def test_evidence_closes_original_execution_and_stops_inheritance(incident, live):
     gateway, owner, loop = incident
     observe(gateway, owner, preview(), live=live)
-    record = resolve(gateway, loop, disposition="confirmed_applied", evidenceActionIds=["observation"])
+    reply = resolve(gateway, loop, disposition="confirmed_applied", evidenceActionIds=["observation"])
+    assert reply["evidenceVerified"] is True
+    record = reply["recovery"]
     assert record["status"] == "verified_by_evidence" and record["autoReconcileStatus"] == "done"
     assert record["evidenceActionIds"] == ["observation"]
     assert record["readback"]["evidenceReadback"]["observation"]["clipFiles"][0]["previewCurves"] == [CURVE]
@@ -114,9 +116,84 @@ def test_unverified_observations_cannot_settle(incident, fault):
     observe(gateway, {**owner, **scope.get(fault, {})}, result, **event)
     ids = ["observation", "invented"] if fault == "forged" else ["observation"]
     params = {} if fault == "dismiss" else {"disposition": "confirmed_applied", "evidenceActionIds": ids}
-    record = resolve(gateway, loop, **params)
-    assert record["status"] == "dismissed"
+    reply = resolve(gateway, loop, **params)
+    assert reply["recovery"]["status"] == "dismissed"
+    if fault == "dismiss":
+        assert "evidenceVerified" not in reply
+    else:
+        assert reply["evidenceVerified"] is False
     assert loop.pending_receipts()[0]["status"] == "unknown"
+
+
+def test_incomplete_evidence_request_explains_dismissal_even_on_retry(incident):
+    gateway, _, loop = incident
+    for params in ({"evidenceActionIds": []}, {"disposition": "confirmed_not_applied"}):
+        reply = resolve(gateway, loop, **params)
+        assert reply["ok"] and reply["evidenceVerified"] is False
+        assert reply["recovery"]["status"] == "dismissed" and "unsettled" in reply["summary"]
+    assert loop.pending_receipts()[0]["status"] == "unknown"
+
+
+def set_curve_receipt(gateway, readback, original_preview):
+    service = gateway.checkpoint_recovery
+    operation = service._select_apply_recovery({"recoveryId": "incident"})["transactionOperation"]
+    member = operation["scope"]["diff"][0]
+    member["preview"] = original_preview
+    member["writes"] = [clip["clipPath"] for clip in original_preview["clipFiles"]]
+    operation["current"]["readback"] = readback
+    service._append_apply_recovery_entry({"id": "incident", "transactionOperation": operation})
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_batch_readback_matches_each_clip_and_binding(incident, multi):
+    gateway, owner, loop = incident
+    second = {**BINDING, "propertyName": "other"}
+    other = {"keys": [{"time": 0.0, "value": 25.0}]}
+    rows = [{**BINDING, "curve": CURVE}, {**second, "curve": other}]
+    saved = {**CLIP, "fileDigest": READ["fileDigest"], "curves": rows}
+    before = {"clipFiles": [CLIP], "plan": rows}
+    ids = ["observation"]
+    if multi:
+        extra = {"clipPath": "Assets/Extra.anim", "assetGuid": "c" * 32}
+        before = {"clipFiles": [CLIP, extra]}
+        saved = {"clips": [{**extra, "fileDigest": "d" * 64, "curves": rows[1:]}, saved]}
+        observe(gateway, {**owner, "turnId": "other"}, {
+            "clipFiles": [{**extra, "previewCurves": [other]}], "plan": [second],
+        }, actionId="extra")
+        ids.append("extra")
+    set_curve_receipt(gateway, {"persisted": True, **saved}, before)
+    observe(gateway, owner, {**preview(previewCurves=[CURVE, other]), "plan": [BINDING, second]})
+    reply = resolve(gateway, loop, disposition="confirmed_applied", evidenceActionIds=ids)
+    assert reply["recovery"]["status"] == "verified_by_evidence"
+    assert loop.completed_action_ids() == ["original"]
+
+
+@pytest.mark.parametrize("clip,changes,observed", [
+    ({"assetGuid": "d" * 32}, {}, CURVE),
+    ({"fileDigest": ""}, {}, CURVE),
+    ({}, {"propertyName": "unrelated"}, CURVE),
+    ({}, {"curve": {"keys": [{"time": 0.0, "value": 0.0}]}}, CURVE),
+    ({}, {"curve": {"keys": [{"time": 0.0}]}}, {"keys": [{"time": 0.0}]}),
+])
+def test_batch_requires_concrete_matching_persisted_curves(incident, clip, changes, observed):
+    gateway, owner, loop = incident
+    row = {**BINDING, "curve": CURVE, **changes}
+    saved = {**CLIP, "fileDigest": READ["fileDigest"], "curves": [row], **clip}
+    set_curve_receipt(gateway, {"persisted": True, "clips": [saved]}, {"clipFiles": [CLIP]})
+    observe(gateway, owner, preview(previewCurves=[observed]))
+    reply = resolve(gateway, loop, disposition="confirmed_applied", evidenceActionIds=["observation"])
+    assert reply["evidenceVerified"] is False
+    assert loop.pending_receipts()[0]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("observed,verified", [([], True), ([None], True), ([CURVE], False)])
+def test_delete_requires_observed_absence(incident, observed, verified):
+    gateway, owner, loop = incident
+    set_curve_receipt(gateway, {**READ, "keyCount": 0, "curve": None},
+                      {"clipFiles": [CLIP], "plan": {**BINDING, "action": "delete_curve"}})
+    observe(gateway, owner, preview(previewCurves=observed))
+    reply = resolve(gateway, loop, disposition="confirmed_applied", evidenceActionIds=["observation"])
+    assert (reply["recovery"]["status"] == "verified_by_evidence") is verified
 
 
 @pytest.mark.parametrize("result", [
@@ -126,8 +203,8 @@ def test_unverified_observations_cannot_settle(incident, fault):
 def test_locating_the_file_does_not_confirm_the_curve(incident, result):
     gateway, owner, loop = incident
     observe(gateway, owner, result, tool="inspect")
-    record = resolve(gateway, loop, disposition="confirmed_applied", evidenceActionIds=["observation"])
-    assert record["status"] == "dismissed"
+    reply = resolve(gateway, loop, disposition="confirmed_applied", evidenceActionIds=["observation"])
+    assert reply["recovery"]["status"] == "dismissed"
     assert loop.pending_receipts()[0]["status"] == "unknown"
 
 
@@ -135,14 +212,14 @@ def test_all_targets_must_be_observed_and_not_applied_is_a_failure(incident):
     gateway, owner, loop = incident
     service = gateway.checkpoint_recovery
     service._append_apply_recovery_entry({"id": "incident", "targetTool": "update", "transactionOperation": {},
-                                          "affectedTargets": ["Assets/A", "Assets/B"]})
+                                          "affectedTargets": [r"Assets\A", "Assets/B"]})
     loop.record_action(kind="write", tool="update", arguments={}, raw_result={}, action_id="second",
                        outcome={"status": "unknown", "executionId": "exec"})
     for name in ("A", "B"):
         observe(gateway, {**owner, "turnId": name}, {"readback": {"assetPath": "Assets/" + name, "applied": False}},
                 actionId=name, tool="inspect", status="done")
     params = {"disposition": "confirmed_not_applied"}
-    assert resolve(gateway, loop, **params, evidenceActionIds=["A"])["status"] == "dismissed"
-    record = resolve(gateway, loop, **params, evidenceActionIds=["A", "B"])
+    assert resolve(gateway, loop, **params, evidenceActionIds=["A"])["recovery"]["status"] == "dismissed"
+    record = resolve(gateway, loop, **params, evidenceActionIds=["A", "B"])["recovery"]
     assert record["autoReconcileStatus"] == "not_executed"
     assert {a["actionId"]: a["status"] for a in loop.snapshot()["actions"]} == {"original": "unknown", "second": "failed"}

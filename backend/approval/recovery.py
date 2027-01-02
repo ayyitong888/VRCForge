@@ -1154,10 +1154,17 @@ class AgentCheckpointRecoveryService:
         if params.get("preview") is True:
             return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "preview": True, "recovery": recovery}
         active = self._recovery_is_unsettled(recovery)
-        proof = (recovery_evidence.verified_readback(recovery, params, self._ports.read_observations)
-                 if active or recovery.get("status") == "dismissed" else {})
+        proof, feedback = {}, {}
+        if (active or recovery.get("status") == "dismissed") and (
+            "evidenceActionIds" in params or params.get("disposition") in ("confirmed_applied", "confirmed_not_applied")
+        ):
+            proof = recovery_evidence.verified_readback(recovery, params, self._ports.read_observations)
+            feedback["evidenceVerified"] = bool(proof)
+            if not proof:
+                feedback["summary"] = ("The evidence did not independently verify every affected target. "
+                                       "Only the recovery was dismissed. The original write remains unsettled.")
         if not active and not proof:
-            return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "status": "done", "changed": False,
+            return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "status": "done", "changed": False, **feedback,
                     "recovery": recovery, "readback": {"id": recovery["id"], "status": recovery["status"]}}
         status, resolution = "dismissed", "confirmed_with_supplied_note"
         details = {}
@@ -1177,7 +1184,7 @@ class AgentCheckpointRecoveryService:
         observed = self._select_apply_recovery({"recoveryId": recovery["id"]}, include_resolved=True)
         verified = bool(observed and observed.get("status") == status and observed.get("resolution") == resolution)
         return {"ok": verified, "schema": APPLY_RECOVERY_SCHEMA, "status": "done" if verified else "partial",
-                "committed": True, "persistedReadback": verified, "recovery": resolved,
+                "committed": True, "persistedReadback": verified, "recovery": resolved, **feedback,
                 "readback": {"id": recovery["id"], "status": (observed or {}).get("status")},
                 **({} if verified else {"error": "The recovery resolution could not be verified.",
                                         "nextAction": "Read the interrupted recovery record."})}

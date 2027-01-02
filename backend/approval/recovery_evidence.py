@@ -5,6 +5,10 @@ from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from backend.unity.transaction_contract import NAME as TRANSACTION
 
 
+def _path(value):
+    return value.replace("\\", "/") if isinstance(value, str) else ""
+
+
 def _targets(recovery):
     targets = set(recovery.get("affectedTargets") or ()) | set(recovery.get("unverifiedTargets") or ())
     if recovery.get("targetTool") == TRANSACTION:
@@ -16,7 +20,50 @@ def _targets(recovery):
             targets.update(member.get("writes") or ())
             targets.update(member.get("directories") or ())
             targets.update(member.get("targets") or ())
-    return targets
+    return {_path(target) for target in targets}
+
+
+def _bindings(plan):
+    keys = ("bindingPath", "componentType", "propertyName")
+    rows = ensure_list(plan)
+    if any(not isinstance(row, dict) or not all(key in row for key in keys) for row in rows):
+        return []
+    return [{key: row[key] for key in keys} for row in rows]
+
+
+def _find_clip(rows, path, guid):
+    return next((row for row in rows or () if isinstance(row, dict)
+                 and _path(row.get("clipPath")) == path and row.get("assetGuid") == guid), {})
+
+
+def _saved_curves(saved, plan, bindings):
+    """Return the exact saved values in binding order, [] for a deletion, or None if unknown."""
+    if not saved.get("fileDigest"):
+        return None
+    if "curves" in saved:
+        curves = saved["curves"]
+        if not isinstance(curves, list) or len(curves) != len(bindings):
+            return None
+        # Multi-clip previews omit plan. The persisted entries carry their own bindings.
+        if any(isinstance(row, dict) and "curve" in row for row in curves):
+            if _bindings(curves) != bindings:
+                return None
+            curves = [row.get("curve") for row in curves]
+        elif not plan:
+            return None
+    elif plan and len(bindings) == 1:
+        if ensure_dict(plan).get("action") == "delete_curve":
+            return [] if saved.get("keyCount") == 0 and saved.get("curve") is None else None
+        curves = [saved.get("curve")]
+    else:
+        return None
+    for curve in curves:
+        keys = ensure_dict(curve).get("keys")
+        if not isinstance(keys, list) or not keys or any(
+            type(ensure_dict(key).get("value")) not in (int, float) for key in keys
+        ):
+            return None
+    return curves
 
 
 def _curve_observation(operation, result, applied):
@@ -26,31 +73,31 @@ def _curve_observation(operation, result, applied):
     members = ensure_dict(operation.get("scope")).get("diff") or ()
     member = next((row for row in members if row.get("id") == current.get("id")), {})
     preview = ensure_dict(member.get("preview"))
-    binding = ensure_dict(preview.get("plan"))
-    plan = result.get("plan")
-    if isinstance(plan, list) and len(plan) == 1:
-        plan = plan[0]
-    keys = ("bindingPath", "componentType", "propertyName")
-    if not isinstance(plan, dict) or any(key not in binding or binding[key] != plan.get(key) for key in keys):
+    plan = preview.get("plan")
+    bindings = _bindings(result.get("plan"))
+    if not bindings or (plan is not None and _bindings(plan) != bindings):
+        return None
+    if applied and (current.get("persistedReadback") is not True or persisted.get("persisted") is not True):
         return None
     for before in preview.get("clipFiles") or ():
-        path, guid = before.get("clipPath"), before.get("assetGuid")
+        path, guid = _path(before.get("clipPath")), before.get("assetGuid")
         if not path or not guid:
             continue
+        clip = _find_clip(ensure_list(result.get("clipFiles")), path, guid)
+        if "previewCurves" not in clip:
+            continue
+        observed = clip["previewCurves"]
         if applied:
-            if (current.get("persistedReadback") is not True or persisted.get("persisted") is not True
-                    or persisted.get("clipPath") != path or persisted.get("assetGuid") != guid
-                    or not persisted.get("fileDigest") or "curve" not in persisted
-                    or not (isinstance(persisted["curve"], dict)
-                            or binding.get("action") == "delete_curve" and persisted.get("keyCount") == 0)):
-                continue
-            expected = [persisted["curve"]]
+            saved = _find_clip(persisted.get("clips", [persisted]), path, guid)
+            expected = _saved_curves(saved, plan, bindings)
+            if expected == [] and observed in (None, [None]):
+                observed = []
         else:
             expected = before.get("previewCurves")
-        for clip in ensure_list(result.get("clipFiles")):
-            if (isinstance(clip, dict) and clip.get("clipPath") == path and clip.get("assetGuid") == guid
-                    and expected and clip.get("previewCurves") == expected):
-                return path, {"clipFiles": [clip], "binding": {key: binding[key] for key in keys}}
+            if not plan or not expected:
+                continue
+        if expected is not None and observed == expected:
+            return path, {"clipFiles": [clip], "binding": bindings[0] if len(bindings) == 1 else bindings}
     return None
 
 
@@ -63,9 +110,8 @@ def _observed_targets(read, applied):
         if row.get("applied", row.get("mutationApplied")) is not applied:
             return set()
         for key in (*_ASSET_PATH_KEYS, *_OBJECT_TARGET_KEYS, "jobId"):
-            path = row.get(key)
-            if isinstance(path, str):
-                paths.add(path.replace("\\", "/"))
+            if path := _path(row.get(key)):
+                paths.add(path)
     return paths
 
 
@@ -98,9 +144,9 @@ def verified_readback(recovery, params, read_observations):
             evidence[key] = match[1]
         elif "matches" in result:
             # A disk search corroborates a target, but a text hit cannot prove a write by itself.
-            prefix = project.replace("\\", "/").rstrip("/") + "/"
+            prefix = _path(project).rstrip("/") + "/"
             matches = [row for row in ensure_list(result["matches"]) if isinstance(row, dict)
-                       and str(row.get("path") or "").replace("\\", "/").removeprefix(prefix) in targets]
+                       and _path(row.get("path")).removeprefix(prefix) in targets]
             if not matches:
                 return {}
             evidence[key] = {"matches": matches}
