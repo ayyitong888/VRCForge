@@ -2241,12 +2241,15 @@ mod tests {
     #[test]
     fn trusted_web_search_is_bounded_and_only_forwarded_on_delta_and_terminal() {
         let source = serde_json::json!({"title":"Example", "url":"https://example.com/a"});
+        let mut auth_url = tauri::Url::parse("https://example.com/").unwrap();
+        auth_url.set_username("user").unwrap();
+        auth_url.set_password(Some("pass")).unwrap();
         let event = serde_json::json!({
             "id":"search-result", "sequence":1, "timestamp":"2026-12-30T00:00:00Z", "kind":"tool_result",
             "payload":{"tool":"renamed_provider_search", "webSearchTrusted":"provider_receipt_v1",
                 "webSearch":{"provider":"OpenAI", "count":2, "sources":[source,
                     {"title":"bad", "url":"javascript:alert(1)"},
-                    {"title":"auth", "url":"https://user:pass@example.com/"},
+                    {"title":"auth", "url":auth_url.as_str()},
                     {"title":"invalid port", "url":"https://example.com:xyz/"},
                     {"title":"oversized", "url":format!("https://example.com/{}", "a".repeat(2048))}]}}
         });
