@@ -45,6 +45,16 @@ def without_dialogue(events):
     return [event for event in events if event.get("kind") not in {"assistant", "reasoning"}]
 
 
+def unbound_live_receipt(event_id, inputs, timeline):
+    """An in-flight request owns its input. A settled batch owns only timeline events."""
+    if event_id and event_id in inputs:
+        return {"liveStep": {"arguments": inputs[event_id], "status": "started"}}
+    if event_id and any(event.get("id") == event_id and event.get("kind") == "tool_result"
+                        and ensure_dict(event.get("payload")).get("tool") == "call_batch" for event in timeline):
+        return {"timeline": timeline}
+    raise LookupError("Runtime tool invocation was not found.")
+
+
 def clean_chat(chat: dict[str, Any], stopped: dict[str, str]) -> dict[str, Any]:
     """Remove dialogue by owner identity, never by message content or position."""
     items = chat["items"]

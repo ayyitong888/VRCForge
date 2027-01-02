@@ -306,6 +306,58 @@ def test_unbound_failed_detail_reads_the_public_timeline_summary():
     assert event["payload"]["summary"] == raw
 
 
+def test_batch_detail_reuses_child_receipts_live_completed_and_archived(tmp_path, monkeypatch):
+    from backend.application.runtime_timeline import read_tool_detail
+    from backend.sessions import transcripts
+
+    ledger, _ = make_ledger(tmp_path)
+    owner = {"sessionId": "session", "clientTurnId": "client", "turnId": "turn"}
+    batch_id = "opaque/read/7"
+    events, steps = [], []
+
+    def emit(key, kind, **payload):
+        event = {"id": key, "kind": kind, "sequence": len(events), "payload": payload}
+        events.append(event)
+        link = {"callEventId": payload["callEventId"], "index": len(steps)} if "callEventId" in payload else None
+        ledger.append_timeline_event(session_id="session", client_turn_id="client", turn_id="turn",
+                                     event=event, chat_tool_step=link)
+        if link:
+            steps.append({**link, "resultEventId": key, "tool": payload["tool"], "result": {"value": key}})
+
+    for i, (identity, reply, status) in enumerate([
+        (batch_id + "/read/1", 1, "ok"), (batch_id + "/read/1", 2, "ok"),
+        (batch_id + "0/read/2", 2, "ok"), (batch_id + "/read/2", 2, "truncated"),
+    ]):
+        trace = dict(tool="reader", toolCallId=identity, modelReplyOrdinal=reply, actionId="same")
+        emit(f"call-{i}", "tool_call", status="started", arguments={"path": "private-input"}, **trace)
+        emit(f"result-{i}", "tool_result", status=status, callEventId=f"call-{i}", **trace)
+    emit("batch", "tool_result", tool="call_batch", toolCallId=batch_id, modelReplyOrdinal=2,
+         dispatchStarted=False, status="ok")
+
+    def detail(ref):
+        return read_tool_detail(ref, runtime_ledger=lambda: ledger,
+                                live_tool_step=lambda: lambda *args: steps[args[-1]])["step"]
+
+    def check(source):
+        group = detail({**source, "eventId": "batch"})
+        children = group["batchEvents"]
+        assert [e["id"] for e in children] == ["call-1", "result-1", "call-3", "result-3"]
+        assert [e["payload"]["status"] for e in children[1::2]] == ["ok", "truncated"]
+        assert "private-input" not in json.dumps(group) and batch_id not in json.dumps(group)
+        for child in children[1::2]:
+            ref = child["payload"]["detailRef"]
+            assert all(ref[key] == value for key, value in source.items())
+            assert detail(ref)["result"] == {"value": child["id"]}
+
+    check(owner)
+    ledger.append({**owner, "event": "runtime_turn_completed", "steps": steps})
+    check(owner)
+    monkeypatch.setattr(transcripts, "_archived_display_item", lambda *_: {
+        "type": "agent", "response": {"timeline": events, "steps": steps},
+    })
+    check({"chatId": "chat", "itemId": "item", "projectPath": "project"})
+
+
 def test_tool_details_follow_explicit_call_identity_even_out_of_order():
     from backend.sessions.display_projection import paired_tool_calls
     events = [

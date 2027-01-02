@@ -2,7 +2,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { useTranslation } from "react-i18next";
 import { fetchChatToolDetail, type AgentShellResult, type ChatToolDetailRef } from "../../lib/api";
 import { Button } from "../ui/button";
-import { chatRunErrorKey, isToolDirectoryInvocation, runtimeToolDisplayNameKey, toolOperationDisplayKey, type TimelineInvocation } from "../../lib/chat-timeline-presentation";
+import { chatRunErrorKey, isToolDirectoryInvocation, materializeInvocations, runtimeToolDisplayNameKey, toolOperationDisplayKey, type TimelineInvocation } from "../../lib/chat-timeline-presentation";
+import { normalizeAgentRuntimeTimelineEvent } from "../../lib/chat-streaming";
 import { ChatCaptureThumbnail } from "../../features/chat/media/chat-resource-image";
 import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
 import { AlertTriangle, Check, CircleStop, ExternalLink } from "lucide-react";
@@ -54,16 +55,26 @@ export function ToolInvocationOutput({ invocation, detail, input, failureBody, o
   </>;
 }
 
-export function LoadedInvocationOutput({ invocation, locator, onOpenChatById }: {
+export function LoadedInvocationOutput({ invocation, locator, onOpenChatById, renderBatchItem }: {
   invocation: TimelineInvocation;
   locator: ChatToolDetailRef;
   onOpenChatById?: (chatId: string) => void;
+  renderBatchItem?: (child: TimelineInvocation) => ReactNode;
 }) {
   return <ChatToolDetail key={JSON.stringify(locator)} locator={locator} status={invocation.status}
     summary={invocation.summary ? <ToolInvocationOutput invocation={invocation} detail={undefined} /> : null}>
-    {step => <ToolInvocationOutput invocation={invocation} detail={step.result ?? step}
-      failureBody={failureReceipt(step, invocation.summary)}
-      input={step.arguments ?? step.input ?? step.params ?? step.paramsSummary} onOpenChatById={onOpenChatById} />}
+    {step => {
+      if (renderBatchItem && Array.isArray(step.batchEvents)) {
+        const events = step.batchEvents.flatMap(event => normalizeAgentRuntimeTimelineEvent(event, true) ?? []);
+        return <>
+          {invocation.summary && <p className="whitespace-pre-wrap break-words text-chat-detail">{invocation.summary}</p>}
+          {materializeInvocations(events).map(renderBatchItem)}
+        </>;
+      }
+      return <ToolInvocationOutput invocation={invocation} detail={step.result ?? step}
+        failureBody={failureReceipt(step, invocation.summary)}
+        input={step.arguments ?? step.input ?? step.params ?? step.paramsSummary} onOpenChatById={onOpenChatById} />;
+    }}
   </ChatToolDetail>;
 }
 

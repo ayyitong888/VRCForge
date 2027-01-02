@@ -762,7 +762,7 @@ function invocationIdentity(event: ChatTimelineEvent): string {
   return `${batchKind(event)}:${event.id}`;
 }
 
-function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation[] {
+export function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation[] {
   const invocations: Array<{ first: ChatTimelineEvent; last: ChatTimelineEvent }> = [];
   const openToolCalls = new Map<string, number[]>();
   const byCall = new Map<string, number>();

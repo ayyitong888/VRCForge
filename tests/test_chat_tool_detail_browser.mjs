@@ -37,9 +37,13 @@ function Fixture() {
 function Ordinary() {
   const [history, open] = useState(false);
   const [shown, show] = useState(true);
+  const [batch, showBatch] = useState(false);
+  const parent = {...events[0], id:"batch", payload:{tool:"call_batch",status:"ok",
+    detailRef:{sessionId:"s",clientTurnId:"client",turnId:"turn",eventId:"batch"}}};
   return <ChatToolEndpoint.Provider value="http://fixture.local"><button id="switch" onClick={()=>show(v=>!v)}>switch</button>
     <button id="history" onClick={()=>{open(true);show(true)}}>history</button>
-    {shown && buildDurableTimelineRows(history ? receipts : events, 1, [], {live: true})}</ChatToolEndpoint.Provider>;
+    <button id="batch" onClick={()=>showBatch(true)}>batch</button>
+    {shown && buildDurableTimelineRows(batch ? [parent] : history ? receipts : events, 1, [], {live: true})}</ChatToolEndpoint.Provider>;
 }
 createRoot(document.getElementById("root")).render(<Fixture/>);
 ` }, bundle: true, write: false, platform:"browser", format:"iife" });
@@ -136,6 +140,30 @@ try {
   assert.match(await output.innerText(), /HTTP 503 Service unavailable\. Retry after 20 seconds\./);
   assert.match(await page.locator("body").innerText(), /specific-input/);
   assert.deepEqual(await page.evaluate(() => window.reads.slice(4)), ["receipt-0","receipt-1","receipt-2","receipt-2"]);
+  await page.evaluate(() => {
+    window.reads = [];
+    window.fetch = async (_, options) => {
+      const {eventId} = JSON.parse(options.body);
+      window.reads.push(eventId);
+      const batchEvents = ["ok","truncated","failed"].map((status,i) => ({
+        id:"part-"+i, sequence:i, kind:"tool_result", timestamp:new Date(i*1000).toISOString(),
+        payload:{tool:"reader", status, detailRef:{chatId:"chat",itemId:"row",eventId:"part-"+i}}
+      }));
+      const step = eventId === "batch" ? {tool:"call_batch",status:"ok",batchEvents} : {result:"detail-"+eventId};
+      return new Response(JSON.stringify({ok:true,step}));
+    };
+  });
+  await page.locator("#batch").click();
+  await page.locator("[data-agent-tool-call-group] button").first().click();
+  await tool("call_batch").click();
+  const parts = page.locator("[data-agent-run-detail] button.group\\/run");
+  await parts.nth(2).waitFor();
+  assert.match(await parts.nth(1).innerText(), /Result truncated/);
+  assert.match(await parts.nth(2).innerText(), /Failed/);
+  assert.deepEqual(await page.evaluate(() => window.reads), ["batch"]);
+  await parts.nth(1).click();
+  await page.getByText("detail-part-1", {exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.reads), ["batch","part-1"]);
   await page.evaluate(() => {
     window.reads = [];
     window.fetch = async (_, options) => {

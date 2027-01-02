@@ -18,7 +18,7 @@ from typing import Any, BinaryIO, Callable, NamedTuple
 from backend.common.values import public_runtime_payload
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, historical_removed_check_text
 from backend.sessions.run_overview import RuntimeRunOverview
-from backend.sessions.turn_history import cancelled, without_dialogue
+from backend.sessions.turn_history import cancelled, unbound_live_receipt, without_dialogue
 from backend.tools.contracts import AgentGatewayError
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure
 from agent_task_loop import settled_action_keys, settled_failure
@@ -1008,9 +1008,7 @@ class AgentRuntimeRunLedger:
                     if live_event in (result_id, link["callEventId"]) and live_step:
                         if step := live_step(session_id, client_turn_id, turn_id, link["index"]):
                             return {"liveStep": {**step, "arguments": inputs.get(link["callEventId"], {})}}
-                if live_event in inputs:
-                    return {"liveStep": {"arguments": inputs[live_event], "status": "started"}}
-            raise LookupError("Runtime tool invocation was not found.")
+            return unbound_live_receipt(live_event, inputs, timeline)
         if cancelled(terminal):
             include_recovery = False
             timeline = without_dialogue(timeline)

@@ -861,11 +861,12 @@ function parseTimelineTime(value?: string): number {
 function renderDirectTimelineInvocation(
   invocation: TimelineInvocation,
   detail: unknown,
-  { activeApprovalId, approvalRuns, onOpenChatById, live }: {
+  { activeApprovalId, approvalRuns, onOpenChatById, live, batchParent }: {
     activeApprovalId?: string;
     approvalRuns?: readonly AgentRuntimeRun[];
     onOpenChatById?: (chatId: string) => void;
     live?: boolean;
+    batchParent?: string;
   },
 ): ReactNode {
   if (invocation.attempts) {
@@ -898,20 +899,26 @@ function renderDirectTimelineInvocation(
   const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(status);
   const halted = ["interrupted", "cancelled", "canceled", "rejected", "rolled_back"].includes(status);
   const inFlight = inFlightStatus(status);
-  const shownStatus = inFlight && !live ? "" : outcomeLabel(invocation);
+  const warn = status === "awaiting_approval" || (batchParent && status === "truncated");
+  const batchStatus = batchParent && stepStatusTone(status) === "ok"
+    ? i18n.t(status === "truncated" ? "agent.timeline.toolResultTruncated" : "step.done") : "";
+  const shownStatus = inFlight && !live ? "" : outcomeLabel(invocation) || batchStatus;
   return (
     <RunRow
       key={invocation.id}
-      readingId={invocation.id}
+      readingId={batchParent ? `${batchParent}/${invocation.id}` : invocation.id}
       icon={activityIcon(invocation)}
       title={[invocationOperationTitle(invocation, i18n.t, false, Boolean(live)), invocation.targetLabel || invocationTarget(detail)].filter(Boolean).join(" · ")}
-      statusTone={invocation.recoveredBy ? "ok" : danger ? "danger" : halted ? "muted" : inFlight ? (live ? "warn" : "muted") : status === "awaiting_approval" ? "warn" : "ok"}
+      statusTone={invocation.recoveredBy ? "ok" : danger ? "danger" : halted ? "muted" : inFlight ? (live ? "warn" : "muted") : warn ? "warn" : "ok"}
       statusLabel={shownStatus || invocation.status}
       showStatus={Boolean(shownStatus)}
       pagination={invocation.pagination}
       detailCard
     >
-      {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById} />
+      {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById}
+        renderBatchItem={batchParent ? undefined : child => renderDirectTimelineInvocation(child, undefined, {
+          live, onOpenChatById, batchParent: invocation.id,
+        })} />
         : <ToolInvocationOutput invocation={invocation} detail={detail} onOpenChatById={onOpenChatById} />}
     </RunRow>
   );

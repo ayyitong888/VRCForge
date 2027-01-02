@@ -18,6 +18,28 @@ class ChatTimelineNotFound(LookupError):
     pass
 
 
+def _batch_events(parent, events, projected):
+    """Select the public event pairs for this settlement, without loading child outputs."""
+    batch = parent["payload"]
+    call_id = batch.get("toolCallId")
+    if not call_id or batch.get("dispatchStarted") is not False:
+        return []
+    ids = set()
+    for event in events:
+        if event["id"] == parent["id"]:
+            break
+        child = event.get("payload") or {}
+        if (event.get("kind") != "tool_result" or not child.get("callEventId")
+                or event.get("turnId") != parent.get("turnId")
+                or child.get("modelReplyOrdinal") != batch.get("modelReplyOrdinal")):
+            continue
+        # CallBatch.child_id appends one read ordinal to an opaque provider ID.
+        owner, _, ordinal = str(child.get("toolCallId") or "").rpartition("/read/")
+        if owner == call_id and ordinal.isdecimal():
+            ids.update((child["callEventId"], event["id"]))
+    return [event for event in projected if event.get("id") in ids]
+
+
 def read_tool_detail(
     request: dict[str, Any],
     *,
@@ -32,6 +54,7 @@ def read_tool_detail(
         if item["type"] != "agent":
             raise LookupError("The item does not contain a tool.")
         response = item["response"]
+        owner = pick(request, "chatId itemId projectPath")
         explicit_event_bindings = response.get("timelineTruncated") is True
         events = response_events(response, item.get("timeline"))
     elif isinstance(request.get("approvalId"), str) and request["approvalId"]:
@@ -43,6 +66,7 @@ def read_tool_detail(
         )
         if "liveStep" in response:
             return {"ok": True, "step": response["liveStep"]}
+        owner = run_owner(request)
         events = response.get("timeline", [])
     else:
         raise LookupError("Tool invocation identity is missing.")
@@ -52,7 +76,7 @@ def read_tool_detail(
     event = next((row for row in events if row.get("id") == event_id), None)
     if event is None:
         raise LookupError("Tool invocation was not found.")
-    projected = display_events(events, stored_steps(response), {"turnId": request.get("turnId", "")},
+    projected = display_events(events, stored_steps(response), owner,
                                explicit_event_bindings=explicit_event_bindings)
     display = next(row for row in projected if row.get("id") == event_id)
     bound = display["payload"].get("detailRef", {}).get("stepIndex")
@@ -60,6 +84,9 @@ def read_tool_detail(
         raise LookupError("Tool step does not match the event.")
     payload = event.get("payload") or {}
     embedded = pick(payload, EVENT_DETAIL_FIELDS)
+    if bound is None and not embedded and event.get("kind") == "tool_result" and payload.get("tool") == "call_batch":
+        if children := _batch_events(event, events, projected):
+            return {"ok": True, "step": {**pick(display["payload"], "actionId tool status summary"), "batchEvents": children}}
     # Some requests end before dispatch. Their public receipt is the only
     # evidence, and must never be promoted to a successful tool result.
     receipt = event.get("kind") == "tool_result" and payload.get("status") in (
