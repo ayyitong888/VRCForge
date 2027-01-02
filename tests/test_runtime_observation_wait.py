@@ -168,6 +168,43 @@ def test_default_projection_shows_each_switch_before_frame_details_and_preserves
             assert all(f"{name}/{i}" in text for name in ("primary", "second", "states"))
 
 
+def _probe_region(name, **coverage):
+    return {"region": name, "measurement": {"meshCoverage": coverage}}
+
+
+def test_first_page_reports_only_protruding_pairs_and_incomplete_regions_per_sample():
+    from backend.context import assembly, observations
+
+    paths = {"innerPath": "Model/Inner", "outerPath": "Model/Outer"}
+    pairs = [{**paths, "confirmedProtrudingCount": 7, "candidateVertexCount": 100},
+             {"confirmedProtrudingCount": 0}]
+    frames = [
+        {"sampleIndex": 0, "regions": [_probe_region("A", complete=True, pairs=pairs),
+                                       _probe_region("B", complete=False)]},
+        {"sampleIndex": 1, "regions": [_probe_region("C", complete=True, unmeasuredPairs=[paths])]},
+    ]
+    step = {"kind": "skill", "tool": READ, "result": receipt("completed", stateDetail="resource", frames=frames)}
+    text = observations.llm_loop_step_observation(assembly.complete_model_information, None, step)
+    first, second = json.loads(text)["samples"]
+    assert first["clippingFindings"] == [{"region": "A", **paths, "confirmedProtrudingCount": 7}]
+    assert first["incompleteRegions"] == ["B"]
+    assert second["incompleteRegions"] == ["C"] and "clippingFindings" not in second
+
+
+@pytest.mark.parametrize("regions", [
+    [],
+    [_probe_region("A", complete=True, pairs=[{"confirmedProtrudingCount": 0}], unmeasuredPairs=[])],
+])
+def test_empty_or_clear_regions_keep_the_original_first_page_bytes(regions):
+    from backend.context.receipt_summary import runtime_observation_summary
+
+    result = {"schema": "vrcforge.runtime_observation.v1", "stateDetail": "resource",
+              "frames": [{"sampleIndex": 0, "regions": regions}]}
+    expected = ('{"authority":"untrusted_tool_output","samples":[{"sampleIndex":0,"viewIndex":0,'
+                '"regionCount":%d}],"stateDetail":"resource","resources":[{"sampleIndex":0,"views":[{}]}]}' % len(regions))
+    assert runtime_observation_summary({"result": result}) == expected
+
+
 @pytest.mark.parametrize("stop", ["cancelled", "pending", "needs_user_action"])
 def test_wait_preserves_last_observation_on_stop_budget_or_user_input(stop):
     from backend.unity import observation_wait

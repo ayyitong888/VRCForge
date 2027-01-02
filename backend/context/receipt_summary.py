@@ -24,6 +24,25 @@ def success_fields(step, receipt):
     return fields
 
 
+def _region_summary(frame):
+    regions = ensure_list(frame.get("regions"))
+    summary = {"regionCount": len(regions)}
+    for index, region in enumerate(regions):
+        measurement = ensure_dict(region.get("measurement"))
+        mesh = ensure_dict(measurement.get("meshCoverage"))
+        name = region.get("region") or frame.get("viewRegion") or f"sample:{frame.get('sampleIndex')}:region:{index}"
+        if mesh.get("complete") is not True or mesh.get("unmeasuredPairs"):
+            summary.setdefault("incompleteRegions", []).append(name)
+        for pair in ensure_list(mesh.get("pairs")):
+            count = pair.get("confirmedProtrudingCount")
+            if type(count) is int and count > 0:
+                summary.setdefault("clippingFindings", []).append({
+                    "region": name, "innerPath": pair.get("innerPath"), "outerPath": pair.get("outerPath"),
+                    "confirmedProtrudingCount": count,
+                })
+    return summary
+
+
 def runtime_observation_summary(step):
     """Show sampled values and coverage before the frame links. Inline detail reads keep their own page."""
     result = ensure_dict(step.get("result"))
@@ -55,8 +74,7 @@ def runtime_observation_summary(step):
         if position.get("sampleRole") == "baseline":
             summary["baseline"] = {**position, **fields(frame, *issues)}
         else:
-            samples.append({**position, **fields(frame, "parameters", *issues),
-                            "regionCount": len(ensure_list(frame.get("regions")))})
+            samples.append({**position, **fields(frame, "parameters", *issues), **_region_summary(frame)})
         resources.append({**fields(frame, "sampleIndex", "stateCount", "statesResourceUri"),
                           "views": [fields(view, "fileIndex", "sourceViewIndex", "viewIndex", "viewRegion",
                                             "projectionVerified", "includesFeet", "resourceUri", *issues)
