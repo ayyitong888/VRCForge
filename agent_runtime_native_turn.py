@@ -476,11 +476,11 @@ class NativeRuntimeTurn:
             self._session_id, binding=self._binding, new_messages=[], expected_prefix_of=messages,
         )
 
-    def persist_following_context(self, following: list[dict[str, Any]]) -> None:
+    def persist_following_context(self, following: list[dict[str, Any]], *, knowledge_ledger=None) -> None:
         """Persist trailing host context snapshots without copying history."""
-        if following:
+        if following or knowledge_ledger is not None:
             self._state.append_native_context_messages(
-                self._session_id, binding=self._binding, new_messages=following,
+                self._session_id, binding=self._binding, new_messages=following, knowledge_ledger=knowledge_ledger,
             )
 
     def persist_runtime_state(self, message: dict[str, Any]) -> None:

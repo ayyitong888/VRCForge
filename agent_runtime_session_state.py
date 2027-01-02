@@ -39,7 +39,7 @@ from backend.agent.native_snapshot_ops import (
 from backend.sessions.history_format import NativeSelectionChanged, NativeSnapshotChanged, validate_provider_blocks
 from backend.sessions.history_format import merge_native_recoveries, native_window_fields, record_native_input, recovery_identity
 from backend.sessions.task_records import SessionTaskRecords
-from backend.sessions.turn_history import SessionTurnHistory, cancelled, closed_native_turn, replace_native_input
+from backend.sessions.turn_history import SessionTurnHistory, cancelled, closed_native_turn, replace_native_input, todo_knowledge_source
 from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
@@ -840,24 +840,14 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
                 return {}
             projects = session.setdefault("todoKnowledgeSources", {})
             sources = projects.setdefault(os.path.normcase(project_root), {})
-            for key in sources.keys() - live_ids:
-                del sources[key]
-            if not todo:
-                return {}
-            key = todo["progressId"]
-            # Explicitly removing then re-creating an ID gives it a new journal birth
-            # time. An in-flight delivery for the retired work keeps its original key.
-            created = todo.get("createdAt", "")
-            if delivered:
-                source = {k: delivered[k] for k in ("name", "file", "version", "target", "sources") if k in delivered}
-                if "start" in delivered:
-                    source["offset"] = delivered["start"]
-                sources.setdefault(key, {})[created] = source
-                return source
-            source = sources.get(key, {}).get(created, {})
-            if key in sources:
-                sources[key] = {created: source} if source else {}
-            return dict(source)
+            return todo_knowledge_source(sources, live_ids, todo, delivered)
+
+    def native_knowledge_ledger(self, session_id, binding):
+        with self._session_lock(session_id):
+            snapshot = self._native_conversations.get(session_id)
+            if snapshot and snapshot["binding"] == binding:
+                return copy.deepcopy(snapshot.get("knowledgeLedger", {}))
+            return {}
 
     def set_user_adjustment(self, session_id: str, project_root: str, value: dict[str, Any]) -> None:
         with self._session_lock(session_id):
@@ -1979,6 +1969,8 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
             if handoff_blocks is not None:
                 from agent_handoff_operations import native_handoff_package_selector_archive
 
+                if ledger := handoff_blocks.get("knowledgeLedger"):
+                    candidate["knowledgeLedger"] = ledger
                 offset = len(current_context or [])
                 candidate["humanUserMessageIndices"] = [index + offset for index in handoff_blocks["humanUserMessageIndices"]]
                 candidate["handoffArchive"] = {
@@ -2136,7 +2128,7 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
 
     def append_native_context_messages(
         self, session_id: str, *, binding: str, new_messages: list[dict[str, Any]],
-        expected_prefix_of: list[dict[str, Any]] | None = None,
+        expected_prefix_of: list[dict[str, Any]] | None = None, knowledge_ledger: dict | None = None,
     ) -> None:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
@@ -2144,13 +2136,16 @@ class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
-            if (candidate := build_context_append_snapshot(
+            candidate = build_context_append_snapshot(
                 snapshot, new_messages, expected_prefix_of=expected_prefix_of,
                 pending_fn=self._native_pending, is_scan_policy=is_scan_result_policy_message,
                 v2_policy_content=SCAN_RESULT_CONTINUATION_POLICY_V2,
                 legacy_policy_content=SCAN_RESULT_CONTINUATION_POLICY,
                 context_prefix=NATIVE_RUNTIME_CONTEXT_PREFIX, max_bytes=self.MAX_NATIVE_RESPONSE_BYTES,
-            )) is not None:
+            )
+            if knowledge_ledger is not None:
+                candidate = {**(candidate or snapshot), "knowledgeLedger": knowledge_ledger}
+            if candidate is not None:
                 self._save_native(session_id, candidate)
 
     def append_native_assistant(self, session_id: str, *, binding: str, message: dict[str, Any],

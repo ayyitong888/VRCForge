@@ -147,6 +147,157 @@ def test_weight_source_survives_exhausted_scalar_budget(named):
     assert scan_result_summary(scan, sanitize)["fields"]["weightSource"] == source["weightSource"]
 
 
+def test_dense_weight_scan_surfaces_positive_shapes_and_linked_fx_source_indices_first():
+    from backend.tools.scan_weight_receipts import scan_weight_fields
+
+    rows = [{"rendererPath": "Body", "blendshapeName": f"Shape{i}", "currentWeight": 0.0}
+            for i in range(900)]
+    rows.extend([
+        {"rendererPath": "Body", "blendshapeName": "ActiveA", "currentWeight": 42.0},
+        {"rendererPath": "Body", "blendshapeName": "ActiveB", "currentWeight": 100.0},
+        {"rendererPath": "Face", "blendshapeName": "Negative", "currentWeight": -2.0},
+    ])
+    source = {"blendshapes": rows, "fxClipDrivers": [
+        {"rendererPath": "Body", "blendshapeName": "ActiveA", "sourceIndex": 3},
+        {"rendererPath": "Body", "blendshapeName": "ActiveB", "sourceIndex": 7},
+    ]}
+    scan = {**step(source), "tool": "vrcforge_scan_blendshapes"}
+
+    projected = scan_weight_fields(scan, sanitize, 3000)
+    assert projected["activeBlendshapeHighlights"] == [
+        {"rendererPath": "Body", "blendshapeName": "ActiveB", "currentWeight": 100.0,
+         "fxClipSourceIndices": [7]},
+        {"rendererPath": "Body", "blendshapeName": "ActiveA", "currentWeight": 42.0,
+         "fxClipSourceIndices": [3]},
+    ]
+    observation = observations.native_result_observation(context_assembly.complete_model_information, None, scan)["observation"]
+    summary, _ = json.JSONDecoder().raw_decode(observation.split("scanSummary=", 1)[1])
+    assert summary["fields"]["activeBlendshapeHighlights"] == projected["activeBlendshapeHighlights"]
+    assert len(json.dumps(summary, ensure_ascii=False, separators=(",", ":")).encode()) <= 6000
+
+
+def test_weight_summary_keeps_fitting_highlights_and_counts_omitted_positive_rows():
+    from backend.tools.scan_weight_receipts import INLINE_ACTIVE_SHAPE_LIMIT
+
+    rows = [{"rendererPath": "Body", "blendshapeName": f"Active{i:02}", "currentWeight": 100.0}
+            for i in range(INLINE_ACTIVE_SHAPE_LIMIT + 6)]
+    rows.extend({"rendererPath": "Body", "blendshapeName": f"Zero{i:03}", "currentWeight": 0.0}
+                for i in range(500))
+    scan = {**step({"blendshapes": rows}), "tool": "vrcforge_scan_blendshapes"}
+
+    fields = scan_result_summary(scan, sanitize)["fields"]
+    assert len(fields["activeBlendshapeHighlights"]) == INLINE_ACTIVE_SHAPE_LIMIT
+    assert fields["activeBlendshapeHighlightTotalCount"] == INLINE_ACTIVE_SHAPE_LIMIT + 6
+    assert fields["activeBlendshapeHighlightsOmittedCount"] == 6
+
+
+def test_turn_scan_receipts_join_prior_fx_driver_index_on_actual_observation_path():
+    from types import SimpleNamespace
+    from backend.agent.read_batch import TurnResultPages
+
+    pages = TurnResultPages("session", "turn", "project")
+    scan_store = SimpleNamespace(capture=lambda *args, **kwargs: {"persisted": True})
+    tool_results = SimpleNamespace(scan_store=scan_store)
+    driver_step = {"tool": "vrcforge_scan_blendshape_drivers", "result": {
+        "avatarPath": "Root/Avatar", "driverScanComplete": True,
+        "fxClipDrivers": [{"rendererPath": "Root/Avatar/Body", "blendshapeName": "Shape",
+                            "sourceIndex": 4}],
+    }, "resultRead": {"resultRef": "result_driver"}, "actionId": "driver-action"}
+    pages.retain_scan(driver_step, {}, tool_results, {}, None, None)
+    shape_step = {"tool": "vrcforge_scan_blendshapes", "result": {
+        "selectedAvatar": {"avatarPath": "Root/Avatar"},
+        "blendshapes": [{"rendererPath": "Root/Avatar/Body", "blendshapeName": "Shape", "currentWeight": 100.0}],
+    }}
+    shape_observation = {"observation": 'scanSummary={"fields":{}}'}
+
+    pages.retain_scan(shape_step, shape_observation, tool_results, {}, None, None)
+
+    linked = shape_observation["activeBlendshapeFxIndex"]
+    assert linked["items"] == [{"rendererPath": "Root/Avatar/Body", "blendshapeName": "Shape",
+                                "currentWeight": 100.0,
+                                "fxClipSourceRefs": [{"resultRef": "result_driver", "sourceIndices": [4], "complete": True}]}]
+    assert '"resultRef":"result_driver"' in shape_observation["observation"]
+    model_input = observations.native_result_observation(context_assembly.complete_model_information, None, shape_step)["observation"]
+    assert '"activeBlendshapeFxIndex"' in model_input and '"sourceIndices":[4]' in model_input
+
+    reverse = TurnResultPages("session", "turn-2", "project")
+    prior_shape = {"tool": "vrcforge_scan_blendshapes", "result": {
+        "selectedAvatar": {"avatarPath": "Root/Avatar"},
+        "blendshapes": [{"rendererPath": "Root/Avatar/Body", "blendshapeName": "Shape", "currentWeight": 100.0}],
+    }}
+    prior_observation = {"observation": "shape scan"}
+    reverse.retain_scan(prior_shape, prior_observation, tool_results, {}, None, None)
+    before = prior_observation["observation"]
+    other_driver = {"tool": "vrcforge_scan_blendshape_drivers", "result": {
+        "avatarPath": "Root/Other", "fxClipDrivers": [
+            {"rendererPath": "Root/Other/Body", "blendshapeName": "Shape", "sourceIndex": 9}],
+    }, "resultRead": {"resultRef": "result_other"}}
+    reverse.retain_scan(other_driver, {}, tool_results, {}, None, None)
+    assert "activeBlendshapeFxIndex" not in other_driver
+    matching_driver = {"tool": "vrcforge_scan_blendshape_drivers", "result": {
+        "avatarPath": "Root/Avatar", "fxClipDrivers": [
+            {"rendererPath": "Root/Avatar/Body", "blendshapeName": "Shape", "sourceIndex": 8}],
+    }, "resultRead": {"resultRef": "result_matching"}}
+    later_observation = {"observation": "driver scan"}
+    reverse.retain_scan(matching_driver, later_observation, tool_results, {}, None, None)
+    assert later_observation["activeBlendshapeFxIndex"]["items"][0]["fxClipSourceRefs"] == [
+        {"resultRef": "result_matching", "sourceIndices": [8], "complete": False}]
+    assert prior_observation["observation"] == before
+    model_input = observations.native_result_observation(context_assembly.complete_model_information, None, matching_driver)["observation"]
+    assert '"activeBlendshapeFxIndex"' in model_input and '"sourceIndices":[8]' in model_input
+
+    duplicate_driver = {"tool": "vrcforge_scan_blendshape_drivers", "result": {
+        "avatarPath": "Root/Avatar", "fxClipDrivers": [
+            {"rendererPath": "Root/Avatar/Body", "blendshapeName": "Shape", "sourceIndex": 8}],
+    }, "resultRead": {"resultRef": "result_matching"}}
+    duplicate_observation = {"observation": "repeat driver scan"}
+    reverse.retain_scan(duplicate_driver, duplicate_observation, tool_results, {}, None, None)
+    assert "activeBlendshapeFxIndex" not in duplicate_driver
+
+    zero_shape = {"tool": "vrcforge_scan_blendshapes", "result": {
+        "selectedAvatar": {"avatarPath": "Root/Avatar"},
+        "blendshapes": [{"rendererPath": "Root/Avatar/Body", "blendshapeName": "Shape", "currentWeight": 0}],
+    }}
+    reverse.retain_scan(zero_shape, {}, tool_results, {}, None, None)
+    after_zero = {"tool": "vrcforge_scan_blendshape_drivers", "result": {
+        "avatarPath": "Root/Avatar", "fxClipDrivers": [
+            {"rendererPath": "Root/Avatar/Body", "blendshapeName": "Shape", "sourceIndex": 8}],
+    }, "resultRead": {"resultRef": "result_after_zero"}}
+    reverse.retain_scan(after_zero, {}, tool_results, {}, None, None)
+    assert "activeBlendshapeFxIndex" not in after_zero
+
+
+def test_nested_renderer_scan_rows_surface_positive_weights_without_property_name_assumptions():
+    from backend.tools.scan_weight_receipts import active_blendshape_highlights
+
+    source = {"rendererPath": "Root/Body", "blendshapes": [
+        {"name": "Zero", "currentWeight": 0},
+        {"name": "Positive", "currentWeight": 100},
+        {"name": "Negative", "currentWeight": -5},
+    ]}
+    assert active_blendshape_highlights(source) == [{
+        "rendererPath": "Root/Body", "blendshapeName": "Positive", "currentWeight": 100,
+    }]
+
+
+def test_driver_scan_surfaces_static_nonzero_state_with_its_own_result_reference():
+    scan = {**step({"staticNonZero": [
+        {"rendererPath": "Root/Body", "blendshapeName": "Positive", "currentWeight": 100},
+        {"rendererPath": "Root/Other", "blendshapeName": "Unlinked", "currentWeight": 40},
+    ], "fxClipDrivers": [
+        {"rendererPath": "Root/Body", "blendshapeName": "Positive", "sourceIndex": 17},
+    ]}), "tool": "vrcforge_scan_blendshape_drivers"}
+    scan["resultRead"] = {"resultRef": "result_driver_scan"}
+    scan["result"]["avatarPath"] = "Root/Avatar"
+    summary = scan_result_summary(scan, sanitize)
+
+    assert summary["fields"]["activeBlendshapeHighlights"] == [
+        {"rendererPath": "Root/Body", "blendshapeName": "Positive", "currentWeight": 100,
+         "fxClipSourceRefs": [{"resultRef": "result_driver_scan", "sourceIndices": [17], "complete": False}]},
+        {"rendererPath": "Root/Other", "blendshapeName": "Unlinked", "currentWeight": 40},
+    ]
+
+
 @pytest.mark.parametrize("large", [False, True])
 def test_exact_weight_and_source_geometry_reach_first_native_observation(large):
     padding = {"layers": ["padding" * 650]} if large else {}

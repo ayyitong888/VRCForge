@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from backend.common.values import ensure_dict, summarize_text
+from backend.tools.contracts import resolve_catalog_tool
 
 
 def bind_shell_arguments(command, shell_step):
@@ -94,3 +95,24 @@ def record_desktop_vision(loop_step, steps, desktop_vision):
                 "imageCount": desktop_vision.get("imageCount") or 0,
             }
         )
+
+
+def knowledge_step(step, payload, arguments, progress_delta, catalog):
+    """Capture the actual dispatch receipt before paging, including applied progress changes."""
+    event = {**step, "result": payload.get("result"), "arguments": arguments}
+    if progress_delta and ensure_dict(step.get("progressDelta")).get("applied"):
+        event["progressDelta"] = {**step["progressDelta"], "progressId": progress_delta["progressId"]}
+    result = ensure_dict(event["result"])
+    if step["tool"] == "vrcforge_load_internal_tool_block" and result.get("ok") and result.get("selectedTools"):
+        available = catalog()
+        selected, definitions = [], []
+        for name in result["selectedTools"]:
+            tool = resolve_catalog_tool(available, name)
+            selected.append(tool.runtime_name if tool and tool.runtime_name else name)
+            if tool:
+                selected.extend(t.runtime_name for t in tool.mode_targets)
+                definitions.append(tool.description)
+        event["result"] = {**result, "selectedTools": selected, "loadedDescriptions": definitions}
+    if payload.get("entrypointTool"):
+        event["tool"] = payload["entrypointTool"]
+    return event

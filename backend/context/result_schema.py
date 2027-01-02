@@ -6,6 +6,10 @@ DEFAULT_RESULT_SOURCE = "result"
 MAX_PAGE_ITEMS = 20
 
 
+def is_scan_tool(tool: str) -> bool:
+    return tool.startswith("vrcforge_scan_") or tool == "vrcforge_read_avatar_descriptor"
+
+
 INPUT_SCHEMA = {
     "type": "object",
     "additionalProperties": False,

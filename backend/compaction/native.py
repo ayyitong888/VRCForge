@@ -105,7 +105,6 @@ class NativeReplacement:
 class NativeBudget:
     current_turn_metadata: PlannerTurnMetadata
     work_context_budget: int
-    skill_mains: Callable | None
 
     def propose(
         self, request: dict[str, object], native_turn: NativeRuntimeTurn,
@@ -305,6 +304,9 @@ class NativeBudget:
                         context = context_instructions._owned_runtime_context(safe)
                         if context.get("relatedContext"):
                             entry["runtimeObservation"] = True
+                        if context.keys() & {"skillAutoExpansion", "taskKnowledgePin", "knowledgeRehydration"}:
+                            recovery_entries.append(entry)
+                            continue
                         if "skillContext" in context or "skillPolicy" in context:
                             # Keep historical scope snapshots recoverable, but don't summarize them into current authority.
                             historical_context = context_instructions._without_skill_scope(safe, context)
@@ -413,9 +415,8 @@ class NativeBudget:
             narrative = result.get("handoffNarrative") is True
             if not narrative:
                 continuation.pop("recentUserExchange", None)
-            elif continuation.get("archivedGuidanceReads") or result.get("archivedGuidanceReads"):
-                continuation.update(boundary_guidance(request, selected_tools, continuation, result, [*retained_tail, *current_context],
-                                                      self.skill_mains, guard["contextLimit"] or self.work_context_budget))
+            boundary_guidance(snapshot, blocks, continuation, result, [*retained_tail, *current_context],
+                              recovery, todo_items, next_epoch)
             if continuation:
                 blocks["tailObservations"] = [native_runtime_observation(
                     NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(continuation, ensure_ascii=False, separators=(",", ":")))]

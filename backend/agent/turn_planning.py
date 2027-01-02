@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from backend.agent import completion_feedback, failures as planner_failures
 from backend.common.values import ensure_dict, summarize_text
 from backend.context import knowledge
+from backend.context.skill_auto_expand import append_knowledge
 from backend.tasks import questions as question_tasks
 
 
@@ -64,6 +65,7 @@ class KnowledgeCursor:
     level: int = 0
     signal: str = ""
     exposures: list[dict] = field(default_factory=list)
+    pending: list[dict] = field(default_factory=list)
 
     def settle_guidance(self, steps, *, interrupted=False):
         """Link an exposure to just the next decision, without retaining input or tool bodies."""
@@ -106,7 +108,7 @@ class KnowledgeCursor:
 
     def observe(
         self, observation, latest_feedback, steps, human_input, resumed_write_id,
-        scope, sessions, project_knowledge, resolve_knowledge, stop,
+        scope, sessions, project_knowledge, resolve_knowledge, stop, *, native_turn=None, binding=None, index=None, archive_lookup=None,
     ) -> bool:
         investigation, live_todos, owner, questions, focus = knowledge.todo_knowledge_focus(
             latest_feedback, observation["activeTodo"], steps, human_input,
@@ -118,6 +120,18 @@ class KnowledgeCursor:
         if focus != self.focus:
             self.level = 0
         fresh_steps = knowledge.fresh_knowledge_steps(steps[self.step_count:], resumed_write_id)
+        domain_hits = set()
+        if native_turn is not None:
+            ledger = sessions.native_knowledge_ledger(scope.session_id, binding)
+            events = self.pending or [s for s in fresh_steps if not s.get("historical") and s.get("tool")]
+            if events or ledger.get("pins"):
+                try:
+                    entries = index() if events else []
+                except (OSError, RuntimeError, ValueError):
+                    entries = []
+                append_knowledge(native_turn, ledger, entries, events, observation["activeTodo"],
+                                 native_turn.compaction_epoch(), archive_lookup, domain_hits)
+            self.pending.clear()
         if intent or questions or fresh_steps or self.related:
             target = [focus[1], [view.get("targetRefs", []) for view in questions]]
             prior = self.related if focus == self.focus else {}
@@ -137,7 +151,8 @@ class KnowledgeCursor:
             self.related, self.blocker = related, blocker
             if stop.take():
                 return False
-            hint = self._guide(service, intent, fresh_steps, signal)
+            domain_hit = fresh_steps and fresh_steps[-1].get("actionId") in domain_hits
+            hint = None if domain_hit else self._guide(service, intent, fresh_steps, signal)
             if self.related or hint:
                 observation["relatedContext"] = {**self.related, "stallGuidance": hint} if hint else self.related
         self.focus, self.step_count = focus, len(steps)

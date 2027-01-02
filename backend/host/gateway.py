@@ -614,6 +614,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         )
         from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 
+        from backend.skills.catalog import installed_knowledge_index
         installed_skills = ExternalInstalledSkillRegistryService(self.skills)
         self.project_knowledge = partial(
             knowledge.project_knowledge, installed_skills.knowledge_sources,
@@ -720,6 +721,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             checkpoint_recovery=self.checkpoint_recovery,
             _runtime_skill_executor=self._runtime_skill_executor,
             project_knowledge=self.project_knowledge,
+            installed_knowledge_index=partial(installed_knowledge_index, installed_skills),
             _selection_recorded=self._selection_recorded,
             signal_background_activity=self.signal_background_activity,
             tool_for_name=mcp_tools.find,

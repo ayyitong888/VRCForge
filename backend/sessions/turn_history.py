@@ -375,3 +375,24 @@ class SessionTurnHistory:
                 "turns": turns,
             }
             return len(turns)
+
+
+def todo_knowledge_source(sources, live_ids, todo, delivered):
+    for key in sources.keys() - live_ids:
+        del sources[key]
+    if not todo:
+        return {}
+    key = todo["progressId"]
+    # Explicitly removing then re-creating an ID gives it a new journal birth
+    # time. An in-flight delivery for the retired work keeps its original key.
+    created = todo.get("createdAt", "")
+    if delivered:
+        source = {k: delivered[k] for k in ("name", "file", "version", "target", "sources") if k in delivered}
+        if "start" in delivered:
+            source["offset"] = delivered["start"]
+        sources.setdefault(key, {})[created] = source
+        return source
+    source = sources.get(key, {}).get(created, {})
+    if key in sources:
+        sources[key] = {created: source} if source else {}
+    return dict(source)

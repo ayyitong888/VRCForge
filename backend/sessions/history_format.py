@@ -339,6 +339,8 @@ def native_window_fields(snapshot: Mapping) -> dict:
         raise ValueError("Native compaction epoch is invalid")
     if epoch:
         normalized["compactionEpoch"] = epoch
+    if ledger := snapshot.get("knowledgeLedger"):
+        normalized["knowledgeLedger"] = ledger
     if measurement := native_input_measurement(snapshot):
         normalized["inputMeasurement"] = measurement.copy()
     return normalized

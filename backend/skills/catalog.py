@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import agent_command_safety as command_safety
 from avatar_composition_workflow_skills import AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS
 from backend.common.values import ensure_dict, ensure_list, ensure_string_list, summarize_text
+from backend.skills.knowledge_index import build_knowledge_index
 from backend.tools.contracts import AgentGatewayError
 from skill_frontmatter import parse_frontmatter_block
 
@@ -33,6 +34,28 @@ def installed_prompt_snapshot(installed: ExternalInstalledSkillRegistryService, 
     registry = installed.installed_snapshot("*" if include_knowledge else name)
     entries = {row["name"]: row for row in installed.knowledge_sources(registry)} if include_knowledge else None
     return registry, entries
+
+
+def installed_knowledge_index(installed: ExternalInstalledSkillRegistryService, registry=None):
+    """Build structured entries from the same validated, enabled installed snapshot."""
+    snapshot = registry if registry is not None else installed.installed_snapshot("*")
+    sources = installed.knowledge_sources(snapshot)
+    skills = {skill.get("name"): skill for skill in snapshot.get("skills", [])}
+    for source in sources:
+        skill = skills.get(source["name"], {})
+        source["entrypointTool"] = skill.get("entrypointTool")
+        source["recommendedTools"] = skill.get("recommendedTools") or []
+        storage = Path(str(skill.get("storagePath") or ""))
+        mtimes = {}
+        try:
+            mtimes["SKILL.md"] = storage.stat().st_mtime_ns
+            for relative in source["contents"]:
+                if relative.startswith("references/") and relative.endswith(".md"):
+                    mtimes[relative] = storage.parent.joinpath(*relative.split("/")).stat().st_mtime_ns
+        except OSError:
+            mtimes = {}
+        source["_mtimeKey"] = mtimes
+    return build_knowledge_index(sources)
 
 
 def runtime_skill_package_audit_context(

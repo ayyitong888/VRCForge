@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from backend.context.receipt_lookup import archive_record, batch_member, child_selector
 from backend.context.page_progress import source_completeness
-from backend.context.result_schema import DEFAULT_RESULT_SOURCE as _DEFAULT_RESULT_SOURCE, INPUT_SCHEMA, MAX_PAGE_ITEMS
+from backend.context.result_schema import DEFAULT_RESULT_SOURCE as _DEFAULT_RESULT_SOURCE, INPUT_SCHEMA, MAX_PAGE_ITEMS, is_scan_tool
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, removed_check_page_root
 from backend.tools.scan_weight_receipts import scan_weight_fields
 from backend.unity import parameter_budget
@@ -140,10 +140,6 @@ def bind_tool_result_context(session_id: str, turn_id: str, project_root: str,
 
 def eligible_result(tool: str, result: object) -> bool:
     return tool not in _RESTRICTED and isinstance(result, (dict, list))
-
-
-def is_scan_tool(tool: str) -> bool:
-    return tool.startswith("vrcforge_scan_") or tool == "vrcforge_read_avatar_descriptor"
 
 
 def _validated_scan_snapshot(step: Mapping[str, Any]) -> bool:
@@ -297,7 +293,12 @@ def scan_result_summary(step: Mapping[str, Any], sanitize: Callable[[object, int
     # complete, nor confuse a complete page with an exhaustive source scan.
     if _size(result) <= MAX_INLINE_SCAN_CHARS:
         public = project_structured_tool_evidence(result, sanitize_text=sanitize, mode="runtimecomplete")
-        candidate = {**summary, "fields": public["data"], "detailsOmitted": False, "inlineComplete": True,
+        visible_fields = public["data"]
+        projected_weights = scan_weight_fields(step, sanitize, MAX_SCAN_SUMMARY_CHARS - _size(summary) - 2)
+        if projected_weights:
+            visible_fields = {**visible_fields, **{key: value for key, value in projected_weights.items()
+                                                  if key.startswith("activeBlendshape")}}
+        candidate = {**summary, "fields": visible_fields, "detailsOmitted": False, "inlineComplete": True,
                      "interpretation": "Complete public result page; hidden private fields are not evidence of absence. Paging completion is not scan completeness or freshness verification."}
         if not public["truncated"] and _size(candidate) <= MAX_SCAN_SUMMARY_CHARS:
             return candidate

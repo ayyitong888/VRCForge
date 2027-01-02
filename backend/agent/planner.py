@@ -66,13 +66,11 @@ class _RequestInputOverflow(Exception):
 
 class RuntimePlannerService:
     def __init__(self, *, catalog: tool_contracts.PlannerCatalogPort, catalog_scope: scoped_catalog.CatalogScope | None = None, desktop: turn_contracts.DesktopPlanningObservationPort, model: turn_contracts.PlannerModelPort | None = None, compactor: turn_contracts.RuntimeHistoryCompactionPort | None = None, turn: PlannerTurnPort | None = None, global_instructions: Callable[[], str] | None = None,
-                 skill_mains: Callable | None = None,
                  tool_image_reader: Callable[[Mapping[str, object], str], Mapping[str, object]] | None = None) -> None:
         self._catalog = catalog
         self._desktop = desktop
         self._model = model
         self._compactor = compactor
-        self._skill_mains = skill_mains
         self.turn_scope = PlannerTurnScope(turn)
         self._global_instructions = global_instructions
         self._tool_image_reader = tool_image_reader
@@ -131,7 +129,7 @@ class RuntimePlannerService:
 
     @property
     def native_compaction(self) -> turn_compaction.NativeCompaction:
-        return turn_compaction.NativeCompaction(self.turn_scope.metadata, self.work_context_budget, self._skill_mains, self._compactor)
+        return turn_compaction.NativeCompaction(self.turn_scope.metadata, self.work_context_budget, self._compactor)
 
     @property
     def legacy_compaction(self) -> turn_compaction.LegacyCompaction:

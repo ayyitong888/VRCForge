@@ -9,9 +9,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from agent_memory_tools import MEMORY_TOOL_NAMES
+from backend.context.result_schema import is_scan_tool
 from agent_tool_result_reader import (
-    TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool,
+    TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context,
     result_continuation, retain_model_information,
+)
+from backend.tools.scan_weight_receipts import (
+    active_blendshape_highlights, compact_fx_driver_source, link_active_shapes_to_fx_sources,
+    retain_fx_driver_source,
 )
 from backend.context import assembly as context_assembly, observations as planner_observations
 from backend.common.values import ensure_dict, utc_now_iso
@@ -48,6 +53,9 @@ class TurnResultPages:
     session_id: str
     turn_id: str
     project_root: str
+    _fx_driver_sources: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    _active_shape_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    _emitted_fx_indices: set[tuple[str, str, str, str, int]] = field(default_factory=set)
 
     def retain_result(self, step, loop_state):
         retained_result = result_continuation(
@@ -115,6 +123,45 @@ class TurnResultPages:
         observation["scanSnapshot"] = scan_snapshot
         if step_tool == "vrcforge_scan_materials" and private_result_read:
             _publish_material_page(step, observation, private_result_read, scan_snapshot)
+        if step_tool == "vrcforge_scan_blendshape_drivers":
+            result = ensure_dict(step.get("result"))
+            avatar_path = str(result.get("avatarPath") or "")
+            if avatar_path:
+                sources = self._fx_driver_sources.setdefault(avatar_path, [])
+                self._fx_driver_sources[avatar_path] = retain_fx_driver_source(
+                    sources, compact_fx_driver_source(step, result))
+                self._append_active_fx_index(observation, step, avatar_path)
+        elif step_tool == "vrcforge_scan_blendshapes":
+            result = ensure_dict(step.get("result"))
+            avatar_path = str(ensure_dict(result.get("selectedAvatar")).get("avatarPath") or "")
+            shapes = active_blendshape_highlights(result, sanitize=planner_observations.sanitize_planner_observation_text)
+            if avatar_path:
+                previous_shapes = self._active_shape_rows.get(avatar_path)
+                self._active_shape_rows[avatar_path] = shapes
+                if previous_shapes != shapes:
+                    self._emitted_fx_indices.difference_update(
+                        {item for item in self._emitted_fx_indices if item[0] == avatar_path})
+                if not shapes:
+                    self._fx_driver_sources.pop(avatar_path, None)
+                self._append_active_fx_index(observation, step, avatar_path)
+
+    def _append_active_fx_index(self, observation, step, avatar_path):
+        if not self._fx_driver_sources.get(avatar_path) or not self._active_shape_rows.get(avatar_path):
+            return
+        items = link_active_shapes_to_fx_sources(
+            self._active_shape_rows[avatar_path], self._fx_driver_sources[avatar_path],
+            avatar_path, self._emitted_fx_indices)
+        if not items:
+            return
+        linked = {"items": items}
+        # These are scan-local receipts. Keep the compact association beside
+        # the current model projection and never rewrite prior messages.
+        step["activeBlendshapeFxIndex"] = linked
+        observation["activeBlendshapeFxIndex"] = linked
+        message = observation.get("observation")
+        if isinstance(message, str):
+            observation["observation"] = message + "; activeBlendshapeFxIndex=" + json.dumps(
+                linked, ensure_ascii=False, separators=(",", ":"))
 
 
 def _publish_material_page(step, observation, private_result_read, scan_snapshot):

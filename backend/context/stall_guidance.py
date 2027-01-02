@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 
 from backend.context.avatar_reference import TOPICS
+
+
+def ephemeral_fault(reason):
+    """A missing prerequisite or malformed request is local to this attempt."""
+    return bool(re.search(
+        r"schema|invalid (?:arguments?|parameters?)|unsaved|not saved|save .*scene|"
+        r"(?:not in|enter|requires?) play|play mode (?:is )?required|(?:does|did) not match|(?:missing|unavailable|not found|"
+        r"not installed|no match|out of (?:range|bounds))|未保存|未进入|未找到|未安装|未命中|越界|参数错误",
+        re.sub(r"[_-]+", " ", reason), re.I))
 
 
 # These also cover a general file/tool problem with no relevant avatar or installed notes.

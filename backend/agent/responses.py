@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from agent_tool_result_reader import is_scan_tool
+from backend.context.result_schema import is_scan_tool
 
 import json
 import re

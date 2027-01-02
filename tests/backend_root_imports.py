@@ -56,7 +56,7 @@ ROOT_IMPORTS = {
         "internal_tool_blocks", "tool_effect",
     },
     "backend.agent.responses": {
-        "agent_task_loop", "agent_tool_result_contract", "agent_tool_result_reader", "profiled_tool_registry",
+        "agent_task_loop", "agent_tool_result_contract", "profiled_tool_registry",
         "responses_native_protocol", "tool_effect",
     },
     "backend.agent.runtime_review": {"chat_resource_image"},

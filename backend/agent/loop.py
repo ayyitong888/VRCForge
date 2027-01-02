@@ -47,9 +47,9 @@ from agent_memory_tools import (
     requested_memory_tool,
 )
 from agent_subagent_runtime import child_report_model_payload
+from backend.context.result_schema import is_scan_tool
 from agent_tool_result_reader import (
     TOOL_NAME as RESULT_READER_TOOL,
-    is_scan_tool,
     result_continuation,
     result_reference,
     retain_model_information,
@@ -1244,6 +1244,8 @@ def run_turn_body(
                 if not knowledge_cursor.observe(
                     planner_observe, latest_feedback, steps, input_source.is_human, resumed_write_id,
                     dispatch, self._runtime_session_state, self.project_knowledge, self._runtime_related_knowledge, stop,
+                    native_turn=native_turn if native_binding else None, binding=native_binding,
+                    index=self.installed_knowledge_index, archive_lookup=turn_recovery.read_archive,
                 ):
                     last_plan = runtime_stop.cancelled_runtime_plan()
                     break
@@ -2028,6 +2030,9 @@ def run_turn_body(
                 self.progress.advance(session_id, project_root, todo_receipts, publish=True)
                 todo_tools = self.progress.completion_tools(session_id, project_root)
 
+            if native_binding:
+                knowledge_cursor.pending.append(turn_dispatch.knowledge_step(
+                    steps[-1], step_payload, action_arguments, progress_delta, partial(completion_catalog, runtime_exposure_layer)))
             if step_tool not in {
                 RESULT_READER_TOOL, "vrcforge_capture_screenshot",
                 "vrcforge_capture_multi_screenshot", "vrcforge_capture_multi_view",

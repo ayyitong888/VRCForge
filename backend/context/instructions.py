@@ -662,9 +662,15 @@ def project_provider_history(
     return projected
 
 
+def knowledge_observation(payload):
+    return native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")))
+
+
 def transient_guidance(related_context):
     if hint := (related_context or {}).get("stallGuidance"):
-        return NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"stallGuidance": hint}, ensure_ascii=False, separators=(",", ":"))
+        return NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+            {"stallGuidance": {**hint, "track": "ephemeral_fault"}}, ensure_ascii=False, separators=(",", ":"))
     return ""
 
 

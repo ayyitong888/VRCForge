@@ -2513,7 +2513,6 @@ RUNTIME_PLANNER = RuntimePlannerService(
     catalog=RUNTIME_CATALOG, catalog_scope=RUNTIME_CATALOG_SCOPE,
     desktop=context_observations.RuntimePlannerDesktopObservation(AGENT_GATEWAY.desktop.desktop_action_observation),
     model=_RUNTIME_PLANNER_MODEL,
-    skill_mains=EXTERNAL_INSTALLED_SKILL_REGISTRY.main_instructions,
     compactor=turn_compaction.TurnCompactor(
         _RUNTIME_PLANNER_TURN, _RUNTIME_PLANNER_MODEL.prepare,
         goal=AGENT_GATEWAY.goal,

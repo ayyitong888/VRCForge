@@ -141,6 +141,7 @@ class TurnEngine:
     checkpoint_recovery: AgentCheckpointRecoveryService
     _runtime_skill_executor: AgentRuntimeSkillExecutor
     project_knowledge: Callable
+    installed_knowledge_index: Callable
     _selection_recorded: contextvars.ContextVar
     signal_background_activity: Callable
     tool_for_name: Callable
