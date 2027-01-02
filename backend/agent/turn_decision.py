@@ -66,15 +66,18 @@ class ReplyDecision:
 
     def publish(self, model_messages, publish_model_messages, turn_id, iterations, *, continuing=False):
         claim = ensure_dict(self.plan.get("completionClaim") or self.plan.get("completion_claim"))
+        without_tool_calls = not self.plan.get("nativeCallIds")
         progress = self.final_candidate and continuing and claim.get("satisfied") is not True
         if progress:
-            # The work continues. Keep this message public, without treating it as a verified final.
             updates = {}
             runtime_events.remember_model_messages(
-                updates, self.plan, turn_id=turn_id, iteration=iterations, from_planner=True,
+                updates, self.plan, turn_id=turn_id, iteration=iterations,
+                from_planner=True, include_finals=not without_tool_calls,
             )
             for message_id, item in updates.items():
-                model_messages[message_id] = {**item, "phase": "commentary"}
+                model_messages[message_id] = (
+                    item if without_tool_calls else {**item, "phase": "commentary"}
+                )
             progress = bool(updates)
         failed_final = (
             (ensure_dict(self.plan.get("completionClaim")).get("satisfied") is False

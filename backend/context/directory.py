@@ -68,15 +68,19 @@ def request_tool_metadata(tools):
 
 def native_definition(tool):
     """The native dispatcher already carries the shared, quoted checkpoint choice."""
+    if tool.block == "core" and tool.write and "checkpointChoice" not in tool.input_schema.get("properties", {}):
+        return resident_definition(tool)
     parameters = deepcopy(dict(tool.input_schema))
     fields = parameters.get("properties", {})
     description = tool_usage_description(tool.name, tool.description, write=tool.write)
+    if tool.write:
+        description = description.removesuffix(CHECKPOINT_GUIDANCE)
     if tool.write and fields.get("checkpointChoice") == checkpoint_choice_schema():
         del fields["checkpointChoice"]
-        description = description.removesuffix(CHECKPOINT_GUIDANCE)
         if tool.mode_targets:
             parameters = mode_schema(*tool.mode_targets, shared_checkpoint=True)
-    return {"name": tool.name, "description": description, "parameters": parameters}
+    return {"name": tool.name, "description": description, "parameters": parameters,
+            **({"batchMode": tool.batch_mode} if tool.write else {})}
 
 
 def _signature(tool, *, full=False):
@@ -91,8 +95,8 @@ def _signature(tool, *, full=False):
     for name, spec in fields.items():
         if name not in required and not full:
             continue
-        if name == "mode" and tool.mode_targets:
-            kind = "|".join(spec["enum"])
+        if (name == "mode" and tool.mode_targets) or (full and tool.write and isinstance(spec, dict) and spec.get("enum")):
+            kind = "|".join(map(str, spec["enum"]))
         else:
             kind = spec.get("type", "any") if isinstance(spec, dict) else "any"
             if isinstance(kind, list):
@@ -105,6 +109,9 @@ def _signature(tool, *, full=False):
 
 def resident_definition(tool):
     definition = {"name": tool.name, "description": tool_usage_description(tool.name, tool.description, write=tool.write)}
+    if tool.write:
+        definition["description"] = definition["description"].removesuffix(CHECKPOINT_GUIDANCE)
+        definition["batchMode"] = tool.batch_mode
     # Alternative required sets cannot be expressed by a flat signature.
     if ("delegate" in tool.capabilities or not tool.input_schema.get("properties")
             or any(key in tool.input_schema for key in ("oneOf", "anyOf", "allOf", "if"))):
@@ -184,7 +191,7 @@ def directory_at_turn_start(cache, tools, base, observe, layer, project, profile
     if not initial:
         return "", changes
     rows = ["Use eligible directory names in call_batch or call_tool without loading. R read, W supervised write, "
-            "RW choose advertised mode (preview reads, apply writes). Batch writes only as listed by call_batch. "
+            "RW choose advertised mode (preview reads, apply writes). Load writer definitions to see batchMode. "
             "S session only via top-level call_tool. Signatures show required inputs, ? optional, ... more fields. "
             "Apply the latest directoryChanges relative to this list. Only current permissions allow calls. "
             "Load a definition for full constraints. Never guess targets or approval."]

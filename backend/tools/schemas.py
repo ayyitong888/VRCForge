@@ -295,7 +295,7 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
                              "description": "Explicitly request ALL tools in the current leaf. Use true only when all tools in that leaf are wanted, with tools:[]; never expands parent categories or other leaves."},
             },
             "examples": [{"tools": []}, {"block": "project_environment/files", "tools": []},
-                         {"block": "project_environment/files", "tools": ["read_installed_skill"]},
+                         {"block": "project_environment/files", "tools": ["list_installed_skills"]},
                          {"block": "project_environment/files", "tools": [], "allTools": True}],
         }
     schema = _contract_shallow_schema(planner_tool_input_contract(name))

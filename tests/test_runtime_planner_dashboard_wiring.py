@@ -130,19 +130,19 @@ def test_queued_mixed_batch_rechecks_installed_skill_and_original_admission(monk
     def route(names, admitted):
         turn = make_native_planner_turn(planner, "Read the selected items")
         calls = [{"id": name, "type": "function", "function": {"name": "call_tool",
-                  "arguments": json.dumps({"tool": name, "arguments": {"activate": True} if name == guide else {}})}} for name in names]
+                  "arguments": json.dumps({"tool": name, "arguments": {"name": guide} if name == "activate_skill" else {}})}} for name in names]
         turn.admit({"role": "assistant", "tool_calls": calls}, tool_names={"call_tool", *admitted})
         plan = planner._llm_plan_agent_turn("", {}, [], exposure_layer="execution", native_turn=turn)
         return plan, turn
 
-    mixed = ["unity_find_assets", guide]
+    mixed = ["unity_find_assets", "activate_skill"]
     plan, turn = route(mixed, mixed)
     assert plan["skillTool"] == "vrcforge_find_assets"
-    assert turn._queued_failure_scopes[guide] == ""
-    assert route([guide], [guide])[0]["skillTool"] == guide
-    assert not route([guide], [])[0]["skillNeeded"]
+    assert turn._queued_failure_scopes["activate_skill"] == ""
+    assert route(["activate_skill"], ["activate_skill"])[0]["skillTool"] == guide
+    assert not route(["activate_skill"], [])[0]["skillNeeded"]
     row["enabled"] = False
-    assert not route([guide], [guide])[0]["skillNeeded"]
+    assert not route(["activate_skill"], ["activate_skill"])[0]["skillNeeded"]
 
 
 def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_request():

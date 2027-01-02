@@ -6,6 +6,7 @@ import pytest
 from agent_runtime_event_projection import project_runtime_turn_event
 from agent_task_loop import AgentTaskLoop
 from backend.agent import unconfirmed
+from backend.agent.turn_decision import ReplyDecision
 from backend.agent.action_policy import native_incomplete_reply_reason
 from backend.agent.completion_feedback import public_issues, public_summary
 from backend.agent.settlement import apply_completion_gates
@@ -49,8 +50,8 @@ def test_ordinary_finals_follow_the_current_checklist_across_a_pause(tmp_path):
     first = run(gateway, tmp_path, message="Compare two files.", maxAgenticTurns=10)
     assert first["plan"]["nextStep"] == "paused"
     assert first["plan"]["businessStatus"]["blockerReason"] == "unfinished_task_todos"
-    messages = first["plan"]["publicMessages"]
-    assert messages and all(m["phase"] == "commentary" and m["text"] == early["content"] for m in messages)
+    assert first["plan"]["publicMessages"] == []
+    assert all(early["content"] not in str(request["messages"]) for request in model.requests[3:])
     pending, = gateway.progress.model_context("native-session", str(tmp_path))["activeTodo"]
     model.replies = iter([
         call("look", READER, {"path": "second.txt"}), early, finish,
@@ -67,7 +68,7 @@ def test_ordinary_finals_follow_the_current_checklist_across_a_pause(tmp_path):
     assert second["plan"]["nextStep"] == "done"
     assert "Compare both files" in str(_feedback(model.requests[7]))
     assert [(m["phase"], m["text"]) for m in second["plan"]["publicMessages"]] == [
-        ("commentary", early["content"]), ("final_answer", "Compared."),
+        ("final_answer", "Compared."),
     ]
 
 
@@ -519,3 +520,41 @@ def test_stored_host_diagnostics_are_private_in_live_and_history_projections():
         assert plan["publicMessages"][1]["text"] == view["timeline"][1]["payload"]["summary"] == "有操作未确认。"
         assert view["timeline"][0]["payload"]["summary"] == reason
     assert raw["plan"]["reply"] == reply and raw["timeline"][1]["payload"]["summary"] == note
+
+
+def test_held_final_answer_is_not_relabelled_as_public_progress():
+    plan = {"planner": "llm", "reply": "The checks are complete."}
+    decision = ReplyDecision(plan, {}, {}, final_candidate=True, held=True)
+    model_messages = {}
+    published = []
+
+    progress = decision.publish(
+        model_messages, lambda rows, **kwargs: published.extend(rows), "turn", 68, continuing=True,
+    )
+
+    assert progress is False
+    assert model_messages == {}
+    assert published == []
+
+
+def test_held_final_keeps_separately_authored_commentary():
+    plan = {
+        "planner": "llm",
+        "reply": "The checks are complete.",
+        "publicMessages": [
+            {"id": "commentary", "text": "I am checking the remaining item.", "phase": "commentary"},
+            {"id": "final", "text": "The checks are complete.", "phase": "final_answer"},
+        ],
+    }
+    decision = ReplyDecision(plan, {}, {}, final_candidate=True, held=True)
+    model_messages = {}
+    published = []
+
+    progress = decision.publish(
+        model_messages, lambda rows, **kwargs: published.extend(rows), "turn", 69, continuing=True,
+    )
+
+    assert progress is True
+    assert list(model_messages) == ["commentary"]
+    assert [row["id"] for row in published] == ["commentary"]
+    assert published[0]["phase"] == "commentary"

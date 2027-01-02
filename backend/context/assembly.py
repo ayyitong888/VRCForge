@@ -325,7 +325,7 @@ def complete_model_information(
                 "toolBlockLoadSyntax=action=skill;"
                 "skill_tool=load_internal_tool_block;skill_params={\"tools\":[\"<exact tool name>\"]}"
             )
-        fields.append('toolBlockSelection=tools is required: {"tools":[]} browses roots; block plus tools=[] browses a category or leaf without loading definitions. To load use, for example, {"block":"project_environment/files","tools":["read_installed_skill"]}. Omit block to combine exact public or model names across leaves. No wildcard or implicit whole-block load. Only if ALL tools in this leaf are wanted, explicitly use {"block":"project_environment/files","tools":[],"allTools":true}; never expands other leaves.')
+        fields.append('toolBlockSelection=tools is required: {"tools":[]} browses roots; block plus tools=[] browses a category or leaf without loading definitions. To load use, for example, {"block":"project_environment/files","tools":["list_installed_skills"]}. Omit block to combine exact public or model names across leaves. No wildcard or implicit whole-block load. Only if ALL tools in this leaf are wanted, explicitly use {"block":"project_environment/files","tools":[],"allTools":true}; never expands other leaves.')
     outcome = ensure_dict(step.get("outcome"))
     if outcome:
         fields.append(
@@ -936,10 +936,9 @@ def complete_runtime_context_parts(inputs, observe: dict[str, object], *,
                                    ensure_ascii=False, separators=(",", ":")))
             reader = tool_contracts.resolve_catalog_tool((*catalog.visible_tools, *catalog.routable_tools), "vrcforge_read_installed_skill")
             if reader is not None:
-                recipe = json.dumps({"block": reader.block, "tools": [reader.name]}, ensure_ascii=False, separators=(",", ":"))
-                lines.append(f"Load the guide reader if needed with {recipe}. Call {reader.name} with name, and file for a declared support file.")
+                lines.append(f"Read a guide directly with {reader.name} using name, and file for a declared support file.")
             if exposure_layer == "execution" and project_context_active and not context_instructions._read_only_runtime_constraint(observe):
-                lines.append("Reading a guide keeps the current tools. To load an available agentic Skill's domain guidance, call its name with activate=true. Tool recommendations are discovery hints; only explicit read_only or disallowedTools metadata constrains dispatch. To leave an active read-only or deny guard, call exit_skill with its Skill name and a reason.")
+                lines.append("Reading a guide keeps the current tools. To activate available domain guidance, call activate_skill with its name and optional arguments. Tool recommendations are discovery hints; only explicit read_only or disallowedTools metadata constrains dispatch. To leave an active read-only or deny guard, call exit_skill with its Skill name and a reason.")
     return stable_lines, turn_lines
 
 

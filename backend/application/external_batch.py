@@ -28,14 +28,16 @@ NAME = "vrcforge_call_batch"
 
 def _dispatchers(operations):
     single = single_dispatcher(operations, True, None)
-    return single, batch_dispatcher(single, operations, preview_refs=False)
+    return single, batch_dispatcher(single, preview_refs=False)
 
 
 def descriptor(catalog, entries):
     operations = list(batch_operations(catalog, (entry for entry in entries if entry[1])))
     _, batch = _dispatchers(operations)
     schema = _request_schema(batch)
-    return batch_descriptor(NAME, batch, schema)
+    result = batch_descriptor(NAME, batch, schema)
+    result["_meta"]["batchMode"] = {tool.name: tool.batch_mode for tool in operations}
+    return result
 
 
 def _request_schema(batch):

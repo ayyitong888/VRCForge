@@ -21,7 +21,7 @@ from backend.context import child_instructions
 from backend.context import instructions as context_instructions
 from backend.context import observations
 from backend.context import selection as tool_selection
-from backend.skills.scope import ACTIVATION_SCHEMA, tool_block_reason
+from backend.skills.scope import ACTIVATE_SKILL_SCHEMA, tool_block_reason
 from backend.context.directory import (
     request_tool_metadata, directory_at_turn_start, resident_definition, native_definition, share_resident_inputs, web_research_tools,
 )
@@ -189,15 +189,15 @@ def build_native_plan_request(
         skills = catalog.skills
         if queued_names is not None and queued_names - occupied:
             skills = inputs.catalog.read(exposure_layer, project_context_active=project_context_active).skills
-        selected.extend(tool_contracts.PlannerTool(
-            skill.name,
-            "When to use: activate to load this Skill's domain guidance for the task; when NOT to use: "
-            "for unrelated tasks, use read_installed_skill for a reference. Recommendations are hints; "
-            "Harness enforces explicit read_only and disallowedTools. Activation never authorizes writes. "
-            + skill.description,
-            "runtime/skill", effect=ToolEffect.SESSION, input_schema=ACTIVATION_SCHEMA,
-        ) for skill in skills if skill.instruction_only and skill.enabled and skill.available
-            and not skill.disable_model_invocation and skill.name not in occupied)
+        activatable = [skill for skill in skills if skill.instruction_only and skill.enabled and skill.available
+                       and not skill.disable_model_invocation and skill.name not in occupied]
+        if activatable and "activate_skill" not in occupied:
+            selected.append(tool_contracts.PlannerTool(
+                "activate_skill",
+                "When to use: activate a named Skill. When NOT to use: reference reads. "
+                "Negative example: granting write access.",
+                "runtime/skill", effect=ToolEffect.SESSION, input_schema=ACTIVATE_SKILL_SCHEMA,
+            ))
     # Earlier batch calls retain identities for dispatch rejection; current inventory mirrors that policy.
     history_selection = selected
     policy = observe.get("skillPolicy")
@@ -263,7 +263,7 @@ def build_native_plan_request(
         ("load_internal_tool_block", 'When to use: omit block to load exact public names from Skills or model names across leaves together in tools. Exact names load once from their owners. Check unavailableTools. Follow nextCall for more candidates. Search across sources with short English task keywords, e.g. {"query":"change Animator state speed","tools":[]}. Effective query limit is 160 characters; longer input uses the first whole keywords within that limit and reports queryTruncated=true. Search by operation and target. For independent tasks pass {"queries":["inspect material","find object"],"tools":[]}. Page each result separately when nextCall is present. Check candidate inputs and exclusions before deciding a capability is unavailable. Inspection and explicit preview queries remain read-only. Results include full leaf paths and exact tool names. Use currently available tools from alreadyLoadedTools; copy loadCall.tools exactly to load missing definitions. If no match, omit block to browse roots, e.g. {"tools":[]}; copy an exact root or leaf ID from the tree or enum. allTools:true loads one exact leaf. For call_tool use only the returned model names and parameters. When NOT to use: guess a block, repeat loaded definitions, execute a tool or grant approval. Negative example: mentioning a tool is not an instruction to load it.'),
         ("unload_internal_tool_block", "When to use: unload one selected tool leaf. When NOT to use: execute tools or erase conversation evidence. Negative example: unloading does not undo an asset edit."),
     ) if inputs.catalog.allows("vrcforge_" + name)]
-    dispatchers = (dispatcher, tool_selection.batch_dispatcher(dispatcher, dispatch_tools), control)
+    dispatchers = (dispatcher, tool_selection.batch_dispatcher(dispatcher), control)
     if dispatch_only:
         # Queued calls still use fresh schemas and authority, but no model
         # request, history projection, or request composition is needed.
@@ -506,7 +506,7 @@ def build_native_plan_request(
             if retained:
                 payload["loadedToolDefinitionsMode"] = "delta"
             projected_messages.append(native_runtime_observation(
-                marker + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))))
+                marker + json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))))
     state_message = {
         "role": "system",
         "content": NATIVE_RUNTIME_STATE_PREFIX + json.dumps(state, ensure_ascii=False, separators=(",", ":")),

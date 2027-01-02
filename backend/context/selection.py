@@ -44,20 +44,8 @@ def single_dispatcher(tools, child_read_only, checkpoint_choice_schema):
                 **({} if child_read_only else {"checkpoint_choice": checkpoint_choice_schema})}})
 
 
-def batch_dispatcher(single, tools, *, preview_refs=True):
+def batch_dispatcher(single, *, preview_refs=True):
     fields = single.input_schema["properties"]
-    transaction = tool_contracts.resolve_catalog_tool(tools, TRANSACTION)
-    availability = ""
-    if transaction and transaction.write and transaction.runtime_name == TRANSACTION:
-        writers = ", ".join(tool.name for tool in tools if tool.write and not tool.batch_boundary and tool is not transaction)
-        if writers:
-            availability += f"Supervised writers eligible for group preflight: {writers}. "
-        limit = transaction.input_schema.get("properties", {}).get("steps", {}).get("maxItems")
-        bound = f" (up to {limit} operations)" if limit else ""
-        availability += f"Keep {transaction.name}{bound} in its own group, separate from other writers. "
-    independent = ", ".join(tool.name for tool in tools if tool.write and tool.batch_independent)
-    if independent:
-        availability += f"Independent writers: {independent}. Isolate each for its own approval and recovery. "
     key = {"type": "string", "minLength": 1}
     progress = fields.get("progressDelta")
     if progress:
@@ -78,13 +66,14 @@ def batch_dispatcher(single, tools, *, preview_refs=True):
         "call_batch",
         "When to use: two or more decided operations. Independent read-only operations may overlap. "
         "Use visible names and flat steps {id,tool,arguments}" + preview_hint + ". "
-        "Reads (including advertised mode=preview) may follow or separate writes. Only listed writers qualify for batch use. "
-        f"{availability}Adjacent group-capable writes share a checkpoint by default. "
+        "Reads (including advertised mode=preview) may follow or separate writes. Follow each writer's batchMode. "
+        "Adjacent group writes share a checkpoint. Keep transaction_only together apart from group writes. "
+        "Isolate each independent write for separate approval and recovery. Use separate_only outside batches. "
         "Use different atomicityGroup values for separate commits. Each named group must be contiguous and share recovery. "
         'Use {"$from":"earlier-id","pointer":"/field"} for a verified public value, never for a new decision. '
         "A following read can use a published /nextOffset or /nextTextOffset even on a partial page. "
         "When NOT to use: one action, a new decision, unsafely reversible high-level composite writes or nested dispatch. "
-        "Negative example: never put session controls or unlisted writers in steps. Use separate top-level calls.",
+        "Negative example: never put session controls or separate_only writers in steps. Use separate top-level calls.",
         "runtime/dispatch", effect=ToolEffect.SESSION,
         input_schema={"type": "object", "additionalProperties": False, "required": ["steps"],
                       "properties": {"steps": {"type": "array", "minItems": 1, "items": step},
@@ -253,6 +242,7 @@ def model_operation(name, arguments, tools, *, catalog=None):
 
 
 def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
+    scope = catalog
     skill_policy = None
     if isinstance(catalog, ToolRecoveryScope):
         skill_policy, catalog = catalog.skill_policy, catalog.catalog
@@ -369,7 +359,7 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
             values = arguments.get("arguments")
             if not isinstance(values, dict):
                 return reject("type", "Correction arguments must be an object.")
-            decoded, error = model_tool_payload("call_tool", {"tool": targets[0].name, "arguments": values}, tools)
+            decoded, error = model_tool_payload("call_tool", {"tool": targets[0].name, "arguments": values}, tools, catalog=scope)
             if error:
                 return None, error
             return {**decoded, "correction_for_action_id": arguments["correction_for_action_id"],
@@ -404,7 +394,19 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
             schema["required"] = ["mode", *schema.get("required", [])]
         return None, {**validation, "kind": kind, "tool": advertised.name,
                       "inputSchema": schema, "arguments": arguments}
-    if tool.runtime_name == "vrcforge_execute_transaction":
+    # Queue classification has no catalog and sees the session operation itself.
+    if advertised.category == "runtime/skill" and catalog is not None:
+        requested = str(arguments.get("name") or "").strip()
+        matches = [skill for skill in catalog.skills
+                   if skill.name == requested and skill.instruction_only and skill.enabled and skill.available
+                   and not skill.disable_model_invocation]
+        if len(matches) != 1 or tool_contracts.resolve_catalog_tool((*catalog.visible_tools, *catalog.routable_tools), requested):
+            return reject("skill_not_available", "Choose one available Skill by its exact listed name.", path="name")
+        if tool_block_reason(skill_policy, matches[0], is_write=False):
+            return reject("tool_not_visible", "The active Skill policy does not allow this activation.", path="name")
+        name = matches[0].name
+        arguments = {"activate": True, "arguments": arguments.get("arguments") or {}}
+    if tool.runtime_name == TRANSACTION:
         from backend.unity.transaction_contract import OPERATIONS
 
         writers = {target.runtime_name for item in tools for target in item.mode_targets or (item,) if target.write}

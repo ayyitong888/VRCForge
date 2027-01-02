@@ -106,11 +106,9 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     browse = {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {"tools": []}}
     records = []
     responses = [
-        {"action": "skill", "skill_tool": name, "skill_params": {"activate": True}},
+        {"action": "skill", "skill_tool": "activate_skill", "skill_params": {"name": name}},
         browse,
         {"assistant_text": "Finished reviewing the activated Skill."},
-        {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {
-            "block": "project_environment/files", "tools": ["read_installed_skill"]}},
         {"action": "skill", "skill_tool": "read_installed_skill", "skill_params": {"name": name}},
         {"assistant_text": "Finished reading the installed Skill."},
     ]
@@ -130,7 +128,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     assert activated["steps"][0]["status"] == "loaded"
     browse_step = activated["steps"][1]
     assert browse_step["status"] == "executed"
-    assert [step["tool"] for step in read["steps"]] == ["vrcforge_load_internal_tool_block", "vrcforge_read_installed_skill"]
+    assert [step["tool"] for step in read["steps"]] == ["vrcforge_read_installed_skill"]
     assert read["steps"][-1]["status"] == "executed"
     assert len(records) == len(responses)
 
@@ -162,7 +160,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     activation = observation(records[1], "call-1")
     first = activation["observation"]
     later = observation(records[2], "call-1")["observation"]
-    ordinary = observation(records[-1], "call-5")
+    ordinary = observation(records[-1], "call-4")
     if paged:
         marker = "默认穿搭取自用户选择"
         assert "modelInformationPage=" in first

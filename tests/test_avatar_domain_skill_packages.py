@@ -97,8 +97,11 @@ def test_native_turn_can_consult_wardrobe_animation_and_menu_without_exiting(tmp
                for suffix in ("wardrobe", "animation", "expression-menu")]
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("NO_PROXY", "*")
-    responses = [{"action": "skill", "skill_tool": path.name, "skill_params": {"activate": True}}
+    responses = [{"action": "skill", "skill_tool": "activate_skill",
+                  "skill_params": {"name": path.name, "arguments": {"source": "explicit"}}}
                  for path in sources] + [{"assistant_text": "Reviewed the three guides."}]
+    responses.insert(-1, {"action": "skill", "skill_tool": "vrcforge_exit_skill",
+                          "skill_params": {"name": sources[-1].name, "reason": "The three guide reads are complete."}})
     records = []
     with _planner_loopback(responses, records, native=True) as url, _isolated_gateway(tmp_path) as gateway:
         _install_sources(tmp_path, gateway, sources)
@@ -112,20 +115,21 @@ def test_native_turn_can_consult_wardrobe_animation_and_menu_without_exiting(tmp
                 "sessionId": "three-guides", "clientTurnId": "consult", "maxAgenticTurns": 5,
             })
     assert [(step["tool"], step["status"]) for step in result["steps"]] == [
-        (path.name, "loaded") for path in sources
+        *((path.name, "loaded") for path in sources), ("vrcforge_exit_skill", "executed"),
     ]
-    # A turn can proceed without activating a guide. Check the first request separately.
+    # The first request exposes one activation entry while guide bodies remain lazy.
     descriptions = {
         tool["name"]: tool["description"]
         for message in records[0]["body"]["messages"]
         if str(message.get("content")).startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
         for tool in json.loads(message["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]).get("activatedToolDefinitions", [])
     }
-    assert "Patch Success" in descriptions["face-tracking-installation"]
-    assert "Add Property" in descriptions["vrcforge-avatar-animation"]
-    assert "没动素体" in descriptions["vrcforge-avatar-wardrobe"]
+    assert "activate_skill" in descriptions
+    assert not {path.name for path in sources} & set(descriptions)
     inputs = [json.loads(message["content"])["observations"][0]["observation"]
               for message in records[-1]["body"]["messages"] if message.get("tool_call_id")]
+    inputs = [text for text in inputs if any(parse_skill_markdown(path / "SKILL.md")["body"].splitlines()[0] in text
+                                             for path in sources)]
     assert [text.replace("\r\n", "\n") for text in inputs] == [
         parse_skill_markdown(path / "SKILL.md")["body"].replace("\r\n", "\n") for path in sources
     ]

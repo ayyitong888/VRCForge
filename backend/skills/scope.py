@@ -8,6 +8,14 @@ ACTIVATION_SCHEMA = {
     "additionalProperties": True,
 }
 
+ACTIVATE_SKILL_SCHEMA = {
+    "type": "object", "required": ["name"], "additionalProperties": False,
+    "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "arguments": {"type": "object", "additionalProperties": True},
+    },
+}
+
 
 def _tool_names(items):
     return list(dict.fromkeys(name for item in items or () if (name := str(item or "").strip()[:160])))

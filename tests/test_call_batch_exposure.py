@@ -1,11 +1,14 @@
 """The batch transport carries no extra tool authority."""
 from dataclasses import replace
+import hashlib
+import threading
 import json
 
 import pytest
 
 from backend.agent.planner import RuntimePlannerService
-from backend.context.native import build_native_plan_request
+from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, NATIVE_RUNTIME_CONTEXT_PREFIX
+from backend.context.native import build_native_plan_request, loaded_native_tool_definitions
 from backend.context.selection import current_authority, model_tool_payload
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from backend.tools.schemas import validate_planner_tool_arguments
@@ -168,7 +171,9 @@ def test_live_writer_owns_independent_and_shared_execution_separately(shared):
     request, tools = project(catalog)
     text = next(row["function"]["description"] for row in request["tools"] if row["function"]["name"] == "call_batch")
     assert "vrcforge_execute_transaction" not in text and "mode=preview" in text
-    assert "Independent writers: edit" in text and "group preflight: edit" not in text
+    assert "batchMode" in text and writer.name not in text
+    definition, = loaded_native_tool_definitions([writer])
+    assert definition["batchMode"] == ("group" if shared else "independent")
     first = {"id": "a", "tool": WRITE.name, "arguments": {"mode": "apply"}}
     second = {**first, "id": "b"}
     independent = json.dumps({"steps": [{**first, "atomicityGroup": "x"}, {**second, "atomicityGroup": "y"}]})
@@ -182,13 +187,51 @@ def test_live_writer_owns_independent_and_shared_execution_separately(shared):
         transaction = PlannerTool("public_transaction", "Apply.", "write", NAME, write=True, input_schema=SCHEMA)
         catalog = replace(catalog, visible_tools=(*catalog.visible_tools, transaction))
         request, tools = project(catalog)
-        text = next(row["function"]["description"] for row in request["tools"] if row["function"]["name"] == "call_batch")
-        assert "public_transaction" in text and "group preflight: edit" in text
+        assert text == next(row["function"]["description"] for row in request["tools"] if row["function"]["name"] == "call_batch")
         assert not any(step.independent for step in parse_batch(same, tools, catalog)[0])
     else:
         with pytest.raises(BatchError, match="invalid_group"):
             parse_batch(same, tools, catalog)
     assert all(step.independent != shared for step in parse_batch(implicit, tools, catalog)[0])
+
+
+def test_loading_writers_appends_batch_modes_without_changing_native_tools():
+    from backend.unity.transaction_contract import NAME
+    from responses_native_protocol import flat_function_tools
+
+    writers = (
+        replace(WRITE, batch_independent=True),
+        replace(WRITE, name="txn", runtime_name=NAME),
+        replace(WRITE, name="grouped", runtime_name="shared", batch_boundary=""),
+        replace(WRITE, name="solo", runtime_name="solo"),
+        replace(WRITE, name="dual", runtime_name="dual", batch_boundary="", batch_independent=True),
+        replace(WRITE, name="other", runtime_name="other", batch_independent=True),
+    )
+    # A leaf outside the always-callable directory exposes only explicitly loaded names.
+    catalog = PlannerCatalogSnapshot(visible_tools=tuple(replace(w, block="custom/tools") for w in writers))
+    planner = RuntimePlannerService(catalog=FakeCatalog(planning=catalog), desktop=None)
+    state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock()))
+    history, modes, tools_bytes = [], {}, []
+    for count in (0, 1, 3, 6):
+        if count:
+            state.load_internal_tool_block_selected("s", "custom/tools", [w.name for w in writers[:count]])
+        request, _ = build_native_plan_request(planner.projection, history, exposure_layer="execution",
+            observe={"internalToolSelections": state.internal_tool_selections("s")},
+            internal_tool_blocks=state.internal_tool_blocks("s"), project_context_active=True,
+            project_path="", global_instructions="", project_instructions="")
+        tools_bytes.append(json.dumps(flat_function_tools(request["tools"]), ensure_ascii=False, separators=(",", ":")).encode())
+        assert request["messages"][:len(history)] == history
+        for message in request["messages"][len(history):]:
+            if "loadedToolDefinitions" in message.get("content", ""):
+                payload = json.loads(message["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+                for definition in payload["loadedToolDefinitions"]:
+                    assert definition["name"] not in modes
+                    modes[definition["name"]] = definition["batchMode"]
+        assert len(modes) == count
+        history = request["messages"]
+    assert len({hashlib.sha256(data).digest() for data in tools_bytes}) == 1
+    assert modes == {"edit": "independent", "txn": "transaction_only", "grouped": "group",
+                     "solo": "separate_only", "dual": "group", "other": "independent"}
 
 
 def test_project_binding_applies_before_dispatch_and_after_resolving_fields(tmp_path):

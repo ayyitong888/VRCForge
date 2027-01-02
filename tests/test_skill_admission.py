@@ -236,6 +236,7 @@ def test_three_head_skills_complete_native_activation_and_unlocked_admission() -
         "avatar-head-swap-gesture-only",
     )
     gateway = composition.AGENT_GATEWAY
+    catalog = composition.create_runtime_planner_catalog().read("execution", project_context_active=True)
     registry = {skill["name"]: skill for skill in gateway.skills.build_skill_registry()["skills"]}
 
     for name in names:
@@ -258,7 +259,7 @@ def test_three_head_skills_complete_native_activation_and_unlocked_admission() -
             project_instructions="",
         )
         action, rejection = model_tool_payload(
-            "call_tool", {"tool": name, "arguments": {"activate": True}}, native_tools,
+            "activate_skill", {"name": name}, native_tools, catalog=catalog,
         )
         assert rejection is None and action["skill_tool"] == name
 
@@ -348,7 +349,8 @@ def test_face_merge_remains_activatable_when_optional_build_tool_is_hidden(monke
         project_instructions="",
     )
     action, rejection = model_tool_payload(
-        "call_tool", {"tool": name, "arguments": {"activate": True}}, native_tools,
+        "activate_skill", {"name": name}, native_tools,
+        catalog=composition.create_runtime_planner_catalog().read("execution", project_context_active=True),
     )
     assert rejection is None and action["skill_tool"] == name
     loaded = gateway.runtime_skills.execute(name, action["skill_params"], "skill-admission-test")

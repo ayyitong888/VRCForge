@@ -7,6 +7,7 @@ from agent_handoff_operations import lookup_native_handoff_receipt
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX as PREFIX
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result
 from backend.context.budget import project_native_history
+from responses_native_protocol import build_responses_input
 from backend.context.observations import sanitize_planner_observation_text
 
 
@@ -46,23 +47,43 @@ def test_under_pressure_retire_only_closed_pairs_with_an_exact_recovery_key():
              "runtimeTurnMedia": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}
     raw.insert(11, media)
     actual = project(raw)
-    assert len(actual) < len(raw)
     full = project(raw, session="")
-    assert actual[0] == raw[0] and media in actual and actual[-4:] == full[-4:]
-    history = [json.loads(m["content"][len(PREFIX):]) for m in actual
-               if m.get("role") == "assistant" and m["content"].startswith(PREFIX)]
-    entries = [evt for note in history for evt in note.get("priorToolEvents", [])]
-    assert entries and entries[0]["callId"] == "record-0"
-    assert entries[0]["observations"][0]["readback"] == {"weight": 0}
-    assert "checkpoint-0" in json.dumps(entries[0]) and "Working 0" in json.dumps(history)
-    assert "encrypted_content" not in json.dumps(history)
+    assert len(actual) == len(raw) and actual[0] == raw[0] and media in actual and actual[-4:] == full[-4:]
+    assert [r for r in actual if r["role"] != "tool"] == [r for r in full if r["role"] != "tool"]
+    wire = build_responses_input(actual)
+    ids = [r["call_id"] for r in wire if r.get("type") == "function_call"]
+    assert ids == [r["call_id"] for r in wire if r.get("type") == "function_call_output"]
+    assert ids == [r["tool_call_id"] for r in raw if r["role"] == "tool"]
+    first = json.loads(actual[2]["content"])
+    assert first["observations"][0]["actionId"] == "action-0"
+    assert first["observations"][0]["checkpointId"] == "checkpoint-0"
+    assert first["observations"][0]["readback"] == {"weight": 0}
+    assert "read_tool_result" in actual[2]["content"] and "executionId=callId" in actual[2]["content"]
+    assert "observation" not in first["observations"][0]
     assert all(raw[i] in actual for i in (4, 6, 8))
     with bind_tool_result_context("s", "later", "", [], handoff_lookup=lambda _, key:
                                   lookup_native_handoff_receipt({"messages": raw}, key)):
-        result = read_tool_result({"executionId": entries[0]["callId"]}, sanitize=sanitize_planner_observation_text)
+        result = read_tool_result({"executionId": actual[2]["tool_call_id"]}, sanitize=sanitize_planner_observation_text)
         assert "value:0 " in result["text"]
     assert raw[:11] + raw[12:] == pristine
-    assert len(full) == len(raw)
+
+
+def test_sealed_parallel_results_drop_old_schemas_without_rewriting_calls():
+    raw = example()
+    other_call, other_result = raw[9:11]
+    del raw[9:11]
+    raw[1]["tool_calls"].extend(other_call["tool_calls"])
+    raw.insert(3, other_result)
+    item = json.loads(raw[3]["content"])["observations"][0]
+    item.update(references=["unused"], loadedToolDefinitions=[{"name": "old", "parameters": {"a": "text"}}])
+    raw[3]["content"] = json.dumps({"observations": [item]})
+    sent = project(raw)
+    assert sent[1] == project(raw, session="")[1]
+    assert [r["tool_call_id"] for r in sent[2:4]] == [c["id"] for c in raw[1]["tool_calls"]]
+    for r in sent[2:4]:
+        assert "observation" not in json.loads(r["content"])["observations"][0]
+        assert "references" not in r["content"] and "loadedToolDefinitions" not in r["content"]
+        assert "historicalSchemasWithoutDescriptions" not in r["content"]
 
 
 def test_extra_metadata_and_new_settled_statuses_do_not_block_retirement():
@@ -80,7 +101,7 @@ def test_extra_metadata_and_new_settled_statuses_do_not_block_retirement():
     sent = project(raw)
     assert raw[2] not in sent
     assert all(raw[2 + 2 * i] in sent for i in range(1, 8))
-    first = json.loads(sent[1]["content"][len(PREFIX):])["priorToolEvents"][0]
+    first = json.loads(sent[2]["content"])
     assert first["observations"][0]["outcome"]["status"] == "verified"
 
 
@@ -93,8 +114,9 @@ def test_delivered_page_with_a_read_pointer_keeps_truncation_evidence_and_does_n
                     handoffReceipt={"resultRef": "r1"} if i == 0 else {})
         row["content"] = json.dumps({"observations": [item]})
     sent = project(raw)
-    first = json.loads(sent[1]["content"][len(PREFIX):])["priorToolEvents"][0]["observations"][0]
+    first = json.loads(sent[2]["content"])["observations"][0]
     assert first["outcome"]["status"] == "truncated"
+    assert "checkpointId" not in first
     assert raw[10] in sent
 
 
@@ -116,13 +138,11 @@ def test_orphan_and_multiple_calls_are_never_split():
     raw[1]["tool_calls"].append({"id": "orphan", "type": "function", "function": {"name": "read", "arguments": "{}"}})
     actual = project(raw)
     assert actual[1:3] == project(raw, session="")[1:3]
-    assert all("record-0" not in r["content"] for r in actual if (r.get("content") or "").startswith(PREFIX))
 
 
 def test_appending_calls_never_changes_a_sealed_prefix_or_splits_the_live_tail():
     raw = example()
-    # Consecutive tool-only calls share a message within a bucket. Include
-    # plain reads so the lighter page projection also seals during the replay.
+    # Include plain reads so the lighter page projection also seals during the replay.
     for i in range(1, len(raw), 2):
         raw[i]["content"] = None
         if i % 6 == 5:
@@ -139,7 +159,7 @@ def test_appending_calls_never_changes_a_sealed_prefix_or_splits_the_live_tail()
         encoded = [json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode() for row in sent]
         assert encoded[:len(sealed)] == sealed
         fence = max((i + 1 for i, row in enumerate(sent)
-                     if row["role"] == "assistant" and (row.get("content") or "").startswith(PREFIX)), default=0)
+                     if row["role"] == "tool" and "observation" not in json.loads(row["content"])["observations"][0]), default=0)
         if fence > len(sealed):
             changed += 1
             sealed = encoded[:fence]
@@ -156,18 +176,18 @@ def test_sealed_duplicate_evidence_has_a_visible_source_and_preserves_each_execu
         if i == 7:
             item["runtimeTool"] = "other"
         row["content"] = json.dumps({"observations": [item]})
-    entries = {event["callId"]: event["observations"][0] for message in project(raw)
-               if (message.get("content") or "").startswith(PREFIX)
-               for event in json.loads(message["content"][len(PREFIX):])["priorToolEvents"]}
+    entries = {message["tool_call_id"]: json.loads(message["content"])["observations"][0]
+               for message in project(raw) if message["role"] == "tool"}
     first, repeated = entries["record-0"], entries["record-5"]
     assert repeated["sameFactsAs"] == first["factsId"]
+    assert repeated["actionId"] == "action-5" and repeated["checkpointId"] == "checkpoint-5"
     assert first["readback"] == {"weight": 10} and first["readbackEvidence"]["verified"]
-    assert repeated["executionId"] == "executed-5" and repeated["checkpointId"] == "checkpoint-5"
+    assert "summary" not in repeated and "readback" not in repeated
     assert repeated["outcome"]["persistenceState"] == "persisted"
     assert isinstance(entries["record-6"]["readback"]["weight"], float)
     assert entries["record-7"]["readback"] == {"weight": 10}
     # A cropped history cannot retain a pointer to an absent earlier receipt.
-    assert '"sameFactsAs"' not in project(raw[11:])[0]["content"]
+    assert '"sameFactsAs"' not in project(raw[11:])[1]["content"]
 
 
 def test_provider_copies_cannot_move_a_bucket_after_initial_pressure():
@@ -179,9 +199,8 @@ def test_provider_copies_cannot_move_a_bucket_after_initial_pressure():
         message.pop("responses_output", None)
 
     def closures(messages):
-        return [[event["callId"] for m in project(messages[:end])
-                 if (m.get("content") or "").startswith(PREFIX)
-                 for event in json.loads(m["content"][len(PREFIX):])["priorToolEvents"]]
+        return [[m["tool_call_id"] for m in project(messages[:end]) if m["role"] == "tool"
+                 and "observation" not in json.loads(m["content"])["observations"][0]]
                 for end in range(25, len(messages) + 1, 2)]
 
     assert closures(raw) == closures(plain)

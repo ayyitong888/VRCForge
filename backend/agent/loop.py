@@ -1418,6 +1418,8 @@ def run_turn_body(
                 plan, terminal_assessment, ensure_dict(terminal_assessment.get("completionGate")),
                 final_candidate=final_candidate, held=delegated_wait or bool(incomplete_reply_reason),
             )
+            if native_binding and decision.final_candidate and decision.held:
+                native_turn.discard_unconfirmed_final()
             poll_target = decision.prepare_poll(model_messages, turn_id, iterations)
             if poll_route := owned_poll_route(poll_target):
                 poll_tool, poll_arguments, shell_poll = poll_route

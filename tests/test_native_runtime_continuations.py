@@ -645,12 +645,13 @@ def test_question_answer_keeps_the_original_checklist_through_both_final_formats
     assert reads == ["a.txt", "b.txt"]
     assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == "Compared both files."
     assert [(m["phase"], m["text"]) for m in result["plan"]["publicMessages"]] == [
-        ("commentary", "Only A again."), ("final_answer", "Compared both files."),
+        ("final_answer", "Compared both files."),
     ]
     correction, = [m for m in requests[4]["messages"] if m.get("tool_call_id") == "early"]
     assert "Compare the other file" in correction["content"]
     assert any(m["role"] == "system" and "unfinished_task_todos" in str(m["content"])
                for m in requests[5]["messages"])
+    assert all(m.get("content") != "Only A again." for m in requests[5]["messages"])
 
 
 def test_repeated_question_finals_pause_instead_of_marking_the_task_done(tmp_path):

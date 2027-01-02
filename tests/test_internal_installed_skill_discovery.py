@@ -16,7 +16,8 @@ from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, Planne
 from backend.agent.contracts import PlannerModelResult
 from backend.agent.planner import RuntimePlannerService
 from backend.context.native import build_native_plan_request
-from backend.context.selection import model_tool_payload
+from backend.context.selection import ToolRecoveryScope, model_tool_payload
+from backend.skills.scope import ACTIVATE_SKILL_SCHEMA
 
 
 @pytest.fixture
@@ -49,7 +50,8 @@ def test_general_planning_provider_receives_compact_guide_metadata(installed_gui
     assert "连接引导与日常排障" in prompts[0]
     assert "read_installed_skill" in prompts[0]
     assert "project_environment/files" in prompts[0]
-    assert '{"block":"project_environment/files","tools":["read_installed_skill"]}' in prompts[0]
+    assert "Read a guide directly with read_installed_skill" in prompts[0]
+    assert '{"block":"project_environment/files","tools":["read_installed_skill"]}' not in prompts[0]
     assert "# Purpose and triggering" not in prompts[0]  # Full instructions stay lazy.
     snapshot = app.create_runtime_planner_catalog().read("planning", project_context_active=False)
     names = {tool.runtime_name for tool in snapshot.visible_tools}
@@ -132,16 +134,48 @@ def test_model_skill_activation_requires_intent_and_exposes_effective_scope(inst
         )
 
     before, tools = request()
+    activation_tools = [tool for tool in tools if tool.category == "runtime/skill"]
+    assert [tool.name for tool in activation_tools] == ["activate_skill"]
+    activated_definitions = []
+    for message in before.get("messages", []):
+        content = message.get("content")
+        if isinstance(content, str) and "activatedToolDefinitions" in content:
+            activated_definitions.extend(json.loads(content.split(": ", 1)[-1]).get("activatedToolDefinitions", []))
+    activated_names = {definition["name"] for definition in activated_definitions}
+    skill_catalog = planner.catalog_view.read("execution", project_context_active=True)
+    skill_names = {skill.name for skill in skill_catalog.skills}
+    assert "activate_skill" in activated_names
+    assert not skill_names.intersection(activated_names)
+    assert len(json.dumps(activated_definitions, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) < 1000
+    reader = next(tool for tool in tools if tool.runtime_name == "vrcforge_read_installed_skill")
+    assert reader.block == "core"
+
+    activation, rejection = model_tool_payload(
+        "activate_skill", {"name": SKILL_NAME, "arguments": {"source": "explicit"}}, tools,
+        catalog=skill_catalog,
+    )
+    assert not rejection
+    assert activation["skill_tool"] == SKILL_NAME
+    assert activation["skill_params"] == {"activate": True, "arguments": {"source": "explicit"}}
+    policy_scope = ToolRecoveryScope(skill_catalog, {"disallowedTools": [SKILL_NAME]})
+    _, rejection = model_tool_payload("activate_skill", {"name": SKILL_NAME}, tools, catalog=policy_scope)
+    assert rejection and rejection["issues"][0]["code"] == "tool_not_visible"
+    registered = PlannerTool("activate_skill", "Registered read operation.", "read/debug", write=False,
+                             input_schema=ACTIVATE_SKILL_SCHEMA)
+    registered_action, rejection = model_tool_payload("activate_skill", {"name": "custom-target"}, [registered],
+                                                       catalog=skill_catalog)
+    assert not rejection
+    assert registered_action["skill_tool"] == "activate_skill"
+    assert registered_action["skill_params"] == {"name": "custom-target"}
+
     loader = next(tool for tool in tools if tool.name == "load_internal_tool_block")
     _, rejection = model_tool_payload("call_tool", {"tool": loader.runtime_name, "arguments": {"tools": []}}, tools)
     assert rejection["issues"][0]["code"] == "tool_not_visible"
-    for args in ({}, {"activate": False}):
-        _, rejection = model_tool_payload("call_tool", {"tool": SKILL_NAME, "arguments": args}, tools)
-        assert rejection and rejection["issues"][0]["path"] == "activate"
-    action, rejection = model_tool_payload(
-        "call_tool", {"tool": SKILL_NAME, "arguments": {"activate": True}}, tools,
-    )
-    assert not rejection and action["skill_tool"] == SKILL_NAME
+    for args in ({}, {"name": ""}, {"name": SKILL_NAME, "arguments": None}):
+        _, rejection = model_tool_payload("activate_skill", args, tools, catalog=skill_catalog)
+        assert rejection
+    _, rejection = model_tool_payload("activate_skill", {"name": "missing-skill"}, tools, catalog=skill_catalog)
+    assert rejection and rejection["issues"][0]["path"] == "name"
     assert SKILL_NAME not in {tool.name for tool in request("planning")[1]}
     loop.activate_skill_policy(name=SKILL_NAME, allowed_tools=["vrcforge_list_directory"],
                                recommended_tools=["vrcforge_list_directory"], disallowed_tools=[])
@@ -214,8 +248,8 @@ def test_execution_request_activates_only_instruction_groups_with_real_body(inst
 
     activated_names = {row["name"] for row in activated}
     assert empty_groups.isdisjoint(activated_names)
-    assert {"modular-avatar-toolkit", "avatar-head-swap", "face-tracking-four-piece-merge"} <= activated_names
-    assert SKILL_NAME in activated_names
+    assert "activate_skill" in activated_names
+    assert not ({skill["name"] for skill in skill_rows} & activated_names)
 
 
 def test_readable_metadata_does_not_enable_general_mode_package_execution(installed_guide):
@@ -234,7 +268,7 @@ def test_readable_metadata_does_not_enable_general_mode_package_execution(instal
 
 @pytest.mark.parametrize("name,arguments", [
     ("vrcforge_load_internal_tool_block", {"tools": []}),
-    ("vrcforge_load_internal_tool_block", {"block": "project_environment/files", "tools": ["read_installed_skill"]}),
+    ("vrcforge_read_installed_skill", {"name": SKILL_NAME}),
 ])
 def test_shared_skill_runtime_names_route_through_registered_internal_alias(installed_guide, name, arguments):
     app, gateway = installed_guide
@@ -336,8 +370,7 @@ def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads
                                recommended_tools=loaded["result"].get("recommendedTools"), disallowed_tools=[])
     for name, runtime_name, arguments in (
         ("load_internal_tool_block", "vrcforge_load_internal_tool_block", {"tools": []}),
-        ("load_internal_tool_block", "vrcforge_load_internal_tool_block",
-         {"block": "project_environment/files", "tools": ["read_installed_skill"]}),
+        ("read_installed_skill", "vrcforge_read_installed_skill", {"name": SKILL_NAME}),
         ("read_installed_skill", "vrcforge_read_installed_skill", {"name": SKILL_NAME, "file": "references/repair-guide.md"}),
     ):
         planner = RuntimePlannerService(

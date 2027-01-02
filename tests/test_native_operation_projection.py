@@ -195,15 +195,7 @@ def test_frozen_directory_is_not_authority_and_history_stays_intact(tmp_path):
     for observe in ({"skillPolicy": {"disallowedTools": [target.runtime_name]}},
                     {"unloadedToolBlocks": [target.block]}):
         current, tools = request(initial["messages"], observe)
-        # C3b advertises currently eligible group writers in the batch description.
-        # Unloading a leaf removes those writers without changing the dispatch schema.
-        for original, live in zip(initial["tools"], current["tools"], strict=True):
-            if "unloadedToolBlocks" in observe and live["function"]["name"] == "call_batch":
-                assert live["function"]["parameters"] == original["function"]["parameters"]
-                assert "unity_scene_save" in original["function"]["description"]
-                assert "unity_scene_save" not in live["function"]["description"]
-            else:
-                assert live == original
+        assert current["tools"] == initial["tools"]
         assert wire(current)[:len(first)] == first
         assert "directoryChanges" in str(current["messages"][len(initial["messages"]):])
         assert model_tool_payload("call_tool", args, tools)[0] is None

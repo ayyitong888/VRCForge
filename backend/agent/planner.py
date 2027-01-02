@@ -661,8 +661,11 @@ class RuntimePlannerService:
                                     self._read_catalogs.set(native_turn.read_catalogs)
                                 native_call_ids = [receipt["tool_calls"][0]["id"]]
                         mark("plan.admit")
+                        activate_skill_call = any(
+                            tool_selection.native_call_name(ensure_dict(ensure_dict(call).get("function"))) == "activate_skill"
+                            for call in values.ensure_list(receipt.get("tool_calls")))
                         current_catalog = self.catalog_view.read(
-                            exposure_layer, project_context_active=project_context_active, tools_only=True)
+                            exposure_layer, project_context_active=project_context_active, tools_only=not activate_skill_call)
                         if calls and queued_receipt is None:
                             native_tools = tool_selection.current_authority(native_tools, current_catalog, native_turn.unloaded_blocks())
                         # Each new dispatch checks current authority. Settling already-started

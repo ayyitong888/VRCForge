@@ -282,7 +282,6 @@ ROOT_IMPORTS = {
         "agent_runtime_session_state", "agent_task_loop", "internal_tool_blocks", "provider_runtime_adapters",
         "responses_native_protocol", "tool_effect",
     },
-    "backend.context.settled_history": {"agent_runtime_session_state", "responses_native_protocol"},
     "backend.context.tool_history": {"agent_tool_result_reader"},
     "backend.desktop.actions": {"desktop_computer_use_service"},
     "backend.desktop.agent_shell_process_supervisor": {"tool_failure_guidance"},

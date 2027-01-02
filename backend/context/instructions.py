@@ -253,7 +253,7 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "Follow webResearch guidance and prefer official documentation for the installed version. Use community reports only as secondary leads. "
     "Login or confirmation pages lack target content.\n"
     "Batch ready independent reads, including supplied non-overlapping windows of the same resultRef. "
-    "call_batch can combine reads, listed independent or shared writes and post-commit observations. Follow its current writer lists. "
+    "call_batch can combine reads, compatible supervised writes and post-commit observations. Follow each writer's batchMode. "
     "Use atomicityGroup for independent commits. A verified preview's planRef replaces tool and arguments, never approval. "
     "Do not override its arguments. Check each step's receipt for what actually committed. A request or empty batch proves no write. "
     "A decision based on an observation needs a new proposal. "

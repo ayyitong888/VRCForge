@@ -6,6 +6,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from backend.tools import schemas
+from backend.unity.transaction_contract import NAME as TRANSACTION
 
 from desktop_worker import DesktopActionBrokerError
 from external_tool_result_contract import build_external_tool_error
@@ -291,6 +292,15 @@ class PlannerTool:
         object.__setattr__(self, "capabilities", capabilities)
         object.__setattr__(self, "input_contract", contract)
         object.__setattr__(self, "input_schema", MappingProxyType(schema))
+
+    @property
+    def batch_mode(self) -> str:
+        """Describe the writer's registered recovery boundary, without granting authority."""
+        if self.runtime_name == TRANSACTION:
+            return "transaction_only"
+        if not self.batch_boundary:
+            return "group"
+        return "independent" if self.batch_independent else "separate_only"
 
     @property
     def effective_effect(self) -> ToolEffect:

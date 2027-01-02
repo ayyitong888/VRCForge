@@ -604,6 +604,11 @@ class NativeRuntimeTurn:
         self.admitted_tool_names = set(tool_names)
         self._native_decision = None if self._queued_calls else {"ids": [], "cursor": len(self._loop_state)}
 
+    def discard_unconfirmed_final(self) -> None:
+        if self._native_decision and not self._native_decision["ids"]:
+            if self._state.discard_native_assistant_tail(self._session_id, binding=self._binding):
+                self.input_measurement = None
+
     @property
     def has_queued_calls(self) -> bool:
         return bool(self._batch_resume or self._queued_calls or (self.batch and self.batch.ready))

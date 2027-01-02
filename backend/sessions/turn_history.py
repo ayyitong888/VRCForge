@@ -280,6 +280,20 @@ class SessionTurnHistory:
 
     __slots__ = ()
 
+    def discard_native_assistant_tail(self, session_id: str, *, binding: str) -> bool:
+        """Discard the held no-tool assistant receipt at the end of the current turn."""
+        with self._session_lock(session_id):
+            snapshot = self._native_conversations.get(session_id)
+            if not snapshot or snapshot["binding"] != binding:
+                return False
+            messages = snapshot["messages"]
+            if not messages or messages[-1]["role"] != "assistant" or messages[-1].get("tool_calls"):
+                return False
+            candidate = {**snapshot, "messages": messages[:-1]}
+            candidate.pop("inputMeasurement", None)
+            self._save_native(session_id, candidate)
+            return True
+
     def stage_native_steers(self, session_id: str) -> None:
         """Keep the last settled history on disk while the next request is unconfirmed."""
         with self._session_lock(session_id):

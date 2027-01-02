@@ -30,10 +30,10 @@ def test_named_subset_browse_and_explicit_whole_load():
     state.discard_session(session)
     args = {'sessionId': session, 'block': 'project_environment/files', 'exposureLayer': 'execution'}
     try:
-        subset = composition.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': ['read_installed_skill'], 'allTools': False})
-        assert subset['selectedTools'] == ['read_installed_skill']
+        subset = composition.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': ['list_installed_skills'], 'allTools': False})
+        assert subset['selectedTools'] == ['list_installed_skills']
         composition.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': []})
-        assert state.internal_tool_selections(session) == {'project_environment/files': ['read_installed_skill']}
+        assert state.internal_tool_selections(session) == {'project_environment/files': ['list_installed_skills']}
         names = [row['name'] for row in composition.INTERNAL_TOOL_BLOCKS.inventory(args)['tree']['tools']]
         whole = composition.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': names})
         assert set(whole['selectedTools']) == set(names)
@@ -45,7 +45,7 @@ def test_named_subset_browse_and_explicit_whole_load():
     {'block': 'project_environment', 'allTools': True},
     {'allTools': True},
     {'block': 'project_environment/files', 'allTools': 'true'},
-    {'block': 'project_environment/files', 'allTools': True, 'tools': ['read_installed_skill']},
+    {'block': 'project_environment/files', 'allTools': True, 'tools': ['list_installed_skills']},
     {},
     {'block': 'project_environment/files'},
     {'block': 'project_environment/files', 'tools': None},
@@ -69,7 +69,7 @@ def test_schema_requires_tools_and_has_copyable_examples():
     assert not validate_planner_tool_arguments(schema, {'block': 'project_environment/files'})['ok']
     for example in schema['examples']:
         assert validate_planner_tool_arguments(schema, example)['ok']
-    assert {'block': 'project_environment/files', 'tools': ['read_installed_skill']} in schema['examples']
+    assert {'block': 'project_environment/files', 'tools': ['list_installed_skills']} in schema['examples']
     assert 'omit to load the whole block' not in str(schema)
 
 
