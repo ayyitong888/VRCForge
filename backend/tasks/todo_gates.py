@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from backend.common.values import ensure_dict
+from backend.common.values import ensure_dict, summarize_text
 from backend.tasks.asset_trials import investigation_observations
 from backend.tasks.driver_scan_evidence import DRIVER_SCAN as _DRIVER_SCAN
 from backend.tasks.todo_milestones import latest_facts
@@ -156,6 +156,8 @@ def project_lean_active_todo(
                 view["pointerReminder"] = _WARDROBE_REMINDER
         elif status in {"pending", "blocked"}:
             view["openChecksCount"] = len(open_checks)
+            if status == "blocked" and item.get("summary"):
+                view["summary"] = summarize_text(item["summary"], 240)
         projected.append(view)
     return projected
 

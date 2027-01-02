@@ -4,8 +4,9 @@ import json
 
 
 def batch_for_call(messages, call_id):
-    """Distinguish a missing batch from one with only a shortened copy."""
+    """Prefer an original batch. A mixed copy still has individually readable members."""
     seen = False
+    partial = None
     for message in reversed(messages):
         if (not isinstance(message, Mapping) or message.get("role") != "tool"
                 or message.get("tool_call_id") != call_id):
@@ -15,13 +16,19 @@ def batch_for_call(messages, call_id):
         except (KeyError, TypeError, ValueError):
             continue
         rows = result.get("observations") if isinstance(result, dict) else None
-        if not isinstance(rows, list) or not any(
-                isinstance(row, dict) and (row.get("stepId") or row.get("stepIds")) for row in rows):
+        if not isinstance(rows, list):
+            continue
+        members = [row for row in rows if isinstance(row, dict) and (row.get("stepId") or row.get("stepIds"))]
+        if not members:
             continue
         seen = True
-        if all(isinstance(row, dict) and not row.get("observationTruncated") for row in rows):
+        if not all(isinstance(row, dict) for row in rows):
+            continue
+        if not any(row.get("observationTruncated") for row in rows):
             return True, {**result, "callId": call_id}
-    return seen, None
+        if partial is None and any(not row.get("observationTruncated") for row in members):
+            partial = {**result, "callId": call_id}
+    return seen, partial
 
 
 def child_selector(params):

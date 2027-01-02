@@ -412,9 +412,12 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
         if session_id and row.get("operationKind") == "write" and (route := row.get("nextAction")):
             key = job_status_identity(session_id, route.get("tool"), _object(route.get("arguments")))
             observed = job_readbacks.get(key)
-            if (key[-1] == row.get("jobId") and observed and observed["status"] == "completed"
+            if (key[-1] == row.get("jobId") and observed and observed["status"] != "unconfirmed"
                     and observed["statusCallId"] != row["callId"]):
-                row.update(state="done", outcomeStatus="done", settlementCallId=observed["statusCallId"])
+                status = observed["status"]
+                row.update(state="done" if status == "completed" else "failed",
+                           outcomeStatus="done" if status == "completed" else status,
+                           settlementCallId=observed["statusCallId"])
                 continue
         for settlement, status_project, settlement_ref in readbacks.get(row.get("jobId"), ()):
             if project and status_project and ntpath.normcase(ntpath.normpath(project)) != ntpath.normcase(ntpath.normpath(status_project)):

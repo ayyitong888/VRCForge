@@ -379,7 +379,8 @@ def require_retained_completion_checks(previous_items, proposed_items, params, t
     for row in removed:
         pid, index = row["progressId"], row["checkIndex"]
         source = previous[pid].get("completionCheckSources", {}).get(str(index))
-        if not source or row["evidenceRef"]:
+        # An omitted field inherits the checks. An empty list clears them on a retained card.
+        if not source or (row["evidenceRef"] and proposed.get(pid, {}).get("completionChecks") != []):
             continue
         if change := changes.get((pid, index)):
             if change["inputId"] == source["inputId"]:
@@ -393,8 +394,9 @@ def require_retained_completion_checks(previous_items, proposed_items, params, t
                 sources[slot] = source
                 break
         else:
+            check_state = "a verified user" if row["evidenceRef"] else "an unverified"
             raise AgentGatewayError(
-                f"TODO {pid} has an unverified completionChecks[{index}]. Keep it, move it to an open TODO "
+                f"TODO {pid} has {check_state} completionChecks[{index}]. Keep it, move it to an open TODO "
                 "or quote the user's change in scopeChanges.", status_code=409)
     return changes
 

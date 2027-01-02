@@ -33,6 +33,22 @@ def test_model_and_unattributed_checks_can_be_revised_without_inventing_user_app
     assert _domain(tmp_path).find("a", SCOPE)["completionChecks"] == []
 
 
+def test_verified_user_check_cannot_be_cleared_with_explicit_empty_checks(tmp_path):
+    domain = _domain(tmp_path)
+    with user_input(domain, "Inspect the eye"):
+        _seed(domain, [row("a", [{**tool_check("eye"), "userQuote": "Inspect the eye"}])])
+    domain.advance(*SCOPE.values(), [{"id": "verified-receipt", "tool": "fixture_read",
+                                      "arguments": {}, "result": {"value": "eye"}}])
+    replacement = {**SCOPE, "items": [row("a", [])]}
+    with pytest.raises(AgentGatewayError, match="verified user completionChecks"):
+        domain.replace(replacement, ProgressEvidence())
+    assert domain.find("a", SCOPE)["completionEvidence"] == {"0": "verified-receipt"}
+    with user_input(domain, "Withdraw the eye check", "new-turn"):
+        change = {"progressId": "a", "checkIndex": 0, "quote": "Withdraw the eye check"}
+        result = domain.replace({**replacement, "scopeChanges": [change]}, ProgressEvidence())
+    assert result["removedCompletionChecks"][0]["scopeChange"]["inputId"] == "new-turn"
+
+
 def test_per_check_origins_follow_reorder_and_move_but_not_siblings(tmp_path):
     d = _domain(tmp_path)
     user, extra = tool_check("user"), tool_check("extra")

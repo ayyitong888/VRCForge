@@ -374,6 +374,36 @@ def test_async_job_handoff_separates_host_query_from_historical_prose_after_reco
     assert "> Pending reader: issue_lease" in retired["summary"]
 
 
+def test_pending_interrupted_writes_are_host_pinned_and_retired_after_settlement():
+    from context_compaction import compact_context
+
+    writes = [{"id": "recovery-42", "operation": "Apply avatar changes",
+               "reader": "vrcforge_preview_interrupted_apply_recovery"}]
+    options = dict(handoff=True, native_narrative=True, pending_write_sources=writes)
+    first = compact_context([{"role": "user", "text": "Continue the avatar work."}],
+                            summarizer=lambda _: "The avatar operation was interrupted.", **options)
+    assert "Host pending interrupted writes" in first["summary"]
+    assert "recovery-42" in first["summary"]
+    assert "unconfirmed" in first["summary"]
+    assert "vrcforge_preview_interrupted_apply_recovery" in first["summary"]
+
+    prompts = []
+    second = compact_context([{"role": "user", "text": "Continue."}],
+                             prior_narrative=first["summary"],
+                             summarizer=lambda prompt: prompts.append(prompt) or "The avatar operation remains interrupted.",
+                             **options)
+    assert second["summary"].count("Host pending interrupted writes") == 1
+    assert second["summary"].count("recovery-42") == 1
+    assert "Host pending interrupted writes" not in prompts[0]
+
+    settled = compact_context([{"role": "user", "text": "The operation is settled."}],
+                              prior_narrative=second["summary"],
+                              summarizer=lambda _: "The operation has been settled.",
+                              handoff=True, native_narrative=True, pending_write_sources=[])
+    assert "Host pending interrupted writes" not in settled["summary"]
+    assert "recovery-42" not in settled["summary"]
+
+
 def test_recompaction_retires_host_job_after_next_action_and_verified_milestone():
     from context_compaction import compact_context
 

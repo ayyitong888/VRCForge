@@ -783,6 +783,8 @@ def test_native_narrative_adds_machine_frontier_without_replaying_the_full_plan(
         handoff, = (row["content"].removeprefix(MODEL_HANDOFF_PREFIX) for row in rendered
                     if str(row.get("content", "")).startswith(MODEL_HANDOFF_PREFIX))
         prose, frontier = handoff.split("\n\nCurrent handoff graph (data): ", 1)
+        pending, prose = prose.split("\n\n", 1)
+        assert pending.startswith("Host pending interrupted writes") and "exec-fx-1" in pending
         assert prose == repeated_prose
         assert "wardrobe" in json.loads(frontier)["readyTaskIds"]
         quotes = [row["content"].split("\n", 1)[1] for row in rendered

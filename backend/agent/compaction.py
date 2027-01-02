@@ -114,7 +114,8 @@ def _complete(proposal, compactor, native_turn=None):
         else:
             fit = proposal.send(result)
             try:
-                while True:
+                max_refits = 3
+                for attempt in range(max_refits + 1):
                     replacement = fit()
                     try:
                         native_turn.replace_compacted_history(
@@ -126,8 +127,11 @@ def _complete(proposal, compactor, native_turn=None):
                         )
                         break
                     except NativeSelectionChanged:
-                        # Refit locally against the latest scope within the same compaction budget.
-                        if not replacement.refreshable or native_turn.cancelled() or time.monotonic() >= deadline:
+                        remaining = deadline - time.monotonic()
+                        if not replacement.refreshable or attempt == max_refits or native_turn.cancelled() or remaining <= 0:
+                            raise
+                        time.sleep(min(0.01, remaining))
+                        if native_turn.cancelled() or time.monotonic() >= deadline:
                             raise
             except Exception as exc:
                 proposal.throw(exc)

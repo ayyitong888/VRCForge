@@ -531,7 +531,10 @@ class NativeBudget:
                 return NativeReplacement(
                     snapshot=comparison if reproject else snapshot, summary=MODEL_HANDOFF_PREFIX + summary, recovery=recovery,
                     current_context=current_context, handoff_blocks=blocks, project_root=project_root,
-                    expected_selections=expected, retained_selections=saved, refreshable=reproject is not None,
+                    # A parked call revalidates its entire plan on resume. Planning visibility
+                    # and the fitted schema budget must not prune its live session selections.
+                    expected_selections=expected, retained_selections=expected if pending_calls else saved,
+                    refreshable=reproject is not None,
                     pressure_limit=sizing_budget if pressure else None, after_tokens=after_tokens, blocked=blocked,
                     request=candidate_base, tail=candidate_runtime_messages,
                     dispatch=[tool for tool in dispatch or () if tool.name not in unavailable],

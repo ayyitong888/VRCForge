@@ -121,17 +121,31 @@ def test_auto_wait_keeps_unfinished_cancelled_or_mismatched_write_pending(read):
     assert _write_row(messages)["state"] == "readback_pending"
 
 
-def test_legacy_separate_poll_without_wait_fields_still_settles_by_exact_job_route():
+@pytest.mark.parametrize(("status", "tool", "expected"), [
+    ("completed", "poll_job", "done"),
+    ("failed", "poll_job", "failed"),
+    ("unconfirmed", "poll_job", "readback_pending"),
+    ("failed", "different_poller", "readback_pending"),
+])
+def test_legacy_separate_poll_without_wait_fields_still_settles_by_exact_job_route(status, tool, expected):
     writer = _write_observation()
     writer["handoffReceipt"].pop("jobStatusReceipt")
     messages = [
         _call("call-write", "async_writer", {"projectPath": PROJECT}),
         _receipt("call-write", [writer]),
-        _call("call-poll", "poll_job", {"projectPath": PROJECT, "jobId": "job-1"}),
-        _receipt("call-poll", [_legacy_read_observation()]),
+        _call("call-poll", tool, {"projectPath": PROJECT, "jobId": "job-1"}),
+        _receipt("call-poll", [_legacy_read_observation(status=status, tool=tool)]),
     ]
 
-    assert _write_row(messages)["state"] == "done"
+    row = _write_row(messages)
+
+    assert row["state"] == expected
+    if expected == "readback_pending":
+        assert "settlementCallId" not in row and "nextAction" in row
+    else:
+        assert row["outcomeStatus"] == expected
+        assert row["settlementCallId"] == "call-poll"
+        assert "nextAction" not in row
 
 
 @pytest.mark.parametrize("read", [_legacy_read_observation(job_status=False), _read_observation()])

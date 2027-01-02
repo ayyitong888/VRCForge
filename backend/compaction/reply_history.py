@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 
 from backend.common.values import ensure_dict
 
@@ -57,10 +58,16 @@ def _outcome(payload):
     return {}
 
 
+def _action_arguments(call):
+    fn = call.get("function") if isinstance(call, Mapping) else None
+    if not isinstance(fn, Mapping) or fn.get("name") != "vrcforge_runtime_action":
+        return {}
+    return _payload(fn.get("arguments"))
+
+
 def archived_reply_outcome(call, content):
     """A large archived transaction can settle *after* the handoff was built."""
-    fn = call["function"]
-    if fn["name"] != "vrcforge_runtime_action" or _payload(fn["arguments"]).get("action") != "reply":
+    if _action_arguments(call).get("action") != "reply":
         return None
     outcome = _outcome(_payload(content))
     if outcome.get("status") == "accepted_by_host" and (reply := action_text([call])):
@@ -86,8 +93,7 @@ def reply_attempts(messages, user_sources, context_prefix):
             assistant = index
             pending.clear()
             for call in row.get("tool_calls") or ():
-                fn = call["function"]
-                if fn["name"] != "vrcforge_runtime_action" or _payload(fn["arguments"]).get("action") != "reply":
+                if _action_arguments(call).get("action") != "reply":
                     continue
                 pending[call["id"]] = index
                 attempts[index] = {"status": "proposed", "callId": call["id"], "messageId": owner}
@@ -114,10 +120,7 @@ def reply_attempts(messages, user_sources, context_prefix):
 
 def action_text(calls):
     for call in reversed(calls):
-        function = call["function"]
-        if function["name"] != "vrcforge_runtime_action":
-            continue
-        arguments = _payload(function["arguments"])
+        arguments = _action_arguments(call)
         reply = arguments.get("reply")
         if isinstance(reply, str) and reply.strip() and (
             arguments.get("action") in {"reply", "correct"}

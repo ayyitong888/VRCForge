@@ -264,6 +264,16 @@ def test_lean_projection_exposes_open_tool_checks_and_409_reports_index_and_quot
     assert quoted_exc.value.external_error["details"]["unverifiedCompletionChecks"][0]["revisableWithoutUserQuote"] is False
 
 
+def test_lean_projection_keeps_a_blocked_todo_summary():
+    from backend.tasks.todo_gates import project_lean_active_todo
+
+    [projected] = project_lean_active_todo([{
+        "progressId": "blocked", "title": "Import outfit", "status": "blocked",
+        "summary": "Package validation stopped because the manifest is missing.",
+    }])
+    assert projected["summary"] == "Package validation stopped because the manifest is missing."
+
+
 def test_evidence_contains_supports_numeric_and_windows_path_equivalence_without_relaxing_strings():
     from agent_progress_evidence import _contains
 

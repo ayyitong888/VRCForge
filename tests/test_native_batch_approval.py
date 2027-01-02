@@ -149,6 +149,77 @@ def test_manual_batch_resume_runs_post_write_observation_once(group, monkeypatch
     assert receipt["batch"] == {"count": 4, "notExecuted": [], "committedStepIds": ["x", "y"]}
 
 
+@pytest.mark.parametrize("budget", [128_000, 1_000])
+def test_manual_compaction_preserves_paused_batch_through_both_approvals(group, monkeypatch, budget):
+    from dataclasses import replace
+    import hashlib
+    from types import SimpleNamespace
+    from backend.context.native import build_native_plan_request, retained_tool_definitions
+    from tests.test_native_context_compaction import Compactor
+    from tests.test_native_runtime_continuations import _binding
+
+    def interleave(steps):
+        steps.insert(2, {"id": "verify", "tool": "vrcforge_read_text_file",
+                         "arguments": {"path": {"$from": "source", "pointer": "/path"}}})
+
+    gateway, model = setup_group(group, monkeypatch, "approval", propose=interleave)
+    planner, state = gateway.turns.runtime_planner, gateway.runtime_sessions
+    session, project = "native-session", str(group["project"])
+    reads = []
+    gateway._tools["vrcforge_read_text_file"].handler = lambda args: reads.append(args["path"]) or {"path": "Assets/x.mat"}
+    catalog = planner._catalog
+
+    def selected_catalog(layer, **options):
+        # Outside the always-callable directory, both operations require live selections.
+        live = catalog.read(layer, **options)
+        tools = tuple(replace(t, block="custom/batch")
+                      if t.runtime_name in (NAME, PREVIEW, "vrcforge_read_text_file") else t
+                      for t in live.visible_tools)
+        return replace(live, visible_tools=tools)
+
+    monkeypatch.setattr(planner, "_catalog", SimpleNamespace(read=selected_catalog))
+    state.load_internal_tool_block(session, "custom/batch")
+    result = run(gateway, group["project"], message="Make the two materials with a read between them.")
+    pending = gateway._approvals[result["approval_id"]]
+    with planner.turn_scope.bind({}):
+        compact = replace(planner.native_compaction, compactor=Compactor(), work_context_budget=budget)
+        outcome = compact.compact_session(
+            session, project, binding=_binding(project), state=state, progress=gateway.progress,
+            projection=planner.projection, global_instructions=None, trigger="manual", phase="standalone",
+            record_provider_usage=None,
+        )
+        assert outcome["ok"], outcome
+        snapshot = state.native_conversation(session, binding=_binding(project))
+        assert state._native_pending(snapshot) == {"group"}
+        projected, _ = build_native_plan_request(
+            planner.projection, snapshot["messages"], exposure_layer="execution",
+            observe={"internalToolSelections": state.internal_tool_selections(session)},
+            project_context_active=True, project_path=project, internal_tool_blocks=state.internal_tool_blocks(session),
+            global_instructions="", project_instructions="",
+        )
+    for step in ("x", "y"):
+        assert pending["taskContext"]["_batchWrites"][0]["id"] == step
+        group["owner"].approve(pending["id"])
+        applied = group["owner"].apply_approved({"approval_id": pending["id"]})
+        gateway.continuations.resume_runtime_task_after_approval(pending, applied)
+        if step == "x":
+            assert reads == ["manifest", "Assets/x.mat"]
+            pending, = [row for row in gateway._approvals.values() if row["status"] == "pending"]
+
+    assert reads == ["manifest", "Assets/x.mat"] and len(group["apply"]) == 2
+    # Tiny windows send an archive pointer while the session keeps the exact call and result.
+    messages = state.native_conversation(session, binding=_binding(project))["messages"]
+    receipt, = [json.loads(row["content"]) for row in messages if row.get("tool_call_id") == "group"]
+    assert receipt["batch"] == {"count": 4, "notExecuted": [], "committedStepIds": ["x", "y"]}
+    before, resumed = model.requests
+    requests = (before, projected, resumed)
+    assert len({hashlib.sha256(json.dumps(req["tools"], separators=(",", ":")).encode()).digest()
+                for req in requests}) == 1
+    for request in requests:
+        definitions = retained_tool_definitions(request["messages"])
+        assert definitions["unity_execute_transaction"]["batchMode"] == "transaction_only"
+
+
 @pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
 def test_write_read_write_uses_ordered_separate_protection_and_never_replays(group, monkeypatch, mode):
     def interleave(steps):

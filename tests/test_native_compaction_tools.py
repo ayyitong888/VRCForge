@@ -307,6 +307,33 @@ def test_selection_churn_respects_stop_and_compaction_deadline(tmp_path, monkeyp
     assert state.internal_tool_selections("s") == {"second": ["change", "measure"]}
 
 
+def test_continuous_selection_changes_stop_after_bounded_local_refits(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from backend.agent import compaction
+    from backend.sessions.history_format import NativeSelectionChanged
+
+    state, planner, model, turn, compactor = prepare(tmp_path)
+    attempts, sleeps = [], []
+
+    def conflict(*args, **kwargs):
+        attempts.append(kwargs["expected_selections"])
+        raise NativeSelectionChanged("selection changed during commit")
+
+    # Let an unbounded implementation hit its deadline without spinning for five minutes.
+    monkeypatch.setattr(compaction, "time", SimpleNamespace(
+        monotonic=lambda: 0 if len(attempts) < 8 else 301, sleep=sleeps.append))
+    monkeypatch.setattr(turn, "replace_compacted_history", conflict)
+    with planner.turn_scope.bind({}):
+        planner.plan_agent_turn("Continue checking", {
+            "_internalToolBlocks": sorted(state.internal_tool_blocks("s")),
+            "_internalToolSelections": state.internal_tool_selections("s"),
+        }, {}, native_turn=turn, exposure_layer="execution")
+    assert turn.compaction["failureClass"] == "selection_changed"
+    assert 1 < len(attempts) <= 6 and len(sleeps) == len(attempts) - 1
+    assert all(0 < delay < 0.1 for delay in sleeps)
+    assert len(compactor.calls) == 1 and not model.requests
+
+
 @pytest.mark.parametrize("failure", ["timeout", "empty"])
 def test_failed_summary_reprojects_live_tools_before_sending_original_history(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS", "25000")

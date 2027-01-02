@@ -178,12 +178,20 @@ def test_batch_history_reads_exact_child_and_group_across_pages():
         with pytest.raises(ValueError, match="stepId"):
             read_tool_result({"executionId": "0", "stepId": "left", "messageId": "bad"}, sanitize=sanitize)
     assert lookup("", "0")["observations"] == items
-    assert lookup_native_handoff_receipt({"messages": projected}, "0") is None
+    shortened = lambda _, key: lookup_native_handoff_receipt({"messages": projected}, key)
+    with bind_tool_result_context("s", "later", "", [], handoff_lookup=shortened):
+        page = read_tool_result({"executionId": "0", "stepId": "write2"}, sanitize=sanitize)
+        assert json.loads(page["text"]) == items[-1]
+        with pytest.raises(ValueError, match="stepId"):
+            read_tool_result({"executionId": "0", "stepId": "left"}, sanitize=sanitize)
+    truncated = {**projected[1], "content": json.dumps({"observations": sample[:2]})}
+    assert lookup_native_handoff_receipt({"messages": [truncated]}, "0") is None
     from agent_handoff_operations import NATIVE_TRANSACTION_PREFIX
     archive = {"compactionRecovery": [{"sourceEntries": [{
         "role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps(messages[:2]),
     }]}]}
     assert lookup_native_handoff_receipt(archive, "0")["observations"] == items
+    assert lookup_native_handoff_receipt({**archive, "messages": projected}, "0")["observations"] == items
 
 
 def test_native_batch_child_is_read_through_existing_dispatch(tmp_path):
