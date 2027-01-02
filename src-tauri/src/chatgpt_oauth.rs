@@ -68,6 +68,12 @@ pub(crate) struct ChatGptOAuthStatus {
 pub(crate) struct ChatGptOAuthModel {
     id: String,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_token_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_input_tokens: Option<u64>,
     #[serde(default)]
     supported_reasoning_levels: Vec<ChatGptOAuthReasoningLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,14 +261,18 @@ mod tests {
     }
 
     #[test]
-    fn model_preserves_provider_reasoning_metadata() {
-        let models: ChatGptOAuthModels = serde_json::from_str(
-            r#"{"models":[{"id":"gpt-test","name":"GPT Test","supportedReasoningLevels":[{"effort":"low","description":"Fast"}],"defaultReasoningLevel":"low","supportsFastMode":true}]}"#,
-        )
-        .expect("model capabilities should deserialize");
-        assert_eq!(models.models[0].supported_reasoning_levels[0].effort, "low");
-        assert_eq!(models.models[0].default_reasoning_level.as_deref(), Some("low"));
-        assert_eq!(models.models[0].supports_fast_mode, Some(true));
+    fn model_refresh_preserves_provider_metadata_for_the_webview() {
+        let catalog = serde_json::json!({"models": [
+            {
+                "id": "gpt-test", "name": "GPT Test",
+                "supportedReasoningLevels": [{"effort": "low", "description": "Fast"}],
+                "defaultReasoningLevel": "low", "supportsFastMode": true,
+                "contextWindow": 272000, "inputTokenLimit": 240000, "maxInputTokens": 230000
+            },
+            {"id": "other", "name": "Other", "supportedReasoningLevels": []}
+        ]});
+        let models: ChatGptOAuthModels = super::parse_response(catalog.clone()).unwrap();
+        assert_eq!(serde_json::to_value(models).unwrap(), catalog);
     }
 
     #[test]
