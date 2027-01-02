@@ -52,14 +52,14 @@ AI に「この衣装に切り替えスイッチを付けて」と頼むと、�
 
 ## どのバージョンを選べばいい？
 
-普段のアバター改変には **安定版** がおすすめです。通常の Unity シーンを編集したり、VRChat ワールドにスポーン地点や椅子、インタラクション用のスクリプトを設定したりするには **テスト版** を選んでください。v2.0.0-next.2 は公開中です。2.0.0 の正式版はまだリリースされていません。
+普段のアバター改変には **安定版** がおすすめです。通常の Unity シーンを編集したり、VRChat ワールドにスポーン地点や椅子、インタラクション用のスクリプトを設定したりするには **テスト版** を選んでください。v2.0.0-next.3 は公開中です。2.0.0 の正式版はまだリリースされていません。
 
 **Windows x64 用のインストーラーを 1 つと、同じ行の Unity プラグインをダウンロードしてください。** どちらのプラグインもファイル名は同じです。更新するときもアプリとプラグインを一緒に入れ替えてください。
 
 | バージョン | アプリ（どちらか一方） | Unity プラグイン（必須） |
 | --- | --- | --- |
 | [安定版 v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [更新内容](docs/RELEASE_NOTES_1.12.2.md) | [オフライン版](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Offline_Installer_x64.exe) · [オンライン版](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge.unitypackage) |
-| [テスト版 v2.0.0-next.2](https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-next.2) · [更新内容](docs/RELEASE_NOTES_2.0.0-next.2.md) | [オフライン版](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge_Offline_Installer_x64.exe) · [オンライン版](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge.unitypackage) |
+| [テスト版 v2.0.0-next.3](https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-next.3) · [更新内容](docs/RELEASE_NOTES_2.0.0-next.3.md) | [オフライン版](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.3/VRCForge_Offline_Installer_x64.exe) · [オンライン版](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.3/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.3/VRCForge.unitypackage) |
 
 テスト版では、通常の Unity 2022.3 と 6.0 のプロジェクトに VRChat SDK は不要です。アバターやワールドを編集する場合は、[VRChat が指定する Unity バージョン](https://creators.vrchat.com/sdk/upgrade/current-unity-version/) を使い、対応する SDK をプロジェクトに導入してください。
 

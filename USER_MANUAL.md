@@ -11,9 +11,9 @@ This manual explains the public workflow and feature status without project-spec
 
 Download the matching files from [GitHub Releases](https://github.com/ayyitong888/VRCForge/releases/latest). This manual covers individual features in more detail.
 
-Current source / target release: `2.0.0-next.2`. Use the preview desktop app and the Unity plugin from the same build. The paired Unity Core is `2.0.0` with tool contract 216.
+Current source / target release: `2.0.0-next.3`. Use the preview desktop app and the Unity plugin from the same build. The paired Unity Core is `2.0.0` with tool contract 217.
 
-当前源码的目标版本为 `2.0.0-next.2`。试用时，请配对使用同一构建的桌面应用和 Unity 插件。配套 Unity Core 版本为 `2.0.0`，工具契约为 216。
+当前源码的目标版本为 `2.0.0-next.3`。试用时，请配对使用同一构建的桌面应用和 Unity 插件。配套 Unity Core 版本为 `2.0.0`，工具契约为 217。
 
 Latest published stable release: `1.12.2`. The matching Unity plugin uses tool contract 206. When upgrading from 1.12.1 or earlier, update the desktop app and import this release’s `VRCForge.unitypackage` into each Unity project you want to connect.
 

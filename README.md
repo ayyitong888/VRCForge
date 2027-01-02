@@ -53,14 +53,14 @@
 
 ## 下载哪个版本？
 
-日常改模选 **正式版**。想编辑普通 Unity 场景，或给 VRChat World 设置出生点、座椅和交互脚本，选 **测试版**。v2.0.0-next.2 已开放下载，2.0.0 尚未正式发布。
+日常改模选 **正式版**。想编辑普通 Unity 场景，或给 VRChat World 设置出生点、座椅和交互脚本，选 **测试版**。v2.0.0-next.3 已开放下载，2.0.0 尚未正式发布。
 
 **Windows x64 用户请在同一行下载一个安装包和一个 Unity 插件。** 两版的插件文件名相同，升级时也要一起换。
 
 | 版本 | 桌面应用（二选一） | Unity 插件（必装） |
 | --- | --- | --- |
 | [正式版 v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [更新说明](docs/RELEASE_NOTES_1.12.2.md) | [离线安装包](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Offline_Installer_x64.exe) · [在线安装包](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge.unitypackage) |
-| [测试版 v2.0.0-next.2](https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-next.2) · [更新说明](docs/RELEASE_NOTES_2.0.0-next.2.md) | [离线安装包](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge_Offline_Installer_x64.exe) · [在线安装包](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.2/VRCForge.unitypackage) |
+| [测试版 v2.0.0-next.3](https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-next.3) · [更新说明](docs/RELEASE_NOTES_2.0.0-next.3.md) | [离线安装包](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.3/VRCForge_Offline_Installer_x64.exe) · [在线安装包](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.3/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.3/VRCForge.unitypackage) |
 
 测试版支持普通 Unity 2022.3 和 6.0 工程，无需安装 VRChat SDK。做 Avatar 或 World 时，请使用 [VRChat 指定的 Unity 版本](https://creators.vrchat.com/sdk/upgrade/current-unity-version/)，并在工程里安装对应的 SDK。
 
