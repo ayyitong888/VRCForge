@@ -200,14 +200,24 @@ export function buildAgentTimelineRows({
       <span>{t(wait === "handoff" ? "subagent.parentTakingOver" : waitingForChild ? "subagent.parentWaiting" : "chat.runtimePhase.toolInBackground")}</span>
     </div>,
   ] : rows;
+  const statusRow = (notice: RuntimeTerminalNotice) => {
+    // task_blocked carries the model's own blocker, often phrased more briefly than its final answer.
+    if (publicFinal && !notice.hardError && !notice.userActionSummary && (
+      (notice.code === "task_blocked" && response.plan.taskCompletion?.status === "blocked")
+      || publicFinal.text.includes(notice.text.trim())
+    )) {
+      return <ToolDiagnostics key={notice.code} value={notice.diagnostics} />;
+    }
+    return renderRuntimeTerminalStatus(notice, t);
+  };
   const finishStatusRows = (rows: ReactNode[]): ReactNode[] => [
     ...finishTurnState(rows),
     ...durableTimeline.flatMap(event =>
       isRuntimeAssistantEvent(event) && event.payload.status === "notice" && event.payload.summary
-        ? [<Fragment key={event.id}>{renderRuntimeTerminalStatus({ code: event.payload.status, text: event.payload.summary }, t)}</Fragment>]
+        ? [<Fragment key={event.id}>{statusRow({ code: event.payload.status, text: event.payload.summary })}</Fragment>]
         : []),
-    ...(response.businessNotice ? [renderRuntimeTerminalStatus(response.businessNotice, t)] : []),
-    ...(response.terminalNotice ? [renderRuntimeTerminalStatus(response.terminalNotice, t)] : []),
+    ...(response.businessNotice ? [statusRow(response.businessNotice)] : []),
+    ...(response.terminalNotice ? [statusRow(response.terminalNotice)] : []),
     ...(truncation ? [
       <div key="output-truncated" data-agent-output-truncated role="status" className="flex items-start gap-1.5 px-1 text-xs text-muted-foreground">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

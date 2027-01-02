@@ -2720,10 +2720,10 @@
         "later": "Later"
       },
       "notePlaceholder": "Optional note for this review...",
-      "clipping": "Clipping detected.",
-      "hidden": "Some objects were temporarily hidden.",
+      "clipping": "Clipping detected",
+      "hidden": "Some parts were hidden during capture",
       "predatesFeedback": "These images do not establish the result after the earlier feedback.",
-      "stale": "Changes were made after capture. The images may be outdated.",
+      "stale": "The model has changed since capture",
       "diagnostic": "These images are for diagnosis only.",
       "incomplete": "Coverage is incomplete. The whole state is unverified.",
       "protrusions": "Protruding vertices {{count}}",
@@ -2731,6 +2731,12 @@
       "uncovered": "Unmeasured regions {{regions}}",
       "preference": "Approval here records an appearance preference only. Technical checks remain open.",
       "camera": "View {{index}}",
+      "capture": {
+        "full": "Full body",
+        "upper": "Upper body",
+        "lower": "Lower body"
+      },
+      "diagnosticsDetails": "View observation diagnostics",
       "baseline": "Baseline",
       "switch": "Switch",
       "follow_up": "Follow-up",

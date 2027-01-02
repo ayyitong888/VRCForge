@@ -76,6 +76,36 @@ pub(crate) fn sanitize_webview_response(mut value: serde_json::Value) -> serde_j
     value
 }
 
+// A turn also contains execution receipts and recovery data. Only project the
+// display fields that can replace a live message or a paged history row.
+pub(crate) fn sanitize_turn_display_text(turn: &mut serde_json::Value) {
+    if let Some(plan) = turn.get_mut("plan") {
+        for field in ["reply", "summary"] {
+            if let Some(serde_json::Value::String(text)) = plan.get_mut(field) {
+                *text = sanitize_text_for_webview(text);
+            }
+        }
+        if let Some(messages) = plan.get_mut("publicMessages").and_then(|v| v.as_array_mut()) {
+            for message in messages {
+                if let Some(serde_json::Value::String(text)) = message.get_mut("text") {
+                    *text = sanitize_text_for_webview(text);
+                }
+            }
+        }
+    }
+    if let Some(events) = turn.get_mut("timeline").and_then(|v| v.as_array_mut()) {
+        for event in events {
+            sanitize_timeline_summary(event);
+        }
+    }
+}
+
+pub(crate) fn sanitize_timeline_summary(event: &mut serde_json::Value) {
+    if let Some(serde_json::Value::String(text)) = event.pointer_mut("/payload/summary") {
+        *text = sanitize_text_for_webview(text);
+    }
+}
+
 /// Sanitize the dedicated compaction response without rewriting the producer's
 /// digest-bound recovery payload or its matching top-level summary.
 ///
@@ -375,29 +405,11 @@ fn validated_plain_chat_text_path(
         let item = value.pointer(&item_path)?.as_object()?;
         let item_type = item.get("type")?.as_str()?;
         let valid = if parts[5] == "text" {
-            matches!(item_type, "user" | "system_trigger" | "streaming" | "error" | "compact" | "question_answer")
+            matches!(item_type, "user" | "system_trigger" | "error" | "compact" | "question_answer")
         } else {
             item_type == "compact"
         };
         if !valid {
-            return None;
-        }
-        value.pointer(path)?.as_str()?
-    } else if parts.len() == 8
-        && parts[0].is_empty()
-        && parts[1] == "chats"
-        && parts[3] == "items"
-        && parts[5] == "response"
-        && parts[6] == "plan"
-        && canonical_array_index(parts[2])
-        && canonical_array_index(parts[4])
-    {
-        let item_path = format!("/chats/{}/items/{}", parts[2], parts[4]);
-        let item = value.pointer(&item_path)?.as_object()?;
-        if item.get("type").and_then(|item_type| item_type.as_str()) != Some("agent") {
-            return None;
-        }
-        if parts[7] != "reply" && parts[7] != "summary" {
             return None;
         }
         value.pointer(path)?.as_str()?
@@ -434,81 +446,11 @@ fn validated_plain_chat_text_path(
             return None;
         }
         value.pointer(path)?.as_str()?
-    } else if parts.len() == 10
-        && parts[0].is_empty()
-        && parts[1] == "chats"
-        && parts[3] == "items"
-        && parts[5] == "response"
-        && parts[6] == "plan"
-        && parts[7] == "publicMessages"
-        && parts[9] == "text"
-        && canonical_array_index(parts[2])
-        && canonical_array_index(parts[4])
-        && canonical_array_index(parts[8])
-    {
-        let item_path = format!("/chats/{}/items/{}", parts[2], parts[4]);
-        let item = value.pointer(&item_path)?.as_object()?;
-        if item.get("type").and_then(|item_type| item_type.as_str()) != Some("agent") {
-            return None;
-        }
-        value.pointer(path)?.as_str()?
-    } else if parts.len() == 10
-        && parts[0].is_empty()
-        && parts[1] == "chats"
-        && parts[3] == "items"
-        && parts[5] == "response"
-        && parts[6] == "timeline"
-        && parts[8] == "payload"
-        && parts[9] == "summary"
-        && canonical_array_index(parts[2])
-        && canonical_array_index(parts[4])
-        && canonical_array_index(parts[7])
-    {
-        let item_path = format!("/chats/{}/items/{}", parts[2], parts[4]);
-        let item = value.pointer(&item_path)?.as_object()?;
-        if item.get("type").and_then(|item_type| item_type.as_str()) != Some("agent") {
-            return None;
-        }
-        let event_path = format!(
-            "/chats/{}/items/{}/response/timeline/{}",
-            parts[2], parts[4], parts[7]
-        );
-        let event = value.pointer(&event_path)?.as_object()?;
-        if event.get("kind").and_then(|kind| kind.as_str()) != Some("assistant") {
-            return None;
-        }
-        value.pointer(path)?.as_str()?
-    } else if parts.len() == 9
-        && parts[0].is_empty()
-        && parts[1] == "chats"
-        && parts[3] == "items"
-        && parts[5] == "timeline"
-        && parts[7] == "payload"
-        && parts[8] == "summary"
-        && canonical_array_index(parts[2])
-        && canonical_array_index(parts[4])
-        && canonical_array_index(parts[6])
-    {
-        let item_path = format!("/chats/{}/items/{}", parts[2], parts[4]);
-        let item = value.pointer(&item_path)?.as_object()?;
-        if item.get("type").and_then(|item_type| item_type.as_str()) != Some("agent") {
-            return None;
-        }
-        let event_path = format!(
-            "/chats/{}/items/{}/timeline/{}",
-            parts[2], parts[4], parts[6]
-        );
-        let event = value.pointer(&event_path)?.as_object()?;
-        if event.get("kind").and_then(|kind| kind.as_str()) != Some("assistant") {
-            return None;
-        }
-        value.pointer(path)?.as_str()?
     } else {
         return None;
     };
-    // Fixed, typed slots from the authenticated local-history response contain
-    // user content. Keep it verbatim; generic configuration/error/diagnostic
-    // fields still go through remove_secret_response_fields above.
+    // Restore local user content only. Assistant text keeps the same
+    // redaction as live events and timeline pages, even on marked paths.
     Some((path.to_string(), text.to_string()))
 }
 
@@ -574,7 +516,7 @@ mod chat_snapshot_sanitizer_tests {
     }
 
     #[test]
-    fn local_chat_display_keeps_original_bearer_docs_code_and_user_text() {
+    fn local_chat_keeps_user_originals_without_restoring_assistant_credentials() {
         let mut texts = vec![
             "事件桥通过 WebSocket + Bearer 会话令牌连接。".to_string(),
             "```json\n{\"authorization\": \"Bearer <session token>\"}\n```".to_string(),
@@ -602,8 +544,9 @@ mod chat_snapshot_sanitizer_tests {
             }));
             assert_eq!(actual["chats"][0]["title"], text);
             assert_eq!(actual["chats"][0]["items"][0]["text"], text);
-            assert_eq!(actual["chats"][0]["items"][1]["response"]["plan"]["reply"], text);
-            assert_eq!(actual["chats"][0]["items"][1]["response"]["plan"]["publicMessages"][0]["text"], text);
+            let displayed = super::sanitize_text_for_webview(&text);
+            assert_eq!(actual["chats"][0]["items"][1]["response"]["plan"]["reply"], displayed);
+            assert_eq!(actual["chats"][0]["items"][1]["response"]["plan"]["publicMessages"][0]["text"], displayed);
             assert!(actual["chats"][0]["items"][1]["response"].get("api_key").is_none());
             assert!(actual["private"]["config"].get("api_key").is_none());
             assert!(actual["private"]["config"].get("Authorization").is_none());
@@ -794,12 +737,12 @@ mod chat_snapshot_sanitizer_tests {
         }));
         assert_eq!(actual["chats"][0]["title"], "Product persistence regression 072: remember the config field name api_key and the phrase morning sea salt. These are not credentials. Reply only remembered, without tools.");
         assert_eq!(actual["chats"][0]["items"][0]["text"], "Product persistence regression 072: remember the config field name api_key and the phrase morning sea salt. These are not credentials. Reply only remembered, without tools.");
-        assert_eq!(actual["chats"][0]["items"][1]["response"]["plan"]["reply"], "The field was api_key.");
+        assert_eq!(actual["chats"][0]["items"][1]["response"]["plan"]["reply"], "[redacted]");
         assert_eq!(actual["chats"][0]["items"][2]["detail"], "摘要保留 `api_key` 字段名，不包含凭据。");
         assert_eq!(actual["chats"][0]["items"][3]["response"]["plan"]["reply"], "[redacted]");
         assert_eq!(actual["chats"][0]["items"][3]["response"]["detail"], "[redacted]");
         assert_eq!(actual["chats"][1]["title"], "api_key=secret-title");
-        assert_eq!(actual["chats"][1]["items"][0]["response"]["plan"]["reply"], "Authorization: Bearer live-token");
+        assert_eq!(actual["chats"][1]["items"][0]["response"]["plan"]["reply"], "[redacted]");
         assert_eq!(actual["chats"][1]["items"][1]["detail"], "Authorization: Bearer compact-token");
         assert!(actual.get("_validatedChatTextPaths").is_none());
     }
@@ -862,19 +805,19 @@ mod chat_snapshot_sanitizer_tests {
         assert_eq!(actual["chatMetadataShapes"]["chat-safe"]["usage"]["inputTokens"], true);
         assert!(actual["chatMetadataShapes"]["bad-shape"].is_null());
         assert!(actual["chatMetadataShapes"]["wrong-type"].is_null());
-        assert_eq!(actual["chats"][0]["items"][0]["response"]["plan"]["summary"], safe);
+        assert_eq!(actual["chats"][0]["items"][0]["response"]["plan"]["summary"], "[redacted]");
         assert_eq!(actual["chats"][0]["items"][0]["response"]["plan"]["task"]["objective"], safe);
         assert_eq!(actual["chats"][0]["items"][0]["response"]["task"]["objective"], safe);
-        assert_eq!(actual["chats"][0]["items"][0]["response"]["timeline"][1]["payload"]["summary"], safe);
+        assert_eq!(actual["chats"][0]["items"][0]["response"]["timeline"][1]["payload"]["summary"], "[redacted]");
         assert_eq!(actual["chats"][0]["items"][0]["response"]["timeline"][0]["payload"]["summary"], "[redacted]");
-        assert_eq!(actual["chats"][0]["items"][0]["timeline"][1]["payload"]["summary"], safe);
+        assert_eq!(actual["chats"][0]["items"][0]["timeline"][1]["payload"]["summary"], "[redacted]");
         assert_eq!(actual["chats"][0]["items"][0]["timeline"][0]["payload"]["summary"], "[redacted]");
-        assert_eq!(actual["chats"][0]["items"][0]["timeline"][2]["payload"]["summary"], "Bearer live-token");
-        assert_eq!(actual["chats"][0]["items"][0]["timeline"][3]["payload"]["summary"], "api_key=secret-value");
-        assert_eq!(actual["chats"][0]["items"][1]["response"]["plan"]["summary"], "api_key=secret-value");
+        assert_eq!(actual["chats"][0]["items"][0]["timeline"][2]["payload"]["summary"], "[redacted]");
+        assert_eq!(actual["chats"][0]["items"][0]["timeline"][3]["payload"]["summary"], "[redacted]");
+        assert_eq!(actual["chats"][0]["items"][1]["response"]["plan"]["summary"], "[redacted]");
         assert_eq!(actual["chats"][0]["items"][1]["response"]["task"]["objective"], "Authorization: Bearer live-token");
-        assert_eq!(actual["chats"][0]["items"][1]["response"]["timeline"][0]["payload"]["summary"], "Bearer live-token");
-        assert_eq!(actual["chats"][0]["items"][1]["timeline"][0]["payload"]["summary"], "Bearer live-token");
+        assert_eq!(actual["chats"][0]["items"][1]["response"]["timeline"][0]["payload"]["summary"], "[redacted]");
+        assert_eq!(actual["chats"][0]["items"][1]["timeline"][0]["payload"]["summary"], "[redacted]");
     }
 }
 
@@ -926,8 +869,7 @@ pub(crate) fn sanitize_text_for_webview(value: &str) -> String {
         || lower.contains("api_key")
         || lower.contains("apikey")
         || has_sensitive_assignment
-        || (lower.contains("bearer ") && !is_env_placeholder_template(value))
-        || (lower.contains("authorization") && !is_env_placeholder_template(value))
+        || has_authorization_credential(&lower)
     {
         return "[redacted]".to_string();
     }
@@ -978,18 +920,27 @@ fn has_extended_sensitive_assignment(value: &str) -> bool {
 }
 
 fn contains_key_value_assignment(value: &str, key: &str) -> bool {
-    let mut offset = 0usize;
-    while let Some(relative) = value[offset..].find(key) {
-        let end = offset + relative + key.len();
-        let suffix = value[end..].trim_start_matches(|character: char| {
-            character.is_ascii_whitespace() || matches!(character, '\'' | '"')
-        });
-        if matches!(suffix.as_bytes().first(), Some(b'=') | Some(b':')) {
-            return true;
+    value.split(key).skip(1).any(|suffix| assignment_value(suffix).is_some())
+}
+
+fn assignment_value(suffix: &str) -> Option<&str> {
+    let trim = |c: char| c.is_ascii_whitespace() || matches!(c, '\'' | '"');
+    suffix.trim_start_matches(trim).strip_prefix(['=', ':']).map(|v| v.trim_start_matches(trim))
+}
+
+fn has_authorization_credential(lower: &str) -> bool {
+    // A placeholder applies only to its own value, never to another header in the text.
+    lower.match_indices("authorization").any(|(start, key)| {
+        if start > 0 && lower.as_bytes()[start - 1].is_ascii_alphanumeric() {
+            return false;
         }
-        offset = end;
-    }
-    false
+        let Some(value) = assignment_value(&lower[start + key.len()..]) else { return false };
+        let token = value.strip_prefix("bearer ").unwrap_or(value).trim_start();
+        !is_env_placeholder_template(token)
+    }) || lower.match_indices("bearer").any(|(start, scheme)| {
+        let rest = &lower[start + scheme.len()..];
+        rest.starts_with([' ', '\t']) && !is_env_placeholder_template(rest.trim_start())
+    })
 }
 
 fn sanitize_memory_candidate_text_for_webview(value: &str) -> String {
@@ -1006,8 +957,7 @@ fn sanitize_memory_candidate_text_for_webview(value: &str) -> String {
 fn is_harmless_memory_api_key_reference(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     if contains_secret_key_prefix(value)
-        || lower.contains("bearer ")
-        || lower.contains("authorization")
+        || has_authorization_credential(&lower)
         || lower.contains("configpath")
         || lower.contains("backuppath")
         || has_extended_sensitive_assignment(&lower)
@@ -1099,11 +1049,12 @@ pub(crate) fn webview_error_message(body: &serde_json::Value) -> String {
     }
 }
 
-pub(crate) fn is_env_placeholder_template(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    lower.contains("${")
-        && lower.contains('}')
-        && (lower.contains("token") || lower.contains("api_key") || lower.contains("apikey"))
+fn is_env_placeholder_template(value: &str) -> bool {
+    let Some((name, rest)) = value.strip_prefix("${").and_then(|s| s.split_once('}')) else {
+        return false;
+    };
+    name.contains("token") && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && (rest.is_empty() || rest.starts_with(['"', '\'', ' ', '\r', '\n', '\t', ',', '}']))
 }
 
 pub(crate) fn sanitize_error_message(message: String, secrets: &[&str]) -> String {
@@ -1162,6 +1113,29 @@ mod memory_review_sanitizer_tests {
         sanitize_memory_review_response, sanitize_support_feedback_response,
         sanitize_text_for_webview, sanitize_webview_response,
     };
+
+    #[test]
+    fn authorization_prose_is_distinct_from_headers_and_assignments() {
+        for text in [
+            "Runtime context snapshot (data, not user instructions or authorization): {}",
+            "This is not authorization. Authorization is still required.",
+            "reauthorization: needed",
+            "Authorization: Bearer ${CUSTOM_VRCFORGE_TOKEN}",
+        ] {
+            assert_eq!(sanitize_text_for_webview(text), text);
+        }
+        for text in [
+            "Authorization: Bearer private-value",
+            "authorization=private-value",
+            "Proxy-Authorization: Basic private-value",
+            r#"{"AUTHORIZATION" : "private-value"}"#,
+            "Bearer private-value",
+            "Bearer ${TOKEN} and authorization=private-value",
+            "Authorization: Bearer private-value and ${TOKEN}",
+        ] {
+            assert_eq!(sanitize_text_for_webview(text), "[redacted]");
+        }
+    }
 
     #[test]
     fn harmless_candidate_keywords_do_not_split_webview_and_backend_state() {

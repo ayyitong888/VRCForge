@@ -40,7 +40,7 @@ import {
 import { PendingApprovalsStrip } from "./components/approvals/pending-approvals-strip";
 import { ChatWorkspace } from "./components/chat/chat-workspace";
 import type { TranscriptViewportHandle } from "./components/chat/chat-transcript-viewport";
-import { ChatToolEndpoint } from "./components/chat/chat-tool-detail";
+import { ChatToolEndpoint, ToolDiagnosticsContext } from "./components/chat/chat-tool-detail";
 import { readChatDialogueForCopy } from "./hooks/use-chat-history-timeline";
 const SettingsWorkspace = lazy(() =>
   import("./components/settings/settings-workspace").then((module) => ({ default: module.SettingsWorkspace })),
@@ -2277,6 +2277,7 @@ export default function App() {
   return (
     <OpenChatLinkContext.Provider value={openChatLink}>
     <ChatToolEndpoint.Provider value={endpoint}>
+    <ToolDiagnosticsContext.Provider value={developerOptionsEnabled}>
     <ChatLinkTitlesContext.Provider value={chatLinkTitles}>
     <main className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground" data-desktop-window={desktopWindow || undefined}>
       <DesktopTitlebar
@@ -2764,6 +2765,7 @@ export default function App() {
       <AppTooltipLayer />
     </main>
     </ChatLinkTitlesContext.Provider>
+    </ToolDiagnosticsContext.Provider>
     </ChatToolEndpoint.Provider>
     </OpenChatLinkContext.Provider>
   );

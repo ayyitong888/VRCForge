@@ -279,7 +279,6 @@ pub(crate) fn bounded_backend_error_detail(detail: &str) -> String {
         "access_token",
         "api_key",
         "apikey",
-        "authorization",
         "bearer ",
         "password=",
         "password:",

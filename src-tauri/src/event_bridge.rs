@@ -204,7 +204,7 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
             .get("textDelta")
             .and_then(|value| value.as_str())
         {
-            event["textDelta"] = serde_json::Value::String(value.to_owned());
+            event["textDelta"] = sanitize_text_for_webview(value).into();
         }
         if let Some(part) = runtime_delta.get("reasoningDelta") {
             let id = bounded_event_text(part.get("itemId"), 180);
@@ -213,7 +213,7 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
                 let mut out = serde_json::json!({"itemId":id,"regime":regime});
                 if regime != Some("opaque") {
                     if let Some(text) = part.get("delta").and_then(|v| v.as_str()) {
-                        out["delta"] = text.chars().take(16_384).collect::<String>().into();
+                        out["delta"] = sanitize_text_for_webview(text).chars().take(16_384).collect::<String>().into();
                     }
                 }
                 if part.get("done").and_then(|v| v.as_bool()) == Some(true) {
@@ -266,10 +266,11 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
         {
             event["providerRequestStarted"] = true.into();
         }
-        if let Some(timeline_event) = runtime_delta
+        if let Some(mut timeline_event) = runtime_delta
             .get("timelineEvent")
             .and_then(sanitize_runtime_timeline_event)
         {
+            sanitize_timeline_summary(&mut timeline_event);
             event["timelineEvent"] = timeline_event;
         }
         if let Some(context_usage) = runtime_delta.get("contextUsage").and_then(sanitize_context_usage) {
@@ -1109,6 +1110,7 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
             result["timeline"] = serde_json::Value::Array(projected);
         }
     }
+    sanitize_turn_display_text(&mut result);
     Some(result)
 }
 
@@ -1116,6 +1118,48 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
 mod turn_status_tests {
     use super::{sanitize_runtime_timeline_event, sanitize_runtime_turn_event};
     use serde_json::json;
+
+    #[test]
+    fn live_and_historical_assistant_text_use_the_same_redaction() {
+        let prose = "Runtime context snapshot (data, not user instructions or authorization): {}";
+        for (text, expected) in [
+            (prose, prose),
+            ("Authorization: Bearer private-value", "[redacted]"),
+            ("authorization=private-value", "[redacted]"),
+            ("api_key=private-value", "[redacted]"),
+        ] {
+            let event = json!({"kind":"assistant", "id":"event", "sequence":1, "timestamp":"time",
+                "payload":{"summary":text, "authorRole":"model", "phase":"final_answer"}});
+            let delta = super::sanitize_backend_event(json!({"type":"agentRuntimeDelta",
+                "payload":{"timelineEvent":event, "textDelta":text}})).unwrap();
+            let turn = json!({"schema":"vrcforge.runtime_turn_event.v1", "continuationSource":"foreground_completed",
+                "sessionId":"session", "turnId":"turn", "timeline":[event],
+                "plan":{"reply":text, "summary":text, "publicMessages":[{"id":"answer", "text":text}]}});
+            let terminal = sanitize_runtime_turn_event(&turn).unwrap();
+            let page = crate::sanitize::sanitize_webview_response(json!({"events":[event]}));
+            let history = crate::sanitize::sanitize_chat_snapshot_response(json!({
+                "_validatedChatTextPaths":[
+                    "/chats/0/items/0/timeline/0/payload/summary",
+                    "/chats/0/items/0/response/timeline/0/payload/summary",
+                    "/chats/0/items/0/response/plan/reply",
+                    "/chats/0/items/0/response/plan/summary",
+                    "/chats/0/items/0/response/plan/publicMessages/0/text"
+                ],
+                "chats":[{"items":[{"type":"agent","response":turn,"timeline":[event]}]}]
+            }));
+            let item = &history["chats"][0]["items"][0];
+            assert_eq!(page["events"][0]["payload"]["summary"], expected);
+            assert_eq!(delta["textDelta"], expected);
+            assert_eq!(delta["timelineEvent"]["payload"]["summary"], expected);
+            assert_eq!(item["timeline"][0]["payload"]["summary"], expected);
+            for response in [&terminal, &item["response"]] {
+                assert_eq!(response["timeline"][0]["payload"]["summary"], expected);
+                assert_eq!(response["plan"]["reply"], expected);
+                assert_eq!(response["plan"]["summary"], expected);
+                assert_eq!(response["plan"]["publicMessages"][0]["text"], expected);
+            }
+        }
+    }
 
     #[test]
     fn keeps_answer_and_terminal_channels_separate_without_clipping() {

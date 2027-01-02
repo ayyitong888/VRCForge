@@ -2707,10 +2707,10 @@
         "later": "後で確認"
       },
       "notePlaceholder": "確認への補足（任意）…",
-      "clipping": "貫通が検出されました。",
-      "hidden": "撮影時に一部のオブジェクトを一時的に非表示にしました。",
+      "clipping": "貫通を検出しました",
+      "hidden": "撮影時に一部のパーツを隠しました",
       "predatesFeedback": "これらの画像では、前回のフィードバック後の変更を確認できません。",
-      "stale": "撮影後に変更があり、画像が古い可能性があります。",
+      "stale": "撮影後にモデルが変更されました",
       "diagnostic": "この画像は診断用です。",
       "incomplete": "未確認の範囲があり、状態全体は検証できていません。",
       "protrusions": "貫通頂点数 {{count}}",
@@ -2718,6 +2718,12 @@
       "uncovered": "未計測の領域 {{regions}}",
       "preference": "ここでの承認は見た目の好みとして記録されます。技術的な検証は未完了です。",
       "camera": "視点 {{index}}",
+      "capture": {
+        "full": "全身",
+        "upper": "上半身",
+        "lower": "下半身"
+      },
+      "diagnosticsDetails": "観測診断の詳細を表示",
       "baseline": "切り替え前",
       "switch": "切り替え直後",
       "follow_up": "時間経過後",

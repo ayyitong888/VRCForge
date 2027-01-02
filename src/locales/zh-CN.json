@@ -2707,10 +2707,10 @@
         "later": "稍后处理"
       },
       "notePlaceholder": "可补充验收说明…",
-      "clipping": "已测出穿模。",
-      "hidden": "拍摄时临时隐藏了部分物体。",
+      "clipping": "检测到穿模",
+      "hidden": "拍摄时临时隐藏了部分部件",
       "predatesFeedback": "这组截图未能证明反馈后的修改效果。",
-      "stale": "截图后有新改动，图片可能已过期。",
+      "stale": "拍摄后模型已修改",
       "diagnostic": "图片仅供诊断。",
       "incomplete": "观测覆盖不完整，无法确认整个状态。",
       "protrusions": "穿出顶点数 {{count}}",
@@ -2718,6 +2718,12 @@
       "uncovered": "未测区域 {{regions}}",
       "preference": "此处通过只记录外观偏好，技术验收仍待完成。",
       "camera": "机位 {{index}}",
+      "capture": {
+        "full": "全身",
+        "upper": "上半身",
+        "lower": "下半身"
+      },
+      "diagnosticsDetails": "查看观测诊断详情",
       "baseline": "基准",
       "switch": "刚切换",
       "follow_up": "稍后复查",

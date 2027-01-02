@@ -1183,6 +1183,10 @@ pub async fn send_agent_message(
                 .timeout_ms
                 .or(Some(DESKTOP_AGENT_MESSAGE_TIMEOUT_MS)),
         )
+        .map(|mut turn| {
+            sanitize_turn_display_text(&mut turn);
+            turn
+        })
     })
     .await
 }
@@ -3413,9 +3417,12 @@ pub async fn fetch_agent_turn_response(
     // as the other typed reads; this never starts or retries an Agent turn.
     // The Gateway returns the same public response as send_agent_message.
     blocking_backend_json_request(move || {
-        backend_json_request("GET", path, None, request.timeout_ms.or(Some(10_000))).map(|value| {
+        backend_json_request("GET", path, None, request.timeout_ms.or(Some(10_000))).map(|mut value| {
             #[cfg(windows)]
             crate::approval_notification_windows::record_background_notification_stage("receipt_returned", None);
+            if let Some(turn) = value.get_mut("response") {
+                sanitize_turn_display_text(turn);
+            }
             value
         })
     })
