@@ -8,15 +8,25 @@ def _select(view, *fields):
                  or isinstance(view[key], str) and len(view[key]) <= 256)}
 
 
+def readiness_facts(source):
+    """Keep file, Editor, instance and Play observations independent. Missing means unobserved."""
+    keys = ("unityRefreshRequired", "packageDetected", "managerCount", "isPlayMode")
+    facts = dict.fromkeys(keys)
+    for key in (*keys, "sceneManagerCount", "targetSatisfied"):
+        if type(source.get(key)) in (int, bool):
+            facts[key] = source[key]
+    return facts
+
+
 def package_state(sources):
     for source in sources:
         if not isinstance(source, Mapping):
             continue
         if source.get("schema") == "vrcforge.vpm_package_install.v1":
             # A sealed manifest readback cannot attest to the live Editor's registry.
-            return {"packageRegistered": None, "isCompiling": None, "domainReloadObserved": None,
-                    **_select(source, "packageId", "packageVersion", "committed", "commitState",
-                              "targetSatisfied", "unityRefreshRequired")}
+            return {**readiness_facts(source),
+                    "packageRegistered": None, "isCompiling": None, "domainReloadObserved": None,
+                    **_select(source, "packageId", "packageVersion", "committed", "commitState")}
         refresh = source.get("assetDatabaseRefresh") or source
         if not isinstance(refresh, Mapping) or refresh.get("tool") != "vrc_refresh_asset_database":
             continue

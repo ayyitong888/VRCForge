@@ -413,6 +413,48 @@ class DesktopExecutorTests(unittest.TestCase):
 
         self.assertEqual(controller.user32.moves, [(960, 540)])
 
+    def test_portrait_screenshot_binds_vision_and_native_pointer_spaces(self) -> None:
+        controller = self._pixel_controller(hit_handle=43)
+        rect = {"left": 102, "top": 202, "width": 712, "height": 862}
+        controller.popup["rect"] = rect
+        controller._virtual_screen_rect = lambda: {"left": 0, "top": 0, "right": 1920, "bottom": 1080}
+        controller._resolve_read_window = lambda _: controller.popup
+        controller._capture_bounds = lambda *_: rect
+        controller.capture = SimpleNamespace(capture_window=lambda *_: {"capturedAt": "fixture", **rect})
+        with tempfile.TemporaryDirectory() as folder:
+            controller.capture_dir = Path(folder)
+            frame = controller._screenshot({"windowHandle": 43}, {}, lambda: False)
+        self.assertEqual((frame["visionWidth"], frame["visionHeight"]), (594, 720))
+        self.assertEqual((frame["scaleX"], frame["scaleY"]), (712 / 594, 862 / 720))
+        service = object.__new__(DesktopComputerUseService)
+        service._ports = SimpleNamespace(summarize_text=summarize_text)
+        summary = service.desktop_action_observation({"operation": "window_state", "screenshot": frame})
+        for label in ("coordinateSpace=vision", "594x720", "712x862", "native"):
+            self.assertIn(label, summary)
+
+        target = {"windowHandle": 43, "screenshotId": frame["id"]}
+        for space, x, y in (("vision", 594, 0), ("vision", 0, 720), ("vision", -1, 0),
+                            ("vision", 682, 216), ("native", 712, 0), ("native", 0, 862)):
+            with self.subTest(space=space, x=x, y=y), self.assertRaisesRegex(
+                DesktopExecutorError, "594x720.*712x862"
+            ):
+                controller._click({**target, "coordinateSpace": space, "x": x, "y": y}, {}, lambda: False)
+        self.assertEqual(controller.user32.moves, [])
+        with self.assertRaisesRegex(DesktopExecutorError, "imageWidth.*imageHeight"):
+            controller._move_pointer({**target, "imageWidth": 595, "imageHeight": 720, "x": 1, "y": 1}, {}, lambda: False)
+        controller._move_pointer({**target, "imageWidth": 712, "imageHeight": 862, "x": 682, "y": 216}, {}, lambda: False)
+        controller._move_pointer({**target, "x": 297, "y": 360}, {}, lambda: False)
+        controller._move_pointer({**target, "coordinateSpace": "vision", "x": 593, "y": 719}, {}, lambda: False)
+        controller._click({**target, "coordinateSpace": "native", "x": 682, "y": 216}, {}, lambda: False)
+        self.assertEqual(controller.user32.moves, [(784, 418), (458, 633), (813, 1063), (784, 418)])
+
+    def test_drag_respects_native_space_and_preserves_window_relative_ratios(self) -> None:
+        controller = self._pixel_controller(hit_handle=43)
+        bounds = {"left": 100, "top": 20, "width": 712, "height": 862, "visionWidth": 594, "visionHeight": 720}
+        self.assertEqual(controller._drag_points({
+            "coordinateSpace": "native", "fromX": 682, "fromY": 216, "toXRatio": 1, "toYRatio": 0,
+        }, bounds), ((782, 236), (811, 20)))
+
     def test_desktop_attachment_declares_vision_and_original_dimensions(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

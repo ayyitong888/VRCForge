@@ -35,6 +35,9 @@ def coordinate_anchor(result: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(frame, dict) or frame.get("operation") != "screenshot" or frame.get("inputReady") is not True:
         return None
     identity = screenshot_identity(frame)
+    for key in ("coordinateSpace", "width", "height", "visionWidth", "visionHeight", "scaleX", "scaleY"):
+        if key in frame:
+            identity[key] = frame[key]
     return identity if "windowHandle" in identity and "screenshotId" in identity else None
 
 
@@ -42,6 +45,16 @@ def desktop_vision_size(width: int, height: int) -> tuple[int, int]:
     """Deterministic vision-attachment size shared by capture snapshots and the gateway."""
     scale = min(1.0, DESKTOP_VISION_MAX_WIDTH / width, DESKTOP_VISION_MAX_HEIGHT / height)
     return max(1, int(width * scale)), max(1, int(height * scale))
+
+
+def screenshot_coordinates(width: int, height: int) -> dict[str, Any]:
+    """The rounded image dimensions determine the two independent pixel scales."""
+    vw, vh = desktop_vision_size(width, height)
+    return {
+        "coordinateSpace": "vision", "width": width, "height": height,
+        "visionWidth": vw, "visionHeight": vh,
+        "scaleX": width / vw, "scaleY": height / vh,
+    }
 
 
 _CAPTURE_LAUNCH_LOCK = threading.Lock()

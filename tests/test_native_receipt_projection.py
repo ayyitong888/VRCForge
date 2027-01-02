@@ -217,6 +217,7 @@ def test_large_install_and_refresh_keep_the_bounded_package_facts_visible():
 
     installed = {"schema": "vrcforge.vpm_package_install.v1", "ok": True, "packageId": "test.pkg",
                  "packageVersion": "1.2.3", "stdoutSummary": "long output " * 6000, "targetSatisfied": True,
+                 "verified": True, "readback": {"verified": True, "scope": "package_manager_files"},
                  "committed": True, "commitState": "committed", "unityRefreshRequired": True}
     registration = {"requested": True, "completed": True, "registeredCount": 56,
                     "nativeRequestCompletionKnown": False}
@@ -232,8 +233,22 @@ def test_large_install_and_refresh_keep_the_bounded_package_facts_visible():
         assert projected["outcome"]["unityPackage"] == state
         if payload is installed:
             assert state["unityRefreshRequired"] and state["committed"] and state["packageVersion"] == "1.2.3"
+            assert state["packageDetected"] is state["managerCount"] is state["isPlayMode"] is None
+            assert "unityRefreshRequired=true, packageDetected=null, managerCount=null, isPlayMode=null" in external["summary"]
             assert state["packageRegistered"] is state["isCompiling"] is state["domainReloadObserved"] is None
             assert "stdoutSummary" not in state
         else:
             assert state["refreshJobId"] == refreshed["job_id"] and state["packageResolve"] == registration
             assert state["domainReloadObserved"] is None and state["isCompiling"] is None
+
+
+def test_gesture_manager_short_summary_prioritizes_four_readiness_facts():
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    status = {"ok": True, **{f"earlyScalar{i}": i for i in range(12)},
+              "packageDetected": True, "managerCount": 0, "sceneManagerCount": 1, "isPlayMode": False}
+    step = {"tool": "vrcforge_gesture_manager_status", "kind": "skill", "status": "executed", "index": 0,
+            "result": status, "outcome": normalize_agent_tool_result(status, write=False)}
+    summary = project(step)["summary"]
+    assert "unityRefreshRequired=null, packageDetected=true, managerCount=0, isPlayMode=false" in summary
+    assert "sceneManagerCount=1" in summary

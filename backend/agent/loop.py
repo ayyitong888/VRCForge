@@ -1913,7 +1913,11 @@ def run_turn_body(
                     )
                     plan["continueLoop"] = True
                 if step_tool == "vrcforge_agent_desktop_action":
-                    desktop_vision = self._desktop.desktop_action_vision_analysis(message, step_payload.get("result"))
+                    query = str(ensure_dict(action_arguments.get("params")).get("visionQuery") or "").strip()
+                    purpose = str(action_arguments.get("prompt") or "").strip()
+                    desktop_vision = self._desktop.desktop_action_vision_analysis(
+                        query or purpose or message, step_payload.get("result"),
+                    )
                     turn_dispatch.record_desktop_vision(loop_step, steps, desktop_vision)
                 loop_state.append(loop_step)
 

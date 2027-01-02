@@ -411,6 +411,46 @@ def test_normal_turn_direct_image_reaches_native_provider_without_vision_runner(
         assert user["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
+@pytest.mark.parametrize("query", ["", "Locate the center of the selected object in image pixels."])
+def test_desktop_vision_uses_current_tool_query_and_reports_image_space(tmp_path, query):
+    from PIL import Image
+
+    purpose = "Locate the Scene tab and the avatar center in image pixels."
+    first = call("capture", "vrcforge_agent_desktop_action", {
+        "action": "computer_use", "prompt": purpose,
+        "params": {"operation": "window_state", "windowHandle": 7, "visionQuery": query},
+    })
+    gateway, model, _ = setup_gateway(tmp_path, [first, finish])
+    path = tmp_path / "audit" / "desktop-captures" / "window.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (712, 862)).save(path)
+    frame = {"operation": "screenshot", "id": path.name, "windowHandle": 7, "artifactPath": str(path),
+             "inputReady": True, "width": 712, "height": 862, "visionWidth": 594, "visionHeight": 720,
+             "coordinateSpace": "vision"}
+    gateway.register_tool(
+        "vrcforge_agent_desktop_action", "When to use: inspect. When NOT to use: write.",
+        "read/debug", lambda _: {"ok": True, "status": "completed", "action": "computer_use",
+                                 "result": {"operation": "window_state", "screenshot": frame}},
+        write=False, effect="write",
+    )
+    prompts = []
+    gateway.turns.vision_analyze_fn = lambda text, images: prompts.append(text) or {
+        "status": "analyzed", "text": "Center at (297, 360).",
+    }
+    config = gateway.external_config.ensure_config()
+    config.enabled = True
+    gateway.external_config.save_config(config)
+    run(gateway, tmp_path, message="Unrelated opening request. " * 80, desktop_foreground=True)
+    assert prompts[0].splitlines()[0] == (query or purpose)
+    assert "Unrelated opening" not in prompts[0]
+    assert "594x720" in prompts[0] and "712x862" in prompts[0]
+    receipt = next(json.loads(m["content"])["observations"][0] for m in model.requests[1]["messages"]
+                   if m.get("tool_call_id") == "capture")
+    anchor = receipt["desktopWindowObservation"]
+    assert (anchor["coordinateSpace"], anchor["visionWidth"], anchor["visionHeight"]) == ("vision", 594, 720)
+    assert (anchor["width"], anchor["height"]) == (712, 862)
+
+
 def test_native_desktop_read_receipt_settles_completed_dispatch_and_history(tmp_path):
     first = call("desktop-read-1", "vrcforge_agent_desktop_action", {
         "action": "computer_use", "params": {"operation": "list_windows"},

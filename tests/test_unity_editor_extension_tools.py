@@ -35,6 +35,19 @@ def test_read_discovery_and_approved_execution_are_separate_project_tools():
     assert canonical_tool_owner("project", "vrcforge_execute_unity_editor_menu") == "project_environment/assets_packages"
 
 
+def test_menu_description_explains_forwarding_known_selection_ids():
+    from backend.host import composition as server
+
+    description = server.AGENT_GATEWAY._write_handlers["vrcforge_execute_unity_editor_menu"].description
+    selection_description = EDITOR_MENU_SCHEMA["properties"]["selectionGlobalObjectIds"]["description"]
+    assert "selectionGlobalObjectIds" in description
+    assert "known" in description.lower()
+    assert "current selection" in description
+    assert "Triturbo" not in description and "Milltina" not in description
+    assert "known target" in selection_description
+    assert "only when no selection is intended" in selection_description
+
+
 def test_gateway_menu_plan_and_checkpoint_dispatch(monkeypatch, tmp_path):
     from backend.host import composition as server
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_execute_unity_editor_menu"]

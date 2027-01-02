@@ -30,8 +30,8 @@ _DESKTOP_ACTION_SCHEMA = {
             "type": "object",
             "description": (
                 "list_windows identifies windows. Use inspect_window for controls or native menus and window_state for an image. "
-                "Use the observed screenshotId and pixel x/y in the returned visionWidth x visionHeight image space "
-                "(the executor maps them back to capture pixels); xRatio/yRatio are scale-invariant alternatives. "
+                "Use the observed screenshotId and top-left x/y in visionWidth x visionHeight pixels by default. "
+                "The executor maps these to native window pixels. xRatio/yRatio are scale-invariant alternatives. "
                 "For custom-drawn Unity panels/IMGUI use ocr_screenshot. "
                 "list_apps discovers applications for the current task."
             ),
@@ -50,14 +50,19 @@ _DESKTOP_ACTION_SCHEMA = {
                     "description": "Foreground desktop operation within the user-authorized application.",
                 },
                 "windowHandle": {"type": "integer", "description": "Exact currently observed window, including popup windows."},
-                "screenshotId": {"type": "string", "description": "Fresh screenshot from the same window; pixel x/y use its visionWidth x visionHeight image space."},
+                "screenshotId": {"type": "string", "description": "Fresh screenshot from the same window, binding both pixel spaces."},
+                "visionQuery": {"type": "string", "description": "Question for this capture, including any requested positions. Takes priority over prompt for image analysis."},
+                "coordinateSpace": {"type": "string", "enum": ["vision", "native"],
+                                    "description": "Window-relative pixels for clicks, moves, scrolls and both drag endpoints. vision (default) uses visionWidth x visionHeight. native uses the original capture width x height. Do not pre-scale."},
+                "imageWidth": {"type": "integer", "description": "Optional with imageHeight. The pair identifies the vision or native size from screenshotId."},
+                "imageHeight": {"type": "integer", "description": "Height of the pixel space specified by imageWidth and imageHeight."},
                 "includeScreenshot": {"type": "boolean", "description": "window_state default true; images trigger vision. inspect_window default false; true permits (not guarantees) owned-popup image/OCR."},
                 "includeText": {"type": "boolean", "description": "window_state accessibility text; no image + no text = metadata only."},
                 "includeOcr": {"type": "boolean", "description": "window_state OCR anchors; independent of vision. No image means skipped/reported."},
             },
             "additionalProperties": True,
         },
-        "prompt": {"type": "string", "description": "For Unity input, explain the exact control, intended effect and any known other effects for the approval card."},
+        "prompt": {"type": "string", "description": "For a capture, state what to inspect or locate. For Unity input, explain the exact control, intended effect and any known other effects for the approval card."},
     },
     "additionalProperties": True,
 }

@@ -12,6 +12,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from backend.unity.package_receipts import readiness_facts
 from backend.unity.transaction_contract import public_scope
 from backend.context.page_progress import page_progress
 
@@ -77,8 +78,11 @@ def result_fact_summary(receipt: Mapping, status: str) -> str:
             facts = [f"{key}={json.dumps(value)}" for key, value in progress.items()
                      if type(value) in (int, bool)]
     if not facts:
+        readiness = readiness_facts(receipt) if "unityRefreshRequired" in receipt or "packageDetected" in receipt else {}
+        facts = [f"{key}={json.dumps(value)}" for key, value in readiness.items()]
         for key, value in receipt.items():
-            if not isinstance(key, str) or key.startswith("_") or _private_or_opaque(key, value):
+            if (not isinstance(key, str) or key.startswith("_") or key in readiness
+                    or _private_or_opaque(key, value)):
                 continue
             if key in {"ok", "success"}:
                 continue

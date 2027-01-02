@@ -939,7 +939,7 @@ def register_writes(
     from unity_editor_extension_tools import editor_menu_request
     register_write_handler(
         "vrcforge_execute_unity_editor_menu",
-        "When to use: after inspecting editor capabilities, trigger one exact discovered plugin menu with explicit selection identities through the active permission mode and checkpoint policy. Inspect the resulting objects, assets or window after dispatch. Inspect partial effects and follow the matching checkpoint recovery if the callback fails. When NOT to use: do not assume dispatch completed plugin setup or bypass a supported property writer. Negative example: opening a setup window does not complete an avatar configuration.",
+        "When to use: after inspecting editor capabilities, trigger one exact discovered menu through the active permission mode and checkpoint policy. If the target menu depends on Unity's current selection, pass known target object identities in selectionGlobalObjectIds. Inspect the resulting objects, assets or window after dispatch. Inspect partial effects and follow the matching checkpoint recovery if the callback fails. When NOT to use: do not assume dispatch completed setup, rely on an unknown current selection, or bypass a supported property writer. Negative example: opening a setup window does not complete an avatar configuration.",
         "high", unity_editor.execute_unity_editor_menu_sync, batch_independent=True,
         approved_execution_plan_builder=lambda args: [("vrc_execute_unity_editor_menu", editor_menu_request(args))],
     )
@@ -1052,7 +1052,9 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_install_vpm_package",
-        "Install a VPM package through the sealed vrc-get adapter; ALCOM/VCC are optional UI handoffs and are never required backends.",
+        "When to use: install a requested VPM package through the sealed vrc-get adapter. ALCOM/VCC are optional UI handoffs. "
+        "targetSatisfied reports the package file readback and unityRefreshRequired reports a pending Editor refresh. "
+        "When NOT to use: do not use installation to refresh Unity or verify runtime state. Negative example: installed files do not prove Unity has detected the package.",
         "medium",
         package_install_approved_write.execute, batch_independent=True,
         request_preparer=package_install_approved_write.prepare,

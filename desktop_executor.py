@@ -17,7 +17,7 @@ from typing import Any, Callable, Protocol
 
 from backend.desktop import native_menu
 from desktop_apps import DesktopAppCatalogError, WindowsAppCatalog
-from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture, desktop_vision_size
+from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture, screenshot_coordinates
 from desktop_ocr import DesktopOcrCancelled, DesktopOcrError, WindowsMediaOcrAdapter
 from desktop_operations import (
     DESKTOP_INTERACTIVE_OPERATIONS,
@@ -1674,18 +1674,31 @@ class WindowsDesktopController:
                 raise DesktopExecutorError("Pointer operations require x/y or xRatio/yRatio coordinates.")
             x = int(params["x"])
             y = int(params["y"])
-            # Pixel x/y arrive in the vision attachment space the model saw;
-            # map them back to capture pixels before the window-relative offset.
-            vision_width = int(bounds.get("visionWidth") or 0)
-            vision_height = int(bounds.get("visionHeight") or 0)
-            if relative and vision_width > 0 and vision_height > 0:
-                x = round(x * bounds["width"] / vision_width)
-                y = round(y * bounds["height"] / vision_height)
+            if relative:
+                vw, vh = bounds["visionWidth"], bounds["visionHeight"]
+                width, height = bounds["width"], bounds["height"]
+                image = (params.get("imageWidth"), params.get("imageHeight"))
+                space = params.get("coordinateSpace", "native" if image == (width, height) else "vision")
+                if space not in ("vision", "native"):
+                    raise DesktopExecutorError("coordinateSpace must be 'vision' or 'native' for window pixels.")
+                source_w, source_h = (vw, vh) if space == "vision" else (width, height)
+                if image != (None, None) and image != (source_w, source_h):
+                    raise DesktopExecutorError(
+                        f"imageWidth/imageHeight {image} do not match coordinateSpace={space} for this screenshot. "
+                        f"vision={vw}x{vh}, native={width}x{height}."
+                    )
+                if not (0 <= x < source_w and 0 <= y < source_h):
+                    raise DesktopExecutorError(
+                        f"Pointer ({x}, {y}) is outside the observed screenshot in coordinateSpace={space}. "
+                        f"vision={vw}x{vh}, native={width}x{height}, origin top left."
+                    )
+                x = round(x * width / source_w)
+                y = round(y * height / source_h)
         left, top = bounds["left"], bounds["top"]
         if relative:
             x += left
             y += top
-        if not (left <= x < left + bounds["width"] and top <= y < top + bounds["height"]):
+        elif not (left <= x < left + bounds["width"] and top <= y < top + bounds["height"]):
             raise DesktopExecutorError("Pointer coordinates are outside the observed screenshot.")
         screen = self._virtual_screen_rect()
         if x < screen["left"] or x >= screen["right"] or y < screen["top"] or y >= screen["bottom"]:
@@ -1804,7 +1817,8 @@ class WindowsDesktopController:
 
     def _drag_points(self, params: dict[str, Any], bounds: dict[str, int]) -> tuple[tuple[int, int], tuple[int, int]]:
         def point(prefix: str) -> tuple[int, int]:
-            candidate = {"relativeToWindow": params.get("relativeToWindow", True)}
+            keys = ("relativeToWindow", "coordinateSpace", "imageWidth", "imageHeight")
+            candidate = {key: params[key] for key in keys if key in params}
             ratio_x = params.get(f"{prefix}XRatio")
             ratio_y = params.get(f"{prefix}YRatio")
             if ratio_x is not None or ratio_y is not None:
@@ -2169,13 +2183,14 @@ class WindowsDesktopController:
         bounds: dict[str, int],
         *,
         artifact_path: Path | str | None = None,
-    ) -> None:
+    ) -> dict[str, Any]:
         snapshots = getattr(self, "_screenshot_snapshots", None)
         if not isinstance(snapshots, dict):
             snapshots = {}
             self._screenshot_snapshots = snapshots
         for key in [key for key, row in snapshots.items() if row["windowHandle"] == int(window["windowHandle"])]:
             del snapshots[key]
+        coordinates = screenshot_coordinates(bounds["width"], bounds["height"])
         snapshots[screenshot_id] = {
             "capturedAt": time.monotonic(),
             "applicationId": window.get("applicationId"),
@@ -2183,15 +2198,13 @@ class WindowsDesktopController:
             "processId": int(window.get("processId") or 0),
             "processPath": str(window.get("processPath") or ""),
             "rect": dict(window.get("rect") or {}),
-            "captureRect": bounds,
+            "captureRect": {**bounds, "visionWidth": coordinates["visionWidth"], "visionHeight": coordinates["visionHeight"]},
             "artifactPath": str(artifact_path) if artifact_path else "",
         }
-        vision_width, vision_height = desktop_vision_size(int(bounds["width"]), int(bounds["height"]))
-        snapshots[screenshot_id]["visionWidth"] = vision_width
-        snapshots[screenshot_id]["visionHeight"] = vision_height
         if len(snapshots) > 20:
             oldest = min(snapshots, key=lambda key: float(snapshots[key].get("capturedAt") or 0))
             snapshots.pop(oldest, None)
+        return coordinates
 
     def _pixel_observation(self, params: dict[str, Any]) -> tuple[dict[str, Any], dict[str, int]]:
         screenshot_id = str(params.get("screenshotId") or "").strip()
@@ -2212,11 +2225,7 @@ class WindowsDesktopController:
         current_rect = window.get("rect") if isinstance(window.get("rect"), dict) else {}
         if any(int(observed_rect.get(key) or 0) != int(current_rect.get(key) or 0) for key in ("left", "top", "width", "height")):
             raise DesktopExecutorError("The target window moved or resized after the screenshot; refresh window_state.")
-        bounds = dict(snapshot["captureRect"])
-        if snapshot.get("visionWidth") and snapshot.get("visionHeight"):
-            bounds["visionWidth"] = int(snapshot["visionWidth"])
-            bounds["visionHeight"] = int(snapshot["visionHeight"])
-        return window, bounds
+        return window, dict(snapshot["captureRect"])
 
     def _capture_bounds(self, hwnd: int, bounds: dict[str, int], width: int, height: int) -> dict[str, int] | None:
         visible = _RECT()
@@ -2339,8 +2348,9 @@ class WindowsDesktopController:
         self._prune_capture_dir(keep_path=path)
         screenshot_id = filename
         if window is not None and click_bounds is not None:
-            self._cache_screenshot_state(screenshot_id, window, click_bounds, artifact_path=path)
-        vision_width, vision_height = desktop_vision_size(width, height)
+            coordinates = self._cache_screenshot_state(screenshot_id, window, click_bounds, artifact_path=path)
+        else:
+            coordinates = screenshot_coordinates(width, height)
         return {
             "operation": "screenshot",
             "format": image_format,
@@ -2350,10 +2360,7 @@ class WindowsDesktopController:
             "id": screenshot_id,
             "left": left,
             "top": top,
-            "width": width,
-            "height": height,
-            "visionWidth": vision_width,
-            "visionHeight": vision_height,
+            **coordinates,
             "windowHandle": hwnd or None,
             **({"windowRestored": True} if restored else {}),
             "sampleColorCount": sample_color_count,
@@ -2361,7 +2368,10 @@ class WindowsDesktopController:
             "inputReady": click_bounds is not None,
             "captureBackend": capture_backend,
             "occlusionSafe": occlusion_safe,
-            "summary": f"Captured a {width}x{height} desktop screenshot.",
+            "summary": (
+                f"vision={coordinates['visionWidth']}x{coordinates['visionHeight']} px (default), "
+                f"native={width}x{height} px, origin top left."
+            ),
         }
 
     def _restore_unity_capture_target(

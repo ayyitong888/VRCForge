@@ -476,11 +476,11 @@ class DesktopComputerUseService:
                 "error": self._text(exc, 300),
                 "imageCount": 1,
             }
-        image_note = f"{attachment.get('width')}x{attachment.get('height')}px"
+        image_note = f"coordinateSpace=vision {attachment['width']}x{attachment['height']}px, origin top left"
         if (attachment.get("originalWidth"), attachment.get("originalHeight")) != (
             attachment.get("width"), attachment.get("height")
         ):
-            image_note += f" from {attachment.get('originalWidth')}x{attachment.get('originalHeight')}px capture"
+            image_note += f" (native capture {attachment['originalWidth']}x{attachment['originalHeight']}px)"
         identity = screenshot_identity(screenshot)
         if identity:
             image_note += "; " + ", ".join(f"{key}={self._text(value, 160)}" for key, value in identity.items())
@@ -490,7 +490,7 @@ class DesktopComputerUseService:
             "Occlusion needs visible overlap cutting off each object's own edge, not just its container. "
             "Adjacent regions don't count. Don't guess hidden content. "
             "Report popups separately. Blocked input needs modal evidence. "
-            "Give coordinates only on request. Coordinates use image pixels. "
+            "Give coordinates only on request. Coordinates use image pixels. Do not rescale them. "
             "Full detail if requested.",
             [attachment],
         )
@@ -542,7 +542,7 @@ class DesktopComputerUseService:
         notices: list[str] = []
         for key in (
             "operation", "status", "summary", "count", "stepCount", "width", "height",
-            "visionWidth", "visionHeight", "capturedAt", "consumedScreenshotId",
+            "visionWidth", "visionHeight", "coordinateSpace", "scaleX", "scaleY", "capturedAt", "consumedScreenshotId",
             "ocrEngine", "ocrUnavailableReason", "language",
             "windowHandle", "x", "y", "left", "top", "durationMs", "snapshotId",
             "frameWarning", "inputReady", "ownerWindowHandle", "rootOwnerWindowHandle", "minimized", "foreground",
