@@ -114,6 +114,7 @@ class RequestDetails:
                 self.start(self.metrics.context["protocol"], callback=self.metrics.callback,
                            measured_payload=self.metrics.measured_payload)
             self.sent = True
+            self.metrics.mark_sent()
 
     def http_status(self, code):
         if self.metrics and not 200 <= code < 300:
@@ -135,8 +136,9 @@ class RequestDetails:
                 self.rows.append((self.row, self.parts))
         elif self.row and event.get("localDispatchId") == self.row["localDispatchId"]:
             self.row.update(status=event.get("status"), tools=event.get("toolCalls") or self.row["tools"])
-            self.row.update({key: event[key] for key in ("latencyMs", "failureClass", "serviceTier")
-                             if event.get(key) not in (None, "")})
+            self.row.update({key: event.get(key) for key in ("latencyMs", "sendOffsetMs", "ttftMs", "failureClass", "serviceTier")
+                             if key in event and (key in ("sendOffsetMs", "ttftMs")
+                                                  or event.get(key) not in (None, ""))})
             self.row["tokenUsage"] = usage_row(event.get("tokenUsage") or event.get("usage"))
             output = event.get("output") or {}
             self.row["output"] = {
@@ -196,6 +198,11 @@ class RequestDetails:
     def event(self, event):
         name = _get(event, "type", "")
         index = _get(event, "output_index", 0)
+        if name == "response.output_text.delta" and _get(event, "delta"):
+            self.stream_output()
+        elif name in ("response.function_call_arguments.delta", "response.mcp_call_arguments.delta",
+                      "response.custom_tool_call_input.delta", "response.code_interpreter_call_code.delta") and _get(event, "delta"):
+            self.stream_output()
         if name in ("response.reasoning_text.delta", "response.reasoning_text.done",
                     "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done"):
             summary = "summary" in name
@@ -238,6 +245,10 @@ class RequestDetails:
             if number is not None:
                 self.usage.setdefault("input_tokens_details", {})[key] = number
 
+    def stream_output(self):
+        if self.metrics:
+            self.metrics.mark_first_output()
+
     def thinking_block(self, index, block):
         if _get(block, "type") == "thinking":
             self.part(index, 0, "summary", _get(block, "thinking"))
@@ -245,9 +256,14 @@ class RequestDetails:
             self.opaque()
 
     def thinking_delta(self, index, delta):
-        if _get(delta, "type") == "thinking_delta":
+        delta_type = _get(delta, "type")
+        if delta_type == "text_delta" and _get(delta, "text"):
+            self.stream_output()
+        elif delta_type == "input_json_delta" and _get(delta, "partial_json"):
+            self.stream_output()
+        elif delta_type == "thinking_delta":
             self.part(index, 0, "summary", _get(delta, "thinking"), delta=True)
-        elif _get(delta, "type") == "signature_delta":
+        elif delta_type == "signature_delta":
             self.opaque()
 
     def messages(self, value):
@@ -259,7 +275,7 @@ class RequestDetails:
         for index, block in enumerate(_get(value, "content") or []):
             self.thinking_block(index, block)
 
-    def google(self, value):
+    def google(self, value, streamed=False):
         self.capture_usage(value)
         for field, source in (("providerRequestId", "response_id"), ("model", "model_version")):
             if _get(value, source):
@@ -277,6 +293,12 @@ class RequestDetails:
             for part in _get(_get(candidate, "content"), "parts") or []:
                 if _get(part, "thought") is True:
                     self.part(0, 0, "summary", _get(part, "text"), delta=True)
+                elif streamed and _get(part, "text"):
+                    self.stream_output()
+                function_call = _get(part, "function_call") or _get(part, "functionCall")
+                arguments = _get(function_call, "args") or _get(function_call, "arguments")
+                if streamed and arguments not in (None, "", {}, []):
+                    self.stream_output()
                 if _get(part, "thought_signature") or _get(part, "thoughtSignature"):
                     self.opaque()
 
@@ -285,13 +307,25 @@ class RequestDetails:
         self.chat_parts(value)
 
     def chat_parts(self, value):
-        if not self.chat:
-            return
         for choice in _get(value, "choices") or []:
             message = _get(choice, "message") or _get(choice, "delta")
             if _get(choice, "index", 0) != 0:
                 continue
             delta = not _get(choice, "message")
+            if delta:
+                content = _get(message, "content")
+                if isinstance(content, str) and content:
+                    self.stream_output()
+                tool_calls = _get(message, "tool_calls") or []
+                legacy_call = _get(message, "function_call")
+                arguments = _get(legacy_call, "arguments")
+                if isinstance(arguments, str) and arguments:
+                    self.stream_output()
+                if any(isinstance(_get(_get(call, "function"), "arguments"), str)
+                       and _get(_get(call, "function"), "arguments") for call in tool_calls):
+                    self.stream_output()
+            if not self.chat:
+                continue
             blocks = _get(message, "reasoning_details") or []
             aliases = {_get(b, "text") or _get(b, "summary") for b in blocks
                        if _get(b, "type") in ("reasoning.text", "reasoning.summary")}

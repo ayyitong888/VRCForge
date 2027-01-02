@@ -34,6 +34,54 @@ def emit(ledger, steps, todos=TODOS, epoch=0, index=None, read=lambda _: None):
     return deliver_knowledge(ledger, entries() if index is None else index, steps, todos, epoch, read)
 
 
+def test_knowledge_events_audit_metadata_once_and_never_block_delivery():
+    events = []
+
+    class Turn:
+        def __init__(self):
+            self.ledger = {}
+
+        def persist_following_context(self, rows, *, knowledge_ledger):
+            self.ledger = knowledge_ledger
+
+    from backend.context.skill_auto_expand import append_knowledge
+    turn = Turn()
+
+    def append(steps, epoch=0, audit=events.append, target_ledger=None):
+        ledger = turn.ledger if target_ledger is None else target_ledger
+        return append_knowledge(turn, ledger, entries(), steps, TODOS, epoch,
+                                append_audit=audit, session_id="session-1", turn_id="turn-1")
+
+    step = {**PROBE, "actionId": "action-1"}
+    expanded = append([step])
+    pin_step = {"tool": "vrcforge_probe", "actionId": "action-2",
+                "outcome": {"status": "failed", "why": "pivot drift"}}
+    pinned = append([pin_step])
+    from backend.compaction.knowledge_pointers import compact_knowledge
+    compacted, _ = compact_knowledge(turn.ledger, [], None, TODOS, 1)
+    rehydrated = append([{"tool": "vrcforge_probe", "actionId": "action-3"}], 1,
+                        target_ledger=compacted)
+    assert expanded and pinned and rehydrated
+    assert [row["event"] for row in events].count("skill_auto_expanded") == 1
+    assert [row["event"] for row in events].count("task_domain_pin_added") == 1
+    assert [row["event"] for row in events].count("knowledge_rehydrated") == 1
+    assert events[0]["sessionId"] == "session-1" and events[0]["turnId"] == "turn-1"
+    assert events[0]["actionId"] == "action-1"
+    assert events[0]["file"] == "references/connections.md"
+    pin_event = events[1]
+    assert pin_event["actionId"] == "action-2" and pin_event["file"] == "references/connections.md"
+    restored = events[-1]
+    assert restored["compactionEpoch"] == 1
+    assert restored["sourceCount"] == len(restored["sources"])
+    assert all("text" not in source for source in restored["sources"])
+    before = len(events)
+    assert not append([step, pin_step])
+    assert len(events) == before
+    failed_ledger = {}
+    assert append([PROBE], audit=lambda _event: (_ for _ in ()).throw(RuntimeError("audit down")),
+                  target_ledger=failed_ledger)
+
+
 def test_real_dispatch_keeps_order_policy_and_previous_native_bytes(tmp_path):
     tool = "vrcforge_read_text_file"
     gateway, model, invoked = setup_gateway(tmp_path, [
@@ -51,6 +99,12 @@ def test_real_dispatch_keeps_order_policy_and_previous_native_bytes(tmp_path):
     data = json.loads(tail["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX))
     assert set(data) == {"skillAutoExpansion"}
     assert "skillPolicy" not in str(data) and "disallowedTools" not in str(data)
+    audit = [row for row in gateway.audit.recent_audit_logs(100)
+             if row.get("event") == "skill_auto_expanded"]
+    assert len(audit) == 1
+    assert audit[0]["sessionId"] == result["sessionId"] and audit[0]["turnId"] == result["turnId"]
+    assert audit[0]["timestamp"] and audit[0]["skillName"] == "field-notes"
+    assert "coreGuidance" not in audit[0] and "text" not in audit[0]
 
 
 def test_block_match_uses_only_selected_tools_and_successful_reads():

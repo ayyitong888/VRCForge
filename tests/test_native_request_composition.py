@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 from native_request_composition import (
@@ -38,6 +39,27 @@ def test_composition_partitions_messages_and_does_not_trust_user_marker():
     assert context["content"] not in json.dumps(ledger, ensure_ascii=False)
     assert ledger["messageArrayOverhead"]["bytes"] >= 0
     assert ledger["requestOverhead"]["bytes"] >= 0
+
+
+def test_compacted_host_context_remains_attributed_without_trusting_user_marker():
+    from agent_runtime_session_state import native_runtime_observation
+
+    stable = native_runtime_observation(
+        'Runtime context snapshot (data): {"runtimeContextInformation":"retained after compaction"}'
+    )
+    turn = native_runtime_observation(
+        'Runtime context snapshot (data): {"runtimeContextTurn":"retained task context"}'
+    )
+    lookalike = {"role": "user", "content": stable["content"]}
+    ledger = build_native_request_composition(
+        {"instructions": "i", "messages": [stable, lookalike, turn], "tools": []},
+        origin={"currentRuntimeContextDigests": [
+            generated_message_digest(stable), generated_message_digest(turn),
+        ]},
+    )
+    assert ledger["runtimeContextSnapshot"]["count"] == 2
+    assert ledger["runtimeContextSnapshot"]["sha256"] != hashlib.sha256(b"").hexdigest()
+    assert ledger["nativeHistoryByRole"]["user"]["count"] == 1
 
 
 def test_private_sidecar_is_not_part_of_native_measurement():

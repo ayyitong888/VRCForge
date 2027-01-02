@@ -169,6 +169,14 @@ def _safe_origin_digests(origin: Mapping[str, Any] | None) -> dict[str, str]:
     }
 
 
+def _safe_current_context_digests(origin: Mapping[str, Any] | None) -> frozenset[str]:
+    raw = origin if isinstance(origin, Mapping) else {}
+    values = raw.get("currentRuntimeContextDigests")
+    if not isinstance(values, list):
+        return frozenset()
+    return frozenset(value for value in values if isinstance(value, str) and len(value) == 64)
+
+
 def _safe_origin_positions(origin: Mapping[str, Any] | None) -> dict[str, int]:
     raw = origin if isinstance(origin, Mapping) else {}
     values = raw.get("generatedMessagePositions")
@@ -335,6 +343,7 @@ def build_native_request_composition(
     history_pages, history_pages_unknown = _history_result_pages(messages)
 
     generated = _safe_origin_digests(origin)
+    current_context_digests = _safe_current_context_digests(origin)
     positions = _safe_origin_positions(origin)
     generated_messages: dict[str, list[Mapping[str, Any]]] = {kind: [] for kind in ("runtimeContext", "runtimeContextTurn", "runtimeState")}
     ordinary_messages: list[Mapping[str, Any]] = []
@@ -344,6 +353,14 @@ def build_native_request_composition(
         digest = _message_digest(message)
         kind = next((candidate for candidate in generated_messages
                      if generated.get(candidate) == digest and positions.get(candidate) == index), None)
+        if (kind is None and message.get("runtimeObservation") is True
+                and digest in current_context_digests):
+            # Stable and turn context can already be present after native
+            # compaction. The current-context sidecar identifies those
+            # host-owned messages even though this projection did not append
+            # them, while the observation marker keeps lookalike user history
+            # out of the snapshot.
+            kind = "runtimeContext"
         if kind is None:
             ordinary_messages.append(message)
         else:

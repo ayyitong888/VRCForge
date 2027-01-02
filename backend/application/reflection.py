@@ -22,6 +22,10 @@ def guidance_outcome(use):
         return "confounded"
     if effect["signal"] == "unchanged":
         return "no_effect"
+    if (effect["signal"] == "settled" and effect["status"] in {"ok", "done"}
+            and effect["verification"] == "passed"
+            and use.get("tool") and effect.get("tool") and use["tool"] != effect["tool"]):
+        return "resolved_via_alternate_tool"
     if effect["signal"] != "changed" and effect["corrects"] != use["actionId"]:
         return "confounded"
     if effect["verification"] == "failed" and (use["verification"] == "passed" or effect["mutationStarted"]):

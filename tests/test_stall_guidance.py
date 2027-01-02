@@ -163,6 +163,21 @@ def test_reference_budget_counts_wire_bytes_and_omits_unmatched_tool_prefixes():
     assert "guide-0" not in str(unrelated)
 
 
+@pytest.mark.parametrize("tool,status,verification,expected", [
+    ("other", "done", "passed", "resolved_via_alternate_tool"),
+    ("other", "ok", "passed", "resolved_via_alternate_tool"),
+    ("original", "done", "passed", "confounded"),
+    ("other", "ok", "not_required", "confounded"),
+    ("other", "failed", "passed", "confounded"),
+    (None, "done", "passed", "confounded"),
+])
+def test_settled_guidance_distinguishes_verified_tool_switch(tool, status, verification, expected):
+    use = {"actionId": "a1", "tool": "original", "trigger": "blocked", "verification": "not_required",
+           "effect": {"actionId": "a2", "tool": tool, "status": status, "verification": verification,
+                      "signal": "settled", "corrects": None, "mutationStarted": False}}
+    assert reflection.guidance_outcome(use) == expected
+
+
 def test_post_turn_review_is_async_and_uses_evidence_not_the_final_reply():
     async def check():
         loop = asyncio.get_running_loop()

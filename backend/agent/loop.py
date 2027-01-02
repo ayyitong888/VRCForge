@@ -1246,6 +1246,7 @@ def run_turn_body(
                     dispatch, self._runtime_session_state, self.project_knowledge, self._runtime_related_knowledge, stop,
                     native_turn=native_turn if native_binding else None, binding=native_binding,
                     index=self.installed_knowledge_index, archive_lookup=turn_recovery.read_archive,
+                    audit=self.audit,
                 ):
                     last_plan = runtime_stop.cancelled_runtime_plan()
                     break

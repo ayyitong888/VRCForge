@@ -39,13 +39,25 @@ _HANDOFF_PROMPT_PREFIX = "Maintain a task graph for continuation. TASK_INPUTS qu
 _NARRATIVE_PROMPT_PREFIX = "Write a short human-readable task handoff for the agent that will continue this work."
 _SUMMARY_PROMPT_PREFIX = "Create a continuity-preserving context summary from the REDACTED entries below."
 _HANDOFF_SECTIONS = (
-    ("priorHandoffSource", "PRIOR_HANDOFF_SOURCE", True),
-    ("legacyHandoff", "LEGACY_HANDOFF_TEXT", False),
-    ("todo", "TODO_SOURCE", False),
-    ("taskInputs", "TASK_INPUTS", True),
-    ("priorHandoff", "PRIOR_HANDOFF", True),
-    ("retainedStatus", "RETAINED_STATUS", True),
-    ("entries", "REDACTED_ENTRIES", True),
+    ("priorHandoffSource", "PRIOR_HANDOFF_SOURCE"),
+    ("legacyHandoff", "LEGACY_HANDOFF_TEXT"),
+    ("turnState", "TURN_STATE"),
+    ("todo", "TODO_SOURCE"),
+    ("taskInputs", "TASK_INPUTS"),
+    ("priorHandoff", "PRIOR_HANDOFF"),
+    ("retainedStatus", "RETAINED_STATUS"),
+    ("entries", "REDACTED_ENTRIES"),
+)
+_NATIVE_NARRATIVE_PROMPT_PREFIX = "Write a short human-readable summary of the conversation and work state."
+_NATIVE_NARRATIVE_SECTIONS = (
+    ("userSources", "USER_SOURCES"),
+    ("taskInputs", "TASK_INPUTS"),
+    ("priorHandoff", "PRIOR_HANDOFF"),
+    ("pendingWrites", "PENDING_WRITES"),
+    ("turnState", "TURN_STATE"),
+    ("todo", "TODO_SOURCE"),
+    ("entries", "REDACTED_ENTRIES"),
+    ("memoryEvidence", "MEMORY_EVIDENCE"),
 )
 
 
@@ -124,26 +136,21 @@ def _compaction_input_sections(items: list[Any]) -> dict[str, dict[str, int]]:
         return {}
     if prompt.startswith(_HANDOFF_PROMPT_PREFIX):
         markers = _HANDOFF_SECTIONS
+    elif prompt.startswith(_NATIVE_NARRATIVE_PROMPT_PREFIX):
+        markers = _NATIVE_NARRATIVE_SECTIONS
     elif prompt.startswith(_NARRATIVE_PROMPT_PREFIX):
-        markers = (("taskInputs", "TASK_INPUTS", True), ("priorHandoff", "PRIOR_HANDOFF", True),
-                   ("pendingWrites", "PENDING_WRITES", True), ("entries", "REDACTED_ENTRIES", True))
+        markers = (("taskInputs", "TASK_INPUTS"), ("priorHandoff", "PRIOR_HANDOFF"),
+                   ("pendingWrites", "PENDING_WRITES"), ("entries", "REDACTED_ENTRIES"))
     elif prompt.startswith(_SUMMARY_PROMPT_PREFIX):
-        markers = (("entries", "REDACTED_ENTRIES", True),)
+        markers = (("entries", "REDACTED_ENTRIES"),)
     else:
         return {}
-    # Section values are JSON, so quoted newlines do not create markers.
-    # Start at the last opening marker because schema feedback can quote one.
-    opening = prompt.rfind(f"\n{markers[0][1]}=")
-    if opening < 0:
+    # Use the last occurrence because schema feedback may quote a section header.
+    positions = [("header", 0), *((label, offset) for offset, label in sorted(
+        (prompt.rfind(f"\n{marker}="), label) for label, marker in markers
+    ) if offset >= 0)]
+    if len(positions) == 1:
         return {}
-    positions = [("header", 0)]
-    for label, marker, required in markers:
-        position = prompt.find(f"\n{marker}=", opening)
-        if position < 0 and not required:
-            continue
-        if position <= positions[-1][1]:
-            return {}
-        positions.append((label, position))
     sections = {}
     byte_offset = 0
     for (label, start), (_, end) in zip(positions, [*positions[1:], ("", len(prompt))]):
@@ -332,6 +339,8 @@ class RequestMetrics:
         self.row_id = f"prq_{self.request_id}"
         preparation = take_request_timing()
         self.started = time.monotonic()
+        self.sent_at: float | None = None
+        self.ttft_ms: int | None = None
         self.provider_request_id = _safe_id(self.context.get("providerRequestId"), 180)
         self.finished = False
         self.measured_payload = measured_payload
@@ -368,7 +377,7 @@ class RequestMetrics:
                 }
                 if self.provider_request_id:
                     row["providerRequestId"] = self.provider_request_id
-                for key in ("payloadMetrics", "preRequestMs", "usage", "usagePresent", "serviceTier", "failureClass", "statusCode", "latencyMs", "toolCalls", "phases", "primaryPhase", "phaseUnknown", "output"):
+                for key in ("payloadMetrics", "preRequestMs", "usage", "usagePresent", "serviceTier", "failureClass", "statusCode", "latencyMs", "sendOffsetMs", "ttftMs", "toolCalls", "phases", "primaryPhase", "phaseUnknown", "output"):
                     if key in data:
                         row[key] = data[key]
                 if phase == "terminal":
@@ -377,6 +386,14 @@ class RequestMetrics:
             except Exception:
                 # Ledger failure is diagnostic-only and must never alter the request.
                 pass
+
+    def mark_sent(self) -> None:
+        if self.sent_at is None:
+            self.sent_at = time.monotonic()
+
+    def mark_first_output(self) -> None:
+        if self.sent_at is not None and self.ttft_ms is None:
+            self.ttft_ms = max(0, round((time.monotonic() - self.sent_at) * 1000))
 
     def finish(
         self,
@@ -440,6 +457,8 @@ class RequestMetrics:
                    failureClass=interrupted or error, **failure,
                    latencyMs=round((time.monotonic()-self.started)*1000), usage=safe,
                    serviceTier=_normalize_service_tier(service_tier),
+                   sendOffsetMs=(round((self.sent_at - self.started) * 1000) if self.sent_at is not None else None),
+                   ttftMs=self.ttft_ms,
                    usagePresent=any(value is not None for value in safe.values()),
                    toolCalls=normalized_calls,
                    phases=normalized_phases,

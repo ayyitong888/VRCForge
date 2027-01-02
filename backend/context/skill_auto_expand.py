@@ -71,7 +71,8 @@ def _expansion(entry, match):
     return observation
 
 
-def deliver_knowledge(ledger, entries, steps, todos, epoch, read_archive, *, domain_hits=None):
+def deliver_knowledge(ledger, entries, steps, todos, epoch, read_archive, *, domain_hits=None,
+                      audit_events=None):
     """Return new observations only. The caller commits them and the private ledger together."""
     retire(ledger, todos)
     ids = live_ids(todos, focused=True)
@@ -88,6 +89,17 @@ def deliver_knowledge(ledger, entries, steps, todos, epoch, read_archive, *, dom
     rows = []
     if restored := rehydrate(ledger, entries, steps, tools, todos, epoch, read_archive):
         rows.append(restored)
+        sources = []
+        for source in ensure_dict(restored.get("knowledgeRehydration")).get("sources", ()):
+            if not isinstance(source, dict):
+                continue
+            sources.append({key: source[key] for key in (
+                "kind", "name", "version", "file", "heading", "pinId", "archiveId", "read",
+            )
+                            if source.get(key) is not None})
+        if audit_events is not None:
+            audit_events.append({"event": "knowledge_rehydrated", "compactionEpoch": epoch,
+                                 "sourceCount": len(sources), "sources": sources})
     live = set(live_ids(todos))
     delivered = {(s["name"], s.get("version")) for s in ledger.get("skills", ())}
     delivered.update((p["name"], p["version"]) for p in ledger.get("pointers", ())
@@ -113,6 +125,13 @@ def deliver_knowledge(ledger, entries, steps, todos, epoch, read_archive, *, dom
                 continue
             budget -= cost
             rows.append(row)
+            section = ensure_dict(row.get("skillAutoExpansion")).get("matchedSection")
+            if audit_events is not None:
+                audit_events.append({"event": "skill_auto_expanded", "actionId": step.get("actionId"),
+                                     "tool": step.get("tool"), "skillName": entry["name"],
+                                     "version": entry["version"],
+                                     **({"file": section["file"]}
+                                        if isinstance(section, dict) and section.get("file") else {})})
             delivered.add(identity)
             _remember(ledger, _source(entry, ids))
             if "matchedSection" in row["skillAutoExpansion"]:
@@ -124,13 +143,19 @@ def deliver_knowledge(ledger, entries, steps, todos, epoch, read_archive, *, dom
             if not row:
                 continue
             pin = row["taskKnowledgePin"]
+            if audit_events is not None:
+                audit_events.append({"event": "task_domain_pin_added", "actionId": step.get("actionId"),
+                                     "tool": step.get("tool"), "compactionEpoch": epoch,
+                                     **{key: pin[key] for key in ("name", "version", "file", "heading")
+                                        if pin.get(key)}})
             if pin.get("file"):
                 _remember(ledger, _source(pin, ids, pin))
             rows.append(row)
     return rows
 
 
-def append_knowledge(turn, ledger, entries, steps, todos, epoch, archive_lookup=None, domain_hits=None):
+def append_knowledge(turn, ledger, entries, steps, todos, epoch, archive_lookup=None, domain_hits=None,
+                     append_audit=None, session_id="", turn_id=""):
     from backend.context.instructions import knowledge_observation
 
     context = SimpleNamespace(archive_lookup=cache(archive_lookup) if archive_lookup else lambda digest: None)
@@ -142,10 +167,19 @@ def append_knowledge(turn, ledger, entries, steps, todos, epoch, archive_lookup=
             return None
 
     updated = deepcopy(ledger)
-    rows = deliver_knowledge(updated, entries, steps, todos, epoch, read_archive, domain_hits=domain_hits)
+    pending_audit = []
+    rows = deliver_knowledge(updated, entries, steps, todos, epoch, read_archive, domain_hits=domain_hits,
+                             audit_events=pending_audit)
     if rows or updated != ledger:
         turn.persist_following_context(
             [knowledge_observation(r) for r in rows],
             knowledge_ledger=updated,
         )
+        if append_audit is not None:
+            for event in pending_audit:
+                try:
+                    append_audit({**event, "sessionId": session_id, "turnId": turn_id})
+                except Exception:
+                    # A telemetry write cannot block persisted runtime context.
+                    pass
     return rows

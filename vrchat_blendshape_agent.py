@@ -2387,7 +2387,7 @@ def _request_google_native_plan(
         ):
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("Gemini stream cancelled.")
-            observe(RequestDetails.google, chunk)
+            observe(RequestDetails.google, chunk, True)
             last_chunk = chunk
             candidates = as_list(get_value(chunk, "candidates"))
             candidate = candidates[0] if candidates else {}
@@ -2438,7 +2438,7 @@ def _request_google_text_plan(
             if cancel_event is not None and cancel_event.is_set():
                 name = "Gemini" if source == "gemini" else "Vertex AI"
                 raise RuntimeError(f"{name} stream cancelled.")
-            observe(RequestDetails.google, chunk)
+            observe(RequestDetails.google, chunk, True)
             response = chunk
             # A final usage-only chunk has no candidate and must not erase its finish reason.
             finish = _gemini_finish_reason(chunk) or finish

@@ -98,7 +98,7 @@ class KnowledgeCursor:
         tool = str(last.get("tool") or "")
         hint = service.stalled(self.level, intent, tool, self.blocker, self.related)
         self.exposures.append({
-            "level": hint["level"], "tool": tool, "actionId": last["actionId"],
+            "track": "ephemeral_fault", "level": hint["level"], "tool": tool, "actionId": last["actionId"],
             "trigger": "blocked" if self.blocker else "unchanged",
             "verification": ensure_dict(ensure_dict(last.get("outcome")).get("verification")).get("state"),
             "references": [{k: item[k] for k in ("reference", "name", "file", "version") if k in item}
@@ -108,7 +108,8 @@ class KnowledgeCursor:
 
     def observe(
         self, observation, latest_feedback, steps, human_input, resumed_write_id,
-        scope, sessions, project_knowledge, resolve_knowledge, stop, *, native_turn=None, binding=None, index=None, archive_lookup=None,
+        scope, sessions, project_knowledge, resolve_knowledge, stop, *, native_turn=None, binding=None, index=None,
+        archive_lookup=None, audit=None,
     ) -> bool:
         investigation, live_todos, owner, questions, focus = knowledge.todo_knowledge_focus(
             latest_feedback, observation["activeTodo"], steps, human_input,
@@ -130,7 +131,9 @@ class KnowledgeCursor:
                 except (OSError, RuntimeError, ValueError):
                     entries = []
                 append_knowledge(native_turn, ledger, entries, events, observation["activeTodo"],
-                                 native_turn.compaction_epoch(), archive_lookup, domain_hits)
+                                 native_turn.compaction_epoch(), archive_lookup, domain_hits,
+                                 append_audit=audit.append_tool_call if audit is not None else None,
+                                 session_id=scope.session_id, turn_id=scope.turn_id)
             self.pending.clear()
         if intent or questions or fresh_steps or self.related:
             target = [focus[1], [view.get("targetRefs", []) for view in questions]]
