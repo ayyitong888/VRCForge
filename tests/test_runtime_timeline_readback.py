@@ -331,8 +331,17 @@ def test_batch_detail_reuses_child_receipts_live_completed_and_archived(tmp_path
         trace = dict(tool="reader", toolCallId=identity, modelReplyOrdinal=reply, actionId="same")
         emit(f"call-{i}", "tool_call", status="started", arguments={"path": "private-input"}, **trace)
         emit(f"result-{i}", "tool_result", status=status, callEventId=f"call-{i}", **trace)
-    emit("batch", "tool_result", tool="call_batch", toolCallId=batch_id, modelReplyOrdinal=2,
+        if reply == 1:
+            emit("previous", "tool_result", tool="call_batch", actionId="group", toolCallId=batch_id,
+                 modelReplyOrdinal=reply, dispatchStarted=False, status="ok")
+    emit("batch", "tool_result", tool="call_batch", actionId="group", toolCallId=batch_id, modelReplyOrdinal=2,
          dispatchStarted=False, status="ok")
+    from chat_display_projection import display_events
+
+    visible = display_events(events, steps, owner)
+    assert [e["id"] for e in visible if e["payload"].get("batchActionId") == "group"] == [
+        "call-0", "result-0", "call-1", "result-1", "call-3", "result-3",
+    ]
 
     def detail(ref):
         return read_tool_detail(ref, runtime_ledger=lambda: ledger,

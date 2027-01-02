@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from backend.sessions import transcripts
-from backend.sessions.display_projection import paired_tool_calls
+from backend.sessions.display_projection import batch_event_owners, paired_tool_calls
 from backend.sessions.runs import AgentRuntimeRunLedger
 from chat_display_projection import (
     EVENT_DETAIL_FIELDS, detail_step, display_events, pick, project_timeline, public_tool_input,
@@ -16,28 +16,6 @@ from chat_display_projection import (
 
 class ChatTimelineNotFound(LookupError):
     pass
-
-
-def _batch_events(parent, events, projected):
-    """Select the public event pairs for this settlement, without loading child outputs."""
-    batch = parent["payload"]
-    call_id = batch.get("toolCallId")
-    if not call_id or batch.get("dispatchStarted") is not False:
-        return []
-    ids = set()
-    for event in events:
-        if event["id"] == parent["id"]:
-            break
-        child = event.get("payload") or {}
-        if (event.get("kind") != "tool_result" or not child.get("callEventId")
-                or event.get("turnId") != parent.get("turnId")
-                or child.get("modelReplyOrdinal") != batch.get("modelReplyOrdinal")):
-            continue
-        # CallBatch.child_id appends one read ordinal to an opaque provider ID.
-        owner, _, ordinal = str(child.get("toolCallId") or "").rpartition("/read/")
-        if owner == call_id and ordinal.isdecimal():
-            ids.update((child["callEventId"], event["id"]))
-    return [event for event in projected if event.get("id") in ids]
 
 
 def read_tool_detail(
@@ -76,7 +54,8 @@ def read_tool_detail(
     event = next((row for row in events if row.get("id") == event_id), None)
     if event is None:
         raise LookupError("Tool invocation was not found.")
-    projected = display_events(events, stored_steps(response), owner,
+    batches = batch_event_owners(events)
+    projected = display_events(events, stored_steps(response), owner, batch_owners=batches,
                                explicit_event_bindings=explicit_event_bindings)
     display = next(row for row in projected if row.get("id") == event_id)
     bound = display["payload"].get("detailRef", {}).get("stepIndex")
@@ -85,7 +64,8 @@ def read_tool_detail(
     payload = event.get("payload") or {}
     embedded = pick(payload, EVENT_DETAIL_FIELDS)
     if bound is None and not embedded and event.get("kind") == "tool_result" and payload.get("tool") == "call_batch":
-        if children := _batch_events(event, events, projected):
+        children = [row for row in projected if batches.get(row.get("id")) is event]
+        if children:
             return {"ok": True, "step": {**pick(display["payload"], "actionId tool status summary"), "batchEvents": children}}
     # Some requests end before dispatch. Their public receipt is the only
     # evidence, and must never be promoted to a successful tool result.

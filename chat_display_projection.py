@@ -9,7 +9,7 @@ from backend.unity.transaction_contract import public_transaction_receipt
 from chat_resource_image import public_capture_previews
 from backend.sessions.display_projection import (
     compact_approval,
-    display_plan, timeline_fields, apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
+    batch_event_owners, display_plan, timeline_fields, apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
 )
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
@@ -152,12 +152,13 @@ def project_timeline(response, events, source):
                           explicit_event_bindings=truncated and bool(source))
 
 
-def display_events(events, steps, owner, *, ledger_owner=None, explicit_event_bindings=False):
+def display_events(events, steps, owner, *, ledger_owner=None, explicit_event_bindings=False, batch_owners=None):
     # Pair the two stable event IDs using their occurrence in the original
     # durable turn. A page cursor never participates in invocation identity.
     calls = defaultdict(deque)
     results = defaultdict(deque)
     pairs = paired_tool_calls(events, explicit_only=explicit_event_bindings)
+    batches = batch_event_owners(events) if batch_owners is None else batch_owners
     projected_calls = {}
     positions = {}
     file_target_ids = {}
@@ -179,11 +180,9 @@ def display_events(events, steps, owner, *, ledger_owner=None, explicit_event_bi
     result = []
     for event in events:
         original = event.get("payload") or {}
-        payload = timeline_fields(event.get("kind"), original)
+        payload = timeline_fields(event.get("kind"), original, batches.get(event.get("id")))
         if payload is None:
             continue
-        if event.get("kind") == "tool_call" and original.get("startedAt"):
-            payload["startedAt"] = original["startedAt"]
         if "pagination" in payload:
             payload["pagination"] = pick(original["pagination"], "hasMore offset returnedItems totalItems textLength totalChars remainingPages sourceKey")
         if captures := public_capture_previews(original):

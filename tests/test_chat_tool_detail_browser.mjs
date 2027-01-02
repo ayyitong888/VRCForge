@@ -37,13 +37,20 @@ function Fixture() {
 function Ordinary() {
   const [history, open] = useState(false);
   const [shown, show] = useState(true);
-  const [batch, showBatch] = useState(false);
-  const parent = {...events[0], id:"batch", payload:{tool:"call_batch",status:"ok",
+  const [batch, showBatch] = useState("");
+  const members = ["ok","truncated","failed"].map((status,i) => ({
+    ...events[0], id:"part-"+i, sequence:i, payload:{tool:"reader", status, batchActionId:"group",
+      detailRef:{chatId:"chat",itemId:"row",eventId:"part-"+i}}
+  }));
+  const parent = {...events[0], id:"batch", sequence:3, payload:{tool:"call_batch",actionId:"group",status:"ok",
     detailRef:{sessionId:"s",clientTurnId:"client",turnId:"turn",eventId:"batch"}}};
+  const standalone = {...events[1], payload:{...events[1].payload,tool:"reader"}};
   return <ChatToolEndpoint.Provider value="http://fixture.local"><button id="switch" onClick={()=>show(v=>!v)}>switch</button>
     <button id="history" onClick={()=>{open(true);show(true)}}>history</button>
-    <button id="batch" onClick={()=>showBatch(true)}>batch</button>
-    {shown && buildDurableTimelineRows(batch ? [parent] : history ? receipts : events, 1, [], {live: true})}</ChatToolEndpoint.Provider>;
+    <button id="pending-batch" onClick={()=>showBatch("pending")}>pending</button>
+    <button id="batch" onClick={()=>showBatch("settled")}>batch</button>
+    {shown && buildDurableTimelineRows(batch === "pending" ? members.slice(0,2) :
+      batch ? [...members,parent,standalone] : history ? receipts : events, 1, [], {live: true})}</ChatToolEndpoint.Provider>;
 }
 createRoot(document.getElementById("root")).render(<Fixture/>);
 ` }, bundle: true, write: false, platform:"browser", format:"iife" });
@@ -153,17 +160,28 @@ try {
       return new Response(JSON.stringify({ok:true,step}));
     };
   });
+  await page.locator("#pending-batch").click();
+  assert.equal(await rows.count(), 1, "a partial stream starts with a single batch row");
+  await tool("call_batch").click();
+  assert.equal(await tool("reader").count(), 2);
+  assert.deepEqual(await page.evaluate(() => window.reads), [], "no settlement to fetch while the batch is running");
   await page.locator("#batch").click();
   await page.locator("[data-agent-tool-call-group] button").first().click();
+  assert.equal(await rows.count(), 2, "only the batch and the independent call belong at the top level");
+  assert.equal(await tool("reader").count(), 1);
   await tool("call_batch").click();
   const parts = page.locator("[data-agent-run-detail] button.group\\/run");
   await parts.nth(2).waitFor();
+  assert.equal(await rows.count(), 5, "opening the batch shows each child exactly once");
   assert.match(await parts.nth(1).innerText(), /Result truncated/);
   assert.match(await parts.nth(2).innerText(), /Failed/);
   assert.deepEqual(await page.evaluate(() => window.reads), ["batch"]);
   await parts.nth(1).click();
   await page.getByText("detail-part-1", {exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(() => window.reads), ["batch","part-1"]);
+  await tool("call_batch").click();
+  assert.equal(await rows.count(), 2);
+  assert.equal(await page.getByText("detail-part-1", {exact:true}).count(), 0);
   await page.evaluate(() => {
     window.reads = [];
     window.fetch = async (_, options) => {

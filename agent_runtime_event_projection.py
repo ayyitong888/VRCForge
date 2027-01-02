@@ -10,7 +10,7 @@ from typing import Any
 from agent_question_service import project_user_action_summary
 from backend.providers.errors import upstream_detail
 from backend.sessions.display_projection import (
-    activity_fields, assistant_summary, display_plan, project_business_failure, project_tool_summary, timeline_preview_indices,
+    activity_fields, assistant_summary, batch_event_owners, display_plan, project_business_failure, project_tool_summary, timeline_preview_indices,
 )
 from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES
@@ -439,6 +439,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
         result["timelineTruncated"] = True
     if isinstance(timeline, list):
         projected_timeline = []
+        batches = batch_event_owners(timeline)
         for index in timeline_preview_indices(timeline, _TIMELINE_EVENT_LIMIT) if bound_timeline else range(len(timeline)):
             raw = timeline[index]
             if not isinstance(raw, Mapping):
@@ -456,13 +457,15 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
             if isinstance(raw_payload, Mapping):
                 item["payload"] = {
                     key: _text(raw_payload.get(key), 1000)
-                    for key in ("label", "summary", "status", "tool", "phase", "actionId", "callEventId", "correctionForActionId", "targetLabel", "projectLabel", "messageId", "subagentStatus", "authorRole")
+                    for key in ("label", "summary", "status", "tool", "phase", "actionId", "batchActionId", "callEventId", "correctionForActionId", "targetLabel", "projectLabel", "messageId", "subagentStatus", "authorRole")
                     if raw_payload.get(key) is not None
                 }
                 extra = activity_fields(item["kind"], raw_payload)
                 if extra is None:
                     continue
                 item["payload"].update(extra)
+                if batch := batches.get(item["id"]):
+                    item["payload"]["batchActionId"] = batch["payload"].get("actionId") or batch["id"]
                 if item["kind"] == "assistant" and isinstance(raw_payload.get("summary"), str):
                     item["payload"]["summary"] = assistant_summary(raw_payload.get("messageId"), raw_payload["summary"])
                 elif item["kind"] == "tool_result":

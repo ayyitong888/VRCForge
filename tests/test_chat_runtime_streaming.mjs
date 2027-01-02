@@ -103,6 +103,11 @@ const toolCall = {
   kind: "tool_call",
   payload: { actionId: "action-live", tool: "vrcforge_list_directory", status: "started" },
 };
+const batchCall = { ...toolCall, payload: { ...toolCall.payload, batchActionId: "group" } };
+const inBatch = applyAgentRuntimeDeltaToStreamingItem(providerEvent, { turnSeq: 7, timelineEvent: batchCall }, toolCall.timestamp);
+assert.equal(inBatch.runningTool, "call_batch");
+assert.equal(inBatch.timeline.find(event => event.id === batchCall.id).payload.batchActionId, "group");
+assert.equal(materializeRuntimeTimeline({ plan: {}, timeline: [batchCall] })[0].payload.batchActionId, "group");
 for (const kind of ["tool_call", "command", "file_edit"]) {
   const started = applyAgentRuntimeDeltaToStreamingItem(providerEvent, {
     turnSeq: 7, timelineEvent: { ...toolCall, kind },

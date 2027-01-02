@@ -11,6 +11,8 @@ export type TimelineInvocation = {
   id: string;
   detailRef?: ChatTimelineEvent["payload"]["detailRef"];
   actionId?: string;
+  batchActionId?: string;
+  batchItems?: TimelineInvocation[];
   targetLabel?: string;
   projectLabel?: string;
   targetCount?: number;
@@ -852,6 +854,31 @@ export function materializeInvocations(events: ChatTimelineEvent[]): TimelineInv
     });
 }
 
+function topLevelInvocations(events: ChatTimelineEvent[]): TimelineInvocation[] {
+  const calls = materializeInvocations(events);
+  const settled = new Set(calls.filter(call => call.label === "call_batch").map(call => call.actionId || call.id));
+  const pending = new Map<string, TimelineInvocation[]>();
+  const visible: TimelineInvocation[] = [];
+  for (const call of calls) {
+    const batch = call.batchActionId;
+    if (!batch) {
+      visible.push(call);
+    } else if (!settled.has(batch)) {
+      // Live calls arrive before the batch receipt. Keep their existing detail links
+      // inside a single expandable row until the server supplies that receipt.
+      const members = pending.get(batch);
+      if (members) members.push(call);
+      else {
+        const batchItems = [call];
+        pending.set(batch, batchItems);
+        visible.push({ id: call.id, actionId: batch, kind: "tool", label: "call_batch", batchItems,
+          summary: "", status: "pending", startedAt: call.startedAt, completedAt: "" });
+      }
+    }
+  }
+  return visible;
+}
+
 function interleavedTimelineEntries(
   ordered: ChatTimelineEvent[],
   invocations: TimelineInvocation[],
@@ -942,7 +969,7 @@ function interleavedTimelineEntries(
 export function buildTimelinePresentation(events: ChatTimelineEvent[] = [], elapsedSeconds?: number): TimelinePresentation {
   const ordered = sortAndDedupeTimelineEvents(events);
   if (!ordered.length) return { entries: [] };
-  const invocations = materializeInvocations(ordered);
+  const invocations = topLevelInvocations(ordered);
   const entries = interleavedTimelineEntries(ordered, invocations);
   const hasProcess = invocations.length > 0 || entries.some((entry) => (
     entry.type === "subagent" || entry.type === "context_compaction" || (entry.type === "assistant" && entry.phase === "commentary")

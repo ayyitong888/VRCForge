@@ -57,13 +57,42 @@ def display_plan(plan):
     return plan
 
 
-def timeline_fields(kind, original):
+def batch_event_owners(events):
+    """Bind read pairs to their settlement within one turn and model reply."""
+    pending = defaultdict(list)
+    owners = {}
+    for event in events:
+        if not isinstance(event, Mapping) or event.get("kind") != "tool_result":
+            continue
+        part = event.get("payload")
+        if not isinstance(part, Mapping):
+            continue
+        identity = part.get("toolCallId")
+        if not isinstance(identity, str) or not identity:
+            continue
+        scope = event.get("turnId"), part.get("modelReplyOrdinal")
+        if part.get("tool") == "call_batch" and part.get("dispatchStarted") is False:
+            for key in pending.pop((scope, identity), ()):
+                owners[key] = event
+        elif part.get("callEventId"):
+            # CallBatch.child_id appends exactly one read ordinal to an opaque ID.
+            parent, _, ordinal = identity.rpartition("/read/")
+            if parent and ordinal.isdecimal():
+                pending[scope, parent].extend((part["callEventId"], event.get("id")))
+    return owners
+
+
+def timeline_fields(kind, original, batch_owner=None):
     extra = activity_fields(kind, original)
     if kind == "reasoning":
         return extra
+    if kind == "tool_call" and original.get("startedAt"):
+        extra["startedAt"] = original["startedAt"]
+    if batch_owner:
+        extra["batchActionId"] = batch_owner["payload"].get("actionId") or batch_owner["id"]
     if kind == "assistant" and "summary" in original:
         extra["summary"] = assistant_summary(original.get("messageId"), original["summary"])
-    return {**pick(original, "label summary status tool phase messageId authorRole actionId callEventId correctionForActionId targetLabel projectLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination"), **extra}
+    return {**pick(original, "label summary status tool phase messageId authorRole actionId callEventId batchActionId correctionForActionId targetLabel projectLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination"), **extra}
 
 
 def activity_fields(kind, payload):

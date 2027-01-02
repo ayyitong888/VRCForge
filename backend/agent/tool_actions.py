@@ -279,8 +279,12 @@ class TurnToolDispatch:
                     "call_batch", "vrcforge_runtime_action", "load_internal_tool_block", "unload_internal_tool_block",
                 } else ToolEffect.WRITE
             )
-            return {"toolCallId": call_id or None, "modelReplyOrdinal": ordinal,
-                    "effect": effect.value, "startedAt": utc_now_iso()}
+            trace = {"toolCallId": call_id or None, "modelReplyOrdinal": ordinal,
+                     "effect": effect.value, "startedAt": utc_now_iso()}
+            batch = native_turn.batch
+            if batch and call_id and call_id != batch.call_id and not any(step.target.write for step in batch.steps):
+                trace["batchActionId"] = native_call_action_id(self.turn_id, batch.call_id)
+            return trace
 
         def record_untraced_call(call: Mapping[str, Any], status: str, reason: str) -> None:
             call_id = str(call["id"])

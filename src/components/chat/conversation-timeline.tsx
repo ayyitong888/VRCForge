@@ -599,6 +599,10 @@ export function buildDurableTimelineRows(
     pendingCalls = [];
     hasProcessActivity = true;
     if (!open) return;
+    if (calls.length === 1 && calls[0].invocation.label === "call_batch") {
+      rows.push(renderDirectTimelineInvocation(calls[0].invocation, calls[0].detail, options));
+      return;
+    }
     const invocations = calls.map(call => call.invocation);
     const issue = invocations.find(item => !item.recoveredBy && stepStatusTone(item.status) === "danger")
       || invocations.find(item => !item.recoveredBy && (options.live || !inFlightStatus(item.status)) && outcomeLabel(item));
@@ -903,6 +907,9 @@ function renderDirectTimelineInvocation(
   const batchStatus = batchParent && stepStatusTone(status) === "ok"
     ? i18n.t(status === "truncated" ? "agent.timeline.toolResultTruncated" : "step.done") : "";
   const shownStatus = inFlight && !live ? "" : outcomeLabel(invocation) || batchStatus;
+  const renderBatchItem = (child: TimelineInvocation) => renderDirectTimelineInvocation(child, undefined, {
+    live, onOpenChatById, batchParent: invocation.id,
+  });
   return (
     <RunRow
       key={invocation.id}
@@ -915,10 +922,9 @@ function renderDirectTimelineInvocation(
       pagination={invocation.pagination}
       detailCard
     >
-      {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById}
-        renderBatchItem={batchParent ? undefined : child => renderDirectTimelineInvocation(child, undefined, {
-          live, onOpenChatById, batchParent: invocation.id,
-        })} />
+      {invocation.batchItems ? invocation.batchItems.map(renderBatchItem)
+        : invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById}
+          renderBatchItem={batchParent ? undefined : renderBatchItem} />
         : <ToolInvocationOutput invocation={invocation} detail={detail} onOpenChatById={onOpenChatById} />}
     </RunRow>
   );

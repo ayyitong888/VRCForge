@@ -492,6 +492,7 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
         ("status", 80usize),
         ("tool", 160usize),
         ("actionId", 96usize),
+        ("batchActionId", 96usize),
         ("callEventId", 180usize),
         ("correctionForActionId", 96usize),
         ("targetLabel", 160usize),
@@ -1161,7 +1162,7 @@ mod turn_status_tests {
     fn tool_pagination_and_budget_pause_survive_the_bridge_separately_from_model_text() {
         let tool = json!({
             "id": "page-result", "kind": "tool_result", "sequence": 2, "timestamp": "2026-11-29T15:53:00Z",
-            "payload": {"summary": "Read findings", "callEventId":"call", "targetLabel":"scene",
+            "payload": {"summary": "Read findings", "callEventId":"call", "batchActionId":"group", "targetLabel":"scene",
                 "correctionForActionId":"previous", "detailRef": {"sessionId":"s", "turnId":"t",
                 "clientTurnId":"c", "eventId":"page-result", "stepIndex":3, "result":"not-for-events"}, "pagination": {
                 "hasMore": true, "sourceKey": "page:page-one", "offset": 0, "returnedItems": 15,
@@ -1177,7 +1178,7 @@ mod turn_status_tests {
             "hasMore": true, "sourceKey": "page:page-one", "offset": 0, "returnedItems": 15, "totalItems": 25
         });
         let row = sanitize_runtime_timeline_event(&tool).unwrap();
-        for field in ["callEventId", "targetLabel", "correctionForActionId"] {
+        for field in ["callEventId", "batchActionId", "targetLabel", "correctionForActionId"] {
             assert_eq!(row["payload"][field], tool["payload"][field]);
         }
         assert_eq!(row["payload"]["pagination"], page);

@@ -114,9 +114,12 @@ def test_independent_batch_reads_overlap_and_return_in_input_order(tmp_path):
         return {"text": params["path"]}
 
     gateway.register_tool("local_probe", "Read a local item.", "read/debug", handler, effect="read")
-    run(gateway, tmp_path, maxAgenticTurns=2)
+    turn = run(gateway, tmp_path, maxAgenticTurns=2)
     assert sorted(seen) == ["a", "b"]
     assert [row["stepId"] for row in batch_result(model)["observations"]] == ["a", "b"]
+    calls = [event["payload"] for event in turn["timeline"] if event["kind"] in ("tool_call", "tool_result")]
+    parent, = [call for call in calls if call["tool"] == "call_batch"]
+    assert [call.get("batchActionId") for call in calls if call["tool"] == "local_probe"] == [parent["actionId"]] * 4
 
 
 @pytest.mark.parametrize("fail", [True, False])

@@ -1014,6 +1014,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
       phase?: string;
       messageId?: string;
       authorRole?: "model" | "runtime";
+      batchActionId?: string;
       callEventId?: string;
       correctionForActionId?: string;
       targetLabel?: string;

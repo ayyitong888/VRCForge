@@ -107,12 +107,14 @@ export function timelineWebSearchFields(payload: Record<string, unknown>): Pick<
 
 export function timelineCallFields(payload: ChatTimelineEvent["payload"]) {
   const callEventId = boundedTimelineText(payload.callEventId, 180);
+  const batchActionId = boundedTimelineText(payload.batchActionId, 96);
   const correctionForActionId = boundedTimelineText(payload.correctionForActionId, 96);
   const targetLabel = boundedTimelineText(payload.targetLabel, 160);
   const projectLabel = boundedTimelineText(payload.projectLabel, 160);
   const startedAt = boundedTimelineText(payload.startedAt, 80);
   return {
     ...(callEventId ? { callEventId } : {}),
+    ...(batchActionId ? { batchActionId } : {}),
     ...(correctionForActionId ? { correctionForActionId } : {}),
     ...(targetLabel ? { targetLabel } : {}),
     ...(projectLabel ? { projectLabel } : {}),
@@ -429,7 +431,9 @@ export function applyAgentRuntimeDeltaBatch(
       facts?.some(other => other.kind !== "phase" && other.sequence > event.sequence)
       || (next.phase !== "preparing" && next.phase !== "running_tool"
         && Date.parse(event.timestamp) < Date.parse(next.phaseStartedAt || "")));
-    const tool = !historical && call ? event.payload.tool || event.payload.label || event.kind : delta.runningTool;
+    const tool = !historical && call
+      ? event.payload.batchActionId ? "call_batch" : event.payload.tool || event.payload.label || event.kind
+      : delta.runningTool;
     const phase = historical ? undefined : tool ? "running_tool" : event?.kind === "context_compaction"
       ? phaseFromCompactionEvent(event, next, timeline?.events ?? next.timeline)
       : suppliedPhase;
