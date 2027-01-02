@@ -2,6 +2,20 @@
 from collections.abc import Mapping
 
 
+def recovery_evidence_properties():
+    return {
+        "evidenceActionIds": {
+            "type": "array", "items": {"type": "string", "minLength": 1},
+            "description": "IDs of successful read actions in this session after the interruption. Together their results must cover every affected target.",
+        },
+        "disposition": {
+            "type": "string", "enum": ["confirmed_applied", "confirmed_not_applied", "dismissed_without_verification"],
+            "default": "dismissed_without_verification",
+            "description": "Only host-verified evidence can settle the original write. A note alone dismisses the recovery.",
+        },
+    }
+
+
 def checkpoint_choice_schema():
     return {
         "type": "object",

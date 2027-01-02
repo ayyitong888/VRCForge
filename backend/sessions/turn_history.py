@@ -10,27 +10,59 @@ from backend.common.values import ensure_dict
 from context_compaction import handoff_text_payload
 
 
-def cited_actions(runs, session_id, project_root, action_ids):
-    """Resolve only named receipts. Never import another turn's objectives or pending work."""
+def _cited_events(runs, session_id, project_root, action_ids, fields):
     if not session_id or not action_ids:
-        return {}
+        return []
 
     project = runs._normalized_project_path(project_root) if project_root else ""
 
     def same_scope(event):
         root = event.get("projectRoot")
-        return (isinstance(root, str) and event.get("chatTurnFields")
+        return (isinstance(root, str) and any(event.get(key) for key in fields)
                 and (runs._normalized_project_path(root) if root else "") == project)
 
-    events = runs.read_events(session_id=session_id, limit=0, predicate=same_scope,
-                              contains=tuple(json.dumps(key, ensure_ascii=False) for key in action_ids))
+    return runs.read_events(session_id=session_id, limit=0, predicate=same_scope,
+                            contains=tuple(json.dumps(key, ensure_ascii=False) for key in action_ids))
+
+
+def cited_actions(runs, session_id, project_root, action_ids):
+    """Resolve only named receipts. Never import another turn's objectives or pending work."""
     found = {}
-    for event in events:
+    for event in _cited_events(runs, session_id, project_root, action_ids, ("chatTurnFields",)):
         fields = ensure_dict(event["chatTurnFields"])
         task = ensure_dict(ensure_dict(fields.get("plan")).get("task") or fields.get("task"))
         for row in task.get("actions") or ():
             if isinstance(row, dict) and row.get("actionId") in action_ids:
                 found[row["actionId"]] = row
+    return found
+
+
+def cited_observations(runs, sessions, session_id, project_root, action_ids, approval_session):
+    """Join host execution facts to their own live or persisted step, never to a later task snapshot."""
+    if session_id != (sessions.stream_context().get("sessionId") or approval_session):
+        return {}
+    events = _cited_events(runs, session_id, project_root, action_ids, ("chatToolStep", "steps"))
+    steps, links = {}, {}
+    for event in events:
+        turn = (event.get("clientTurnId"), event.get("turnId"))
+        if event.get("event") == "runtime_turn_completed":
+            steps[turn] = event.get("steps") or []
+        timeline = ensure_dict(event.get("timelineEvent"))
+        facts = ensure_dict(timeline.get("payload"))
+        if timeline.get("kind") == "tool_result" and facts.get("actionId") in action_ids:
+            links[facts["actionId"]] = (turn, ensure_dict(event.get("chatToolStep")).get("index"), facts,
+                                        event.get("createdAt"))
+    found = {}
+    for key, (turn, index, facts, timestamp) in links.items():
+        if (facts.get("effect") != "read" or facts.get("status") not in {"ok", "done"}
+                or type(index) is not int or index < 0):
+            continue
+        if turn in steps:
+            step = steps[turn][index] if index < len(steps[turn]) else None
+        else:
+            step = sessions.live_tool_step(session_id, *turn, index)
+        if step and step.get("actionId") == key and step.get("tool") == facts.get("tool"):
+            found[key] = (facts.get("startedAt") or facts.get("endedAt") or timestamp, step.get("result"))
     return found
 
 

@@ -3950,7 +3950,7 @@ class AgentApprovalTransactionService:
             with progress_scope(target_tool, approval_id, approval, task_context), self._scan_mutation(
                 extract_project_root(handler_arguments), target_tool, recovery
             ) as mutation:
-                if target_tool == "vrcforge_restore_checkpoint":
+                if target_tool in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
                     with restore_authorization.applying(approval):
                         result = write_handler.handler(handler_arguments)
                 else:
@@ -4558,7 +4558,8 @@ class AgentApprovalTransactionService:
             "affectedTargets": list(ensure_string_list(recovery.get("affectedTargets"))),
             "needsUserAttention": bool(recovery.get("needsUserAttention")),
         }
-        for key in ("sessionId", "executionId", "what", "why", "next", "autoReconcileStatus", "autoReconcileReason", "readback", "unverifiedTargets"):
+        for key in ("sessionId", "executionId", "what", "why", "next", "autoReconcileStatus", "autoReconcileReason",
+                    "readback", "evidenceActionIds", "unverifiedTargets"):
             if recovery.get(key) not in (None, "", []):
                 summary[key] = copy.deepcopy(recovery[key])
         with self._settled_recovery_notices_lock:
@@ -4715,7 +4716,7 @@ class AgentApprovalTransactionService:
         job_id: str = "",
         expected: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        if status == "dismissed" and groups.is_transaction(recovery) and not groups.terminal(recovery):
+        if status in {"dismissed", "verified_by_evidence"} and groups.is_transaction(recovery) and not groups.terminal(recovery):
             raise _write_rejection(recovery["targetTool"], groups.block_reason(recovery), 409)
         text = " ".join([str(error or ""), str(note or ""), str(recovery.get("targetTool") or "")])
         # incidentKind is the immutable first-failure classification.  Completion
@@ -4778,6 +4779,7 @@ class AgentApprovalTransactionService:
             "needsUserAttention",
             "autoReconcileStatus",
             "autoReconcileReason",
+            "evidenceActionIds",
             "readback",
             "what",
             "why",
@@ -4862,6 +4864,8 @@ class AgentApprovalTransactionService:
                 source_cleanup = {"performed": False, "required": True, "errors": [str(exc)[:400]]}
             saved = self._ports.checkpoint.append_apply_recovery_entry({**saved, "sourceCleanup": source_cleanup})
         self._ports.append_audit({"event": "apply_recovery_updated", "recovery": saved})
+        if status == "verified_by_evidence":
+            self._enqueue_recovery_notice(saved)
         self._notify_recovery_changed()
         return saved
 
@@ -5891,7 +5895,7 @@ class AgentApprovalTransactionService:
                 "coverageAudit": ROLLBACK_COVERAGE_AUDIT_SCHEMA,
                 "recoveryLedger": APPLY_RECOVERY_SCHEMA,
                 "postRestoreValidationRequired": False,
-                "note": "Marks a persisted interrupted-write recovery resolved from the supplied confirmation note; this operation does not assert an independent readback.",
+                "note": "Dismisses the recovery. Only host-verified read actions can settle the original write.",
             }
         if handler.name in LOCAL_STATE_CHECKPOINT_TARGETS:
             return {

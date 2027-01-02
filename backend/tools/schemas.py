@@ -13,6 +13,7 @@ from typing import Any
 
 from agent_memory_tools import MEMORY_TOOL_SCHEMAS
 from backend.tools import QUERIES_GUIDANCE, QUERY_GUIDANCE, QUERY_MAX_CHARS
+from backend.tools.approval_fields import recovery_evidence_properties
 from backend.tools.argument_validation import tool_argument_issues, tool_argument_validator
 from general_agent_write_tools import GENERAL_AGENT_WRITE_INPUT_PROPERTIES
 from provider_runtime_adapters import SHELL_COMMAND_FORMAT_DESCRIPTION, SHELL_CWD_FORMAT_DESCRIPTION
@@ -28,6 +29,10 @@ _PLANNER_SCHEMA_ANNOTATION_KEYS = frozenset({"description", "title", "examples"}
 
 
 _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
+    "vrcforge_resolve_interrupted_apply_recovery": (
+        "recoveryId?:string", "checkpointId?:string", "preview?:boolean", "note?:string",
+        "evidenceActionIds?:array", "disposition?:string",
+    ),
     "vrcforge_read_subagent": ("taskId:string", "waitSeconds?:integer"),
     "vrcforge_list_conversations": ("offset?:integer", "limit?:integer"),
     "vrcforge_read_conversation": ("chatId:string", "mode?:string", "offset?:integer", "limit?:integer", "textOffset?:integer", "clientTurnId?:string", "waitSeconds?:integer"),
@@ -294,6 +299,8 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
                          {"block": "project_environment/files", "tools": [], "allTools": True}],
         }
     schema = _contract_shallow_schema(planner_tool_input_contract(name))
+    if name == "vrcforge_resolve_interrupted_apply_recovery":
+        schema["properties"].update(recovery_evidence_properties())
     if schema and (write_properties := GENERAL_AGENT_WRITE_INPUT_PROPERTIES.get(name.removeprefix("vrcforge_"))):
         schema["properties"].update(write_properties)
     if name == "vrcforge_create_gameobject":

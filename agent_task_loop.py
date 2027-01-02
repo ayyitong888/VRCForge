@@ -2753,7 +2753,7 @@ class AgentTaskLoop:
 
     def reconcile_write_notice(self, notice: Mapping[str, Any]) -> tuple[str, dict] | None:
         status = notice.get("autoReconcileStatus")
-        if (status not in {"done", "not_executed"} or status != notice.get("status")
+        if (status not in {"done", "not_executed"} or notice.get("status") not in {status, "verified_by_evidence"}
                 or not notice.get("executionId") or not notice.get("readback")):
             return None
         for action_id, action in self._actions.items():

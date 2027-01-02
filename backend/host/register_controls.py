@@ -106,7 +106,9 @@ def register_checkpoint_writes(register_write_handler, approvals, checkpoint_rec
     )
     register_write_handler(
         "vrcforge_resolve_interrupted_apply_recovery",
-        "Mark an interrupted approved write as resolved from the supplied recovery evidence under the current permission mode.",
+        "When to use: resolve an interrupted approved write. Supply disposition and evidenceActionIds for independent "
+        "reads of every affected target to settle the write. When NOT to use: do not claim verification from a note "
+        "or a preview taken before the interruption. Without verified evidence this only dismisses the recovery.",
         "medium",
         lambda params: checkpoint_recovery.resolve_interrupted_apply_recovery(params or {}),
     )

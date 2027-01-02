@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from backend.tools.approval_fields import recovery_evidence_properties
+
 
 MANUAL_PROJECT_CHECKPOINT_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -52,6 +54,7 @@ INTERRUPTED_APPLY_RESOLVE_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         **INTERRUPTED_APPLY_SELECTOR_PROPERTIES,
         "preview": {"type": "boolean"},
+        **recovery_evidence_properties(),
         "note": {"type": "string", "maxLength": 2000, "description": "Recovery resolution note as plain text. Use actual line breaks for multiline notes."},
         "reason": {"type": "string", "maxLength": 2000, "description": "Compatibility alias for note. Use actual line breaks for multiline text."},
     },

@@ -194,8 +194,13 @@ def verify_curves(member, result):
         raise ValueError("Not every clip has a verified persisted readback.")
     persisted = {}
     for row, planned in zip(rows, files, strict=True):
+        has_curves = (
+            (isinstance(row.get("curves"), list) and len(row["curves"]) > 0)
+            or isinstance(row.get("curve"), dict)
+            or (result.get("action") == "delete_curve" and "curve" in row and row.get("keyCount") == 0)
+        )
         if (row.get("assetGuid") != planned["assetGuid"] or row.get("clipPath") != planned["clipPath"]
-                or not row.get("fileDigest") or not row.get("curves")):
+                or not row.get("fileDigest") or not has_curves):
             raise ValueError("The persisted clip path, identity, curves or file version is missing or different.")
         persisted[planned["clipPath"]] = row["fileDigest"]
     return {"persisted": True, "persistedFiles": persisted, "clips": rows,

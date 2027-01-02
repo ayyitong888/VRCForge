@@ -27,6 +27,10 @@ def test_interrupted_apply_recovery_public_schemas_expose_real_handler_fields():
     # same canonical entry point used to project write-tool descriptors.
     write = canonical_unity_write_tool_input_schema("vrcforge_resolve_interrupted_apply_recovery")
     jsonschema.validate({"recoveryId": "recovery-1", "preview": False}, write)
+    jsonschema.validate({"recoveryId": "recovery-1", "disposition": "confirmed_applied",
+                         "evidenceActionIds": ["observation"]}, write)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"disposition": "done"}, write)
     assert write["properties"]["recoveryId"]["minLength"] == 1
     assert write["properties"]["preview"] == resolve["properties"]["preview"]
 

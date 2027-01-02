@@ -87,6 +87,7 @@ from backend.providers.vision import run_vision_analysis
 from backend.reflection import scheduler as review_scheduler
 from backend.sessions.queue import AgentRuntimeFollowupQueue, FollowupQueuePorts
 from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
+from backend.sessions.turn_history import cited_observations
 from backend.skills import catalog as skill_catalog
 from backend.tasks.goal_recovery import GoalRecoveryPorts
 from backend.tasks.goals import (
@@ -371,22 +372,16 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         project_chat_checkpoint_lock = threading.RLock()
         # 当用户把检查点存档目录迁出 C 盘后，这里缓存覆盖后的绝对路径，
         # 让 checkpoint_store_dir 走新位置；为空时回落到 audit_dir 下默认目录。
-        from backend.approval.recovery import (
-            AgentCheckpointRecoveryService,
-            CheckpointApprovalRecoveryPorts,
-            CheckpointRecoveryPorts,
-            CheckpointRecoveryState,
-            CheckpointSkillsPort,
-        )
+        from backend.approval import recovery as checkpoint
 
-        self.checkpoint_recovery = AgentCheckpointRecoveryService(
-            CheckpointRecoveryPorts(
-                state=CheckpointRecoveryState(
+        self.checkpoint_recovery = checkpoint.AgentCheckpointRecoveryService(
+            checkpoint.CheckpointRecoveryPorts(
+                state=checkpoint.CheckpointRecoveryState(
                     checkpoint_storage_lock=self._checkpoint_storage_lock,
                     skill_package_write_lock=self._skill_package_write_lock,
                     apply_recovery_ledger_lock=threading.Lock(),
                 ),
-                approval=CheckpointApprovalRecoveryPorts(
+                approval=checkpoint.CheckpointApprovalRecoveryPorts(
                     apply_recovery_blocks_writes=lambda recovery: self.approval_transactions._apply_recovery_blocks_writes(recovery),
                     apply_recovery_is_active=lambda recovery: self.approval_transactions._is_unsettled_apply_recovery(recovery),
                     notify_recovery_changed=lambda: self.approval_transactions._notify_recovery_changed(),
@@ -404,11 +399,12 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 checkpoint_log_path=partial(self.audit.data_path, "checkpoints.jsonl"),
                 adjustment_checkpoint_log_path=partial(self.audit.data_path, "adjustment-checkpoints.json"),
                 apply_recovery_log_path=partial(self.audit.data_path, "apply-recoveries.jsonl"),
+                read_observations=partial(cited_observations, self._runtime_run_ledger, self._runtime_session_state),
                 checkpoint_store_dir=lambda: self.external_config.checkpoint_store_override or self.audit_dir / "checkpoint-archives",
                 default_checkpoint_store_dir=partial(self.audit.data_path, "checkpoint-archives"),
                 audit_dir=self.audit.data_path,
                 user_constraints_path=lambda: self.instructions.path,
-                skills=CheckpointSkillsPort(
+                skills=checkpoint.CheckpointSkillsPort(
                     write_lock=user_skill_lock,
                     user_skills_dir=lambda: self.skills.user_skills_dir,
                 ),

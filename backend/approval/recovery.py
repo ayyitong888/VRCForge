@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
 from atomic_file_replace import replace_with_retry
 from backend.approval import (
-    ledger_compaction, offline_restore, recovery_readback, restore_attempt, restore_publication,
+    ledger_compaction, offline_restore, recovery_evidence, recovery_readback, restore_attempt, restore_publication,
     archive_writes, restore_readback, restore_safety, snapshot_lifecycle, store_relocation,
 )
 from backend.approval.audit import AuditService
@@ -191,6 +191,7 @@ class CheckpointRecoveryPorts:
     checkpoint_log_path: Callable[[], Path]
     adjustment_checkpoint_log_path: Callable[[], Path]
     apply_recovery_log_path: Callable[[], Path]
+    read_observations: Callable[..., dict]
     checkpoint_store_dir: Callable[[], Path]
     default_checkpoint_store_dir: Callable[[], Path]
     audit_dir: Callable[[], Path]
@@ -1152,23 +1153,29 @@ class AgentCheckpointRecoveryService:
             return {"ok": False, "schema": APPLY_RECOVERY_SCHEMA, "error": "interrupted apply recovery was not found."}
         if params.get("preview") is True:
             return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "preview": True, "recovery": recovery}
-        if not self._recovery_is_unsettled(recovery):
+        active = self._recovery_is_unsettled(recovery)
+        proof = (recovery_evidence.verified_readback(recovery, params, self._ports.read_observations)
+                 if active or recovery.get("status") == "dismissed" else {})
+        if not active and not proof:
             return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "status": "done", "changed": False,
                     "recovery": recovery, "readback": {"id": recovery["id"], "status": recovery["status"]}}
-        resolution_note = str(
-            params.get("note")
-            or params.get("reason")
-            or "Recovery was resolved from the supplied confirmation; no independent readback is asserted by this operation."
-        ).strip()
+        status, resolution = "dismissed", "confirmed_with_supplied_note"
+        details = {}
+        if proof:
+            status, resolution = "verified_by_evidence", params["disposition"]
+            recovery = {**recovery, "evidenceActionIds": params["evidenceActionIds"]}
+            outcome = "done" if resolution == "confirmed_applied" else "not_executed"
+            details = {"auto_reconcile_status": outcome, "readback": proof, "auto_reconcile_reason": "",
+                       "what": f"Independent observations confirmed the interrupted write as {outcome}.",
+                       "why": "Read actions covered every affected target.", "next_step": "No further recovery required."}
         resolved = self._ports.approval.finish_apply_recovery(
-            recovery,
-            status="dismissed",
-            resolution="confirmed_with_supplied_note",
-            note=resolution_note,
+            recovery, status=status, resolution=resolution,
+            note=str(params.get("note") or params.get("reason") or details.get("what")
+                     or "Recovery dismissed without independent verification.").strip(),
+            **details,
         )
         observed = self._select_apply_recovery({"recoveryId": recovery["id"]}, include_resolved=True)
-        verified = bool(observed and observed.get("status") == "dismissed"
-                        and observed.get("resolution") == "confirmed_with_supplied_note")
+        verified = bool(observed and observed.get("status") == status and observed.get("resolution") == resolution)
         return {"ok": verified, "schema": APPLY_RECOVERY_SCHEMA, "status": "done" if verified else "partial",
                 "committed": True, "persistedReadback": verified, "recovery": resolved,
                 "readback": {"id": recovery["id"], "status": (observed or {}).get("status")},
